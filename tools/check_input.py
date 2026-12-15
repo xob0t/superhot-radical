@@ -24,6 +24,8 @@ def capture(game):
     engine = port.locate().radical(needs=port.API, exe=True)
     harness = port.load_module("coverage_common", engine / "tools/coverage/common.py")
     env = harness.child_env(RADICAL_INPUT_SCRIPT="keys.txt", RADICAL_STATE_HASH=1,
+                            RADICAL_FIXED_DISPLAY="960x544",
+                            RADICAL_RENDER_SHOT=f"{TAP - 1},{FRAMES - 1}",
                             RADICAL_ICALL_TRACE="trace.txt",
                             RADICAL_ICALL_TRACE_FRAMES=f"{TRACE[0]}-{TRACE[-1]}")
     port.WORK.mkdir(exist_ok=True)
@@ -92,7 +94,7 @@ def compare(control, pressed):
     if first != TAP:
         raise ValueError(f"expected first state difference at frame {TAP}, got {first}")
     print(f"PASS states match through {TAP - 1} and first differ at {TAP}. "
-          f"Only Return requested {CUE} on that frame. Playback and rendering are unverified.")
+          f"Only Return requested {CUE} on that frame. This checks the script response.")
 
 
 def main(argv=None):
@@ -107,6 +109,8 @@ def main(argv=None):
     try:
         pair = capture(args.game) if args.action == "capture" else (args.control, args.pressed)
         compare(*pair)
+        if args.action == "capture":
+            print(f"Inspect the prompt and response in each render directory at frames {TAP - 1} and {FRAMES - 1}.")
     except (OSError, ValueError) as error:
         print(f"FAIL {error}", file=sys.stderr)
         return 1

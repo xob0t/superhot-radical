@@ -2,13 +2,13 @@
 
 An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. The first target is Windows x64. PS Vita is planned. This repository contains no game or Unity binaries.
 
-**Status** — The game's own scripts advance from `PCFirst` to `SHMenu`. The menu screen is black and the game is not playable yet. See [boot results and remaining issues](docs/boot.md).
+**Status** — The combined Windows build displays the piOS menu and opens the first chat when you press Return. This works at 960 × 544 on PC. Gameplay and PS Vita boot remain unverified. See [the tested engine revisions and results](docs/boot.md).
 
 ## Build on Windows
 
 Use the original SUPERHOT, Steam build 27089675. The game pack pins the executable, Unity player library, startup metadata and managed assemblies. A different build will fail verification.
 
-Until the Radical changes land, use two Radical checkouts. For `port.py build`, point `RADICAL_ROOT` at [the PC compression branch](https://github.com/xob0t/radical/tree/build/dn2cpp-pc-compression), which includes the typed invoker fix. For `port.py run`, point it at [the Unity 2020 bindings branch](https://github.com/xob0t/radical/tree/bindings/unity-2020-startup) and build the engine there as described below.
+The engine changes are still under review. For a visible menu, use the [combined Radical revisions](docs/boot.md#visible-menu) for both `port.py build` and `port.py run`. Rebuild the package after updating the compiler. An older DLL can abort at the first render texture allocation.
 
 1. Build Radical in a sibling checkout with `cmake -G Ninja -B build` and `cmake --build build`. Use MinGW-w64, Python with UnityPy, .NET Framework's C# compiler, and the .NET 11 SDK and pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-dn2cpp-external-checkout) described by Radical. Set `RADICAL_ROOT` for a different checkout.
 2. Set `SUPERHOT_GAME` to the folder containing `SH_Data` if the game is outside Steam's default library. The commands also accept `--game <folder>`.

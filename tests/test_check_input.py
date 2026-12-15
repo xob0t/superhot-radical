@@ -100,6 +100,8 @@ class InputTests(unittest.TestCase):
             self.assertEqual(call.args[2], 3150)
             self.assertEqual(call.kwargs["work"].parent.parent, self.work)
             self.assertEqual(call.kwargs["env"], dict(RADICAL_INPUT_SCRIPT="keys.txt", RADICAL_STATE_HASH=1,
+                                                       RADICAL_FIXED_DISPLAY="960x544",
+                                                       RADICAL_RENDER_SHOT="2999,3149",
                                                        RADICAL_ICALL_TRACE="trace.txt",
                                                        RADICAL_ICALL_TRACE_FRAMES="2999-3010"))
 
