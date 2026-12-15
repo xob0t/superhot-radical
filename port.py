@@ -64,7 +64,7 @@ def build(engine, game):
                    env=dict(os.environ, MONO_CECIL=str(cecil())), check=True)
 
 
-def run(engine, game, frames):
+def run(engine, game, frames, *, work=WORK, env=None):
     pipeline = load_module("recovered_build", engine / "tools/recovered/build.py")
     pack = pipeline.packs.load(PACK)
     try:
@@ -79,10 +79,11 @@ def run(engine, game, frames):
     if (info["pack_digest"] != pack.digest or info["game_build"] != checked.build
             or info["backend"] != "dn2cpp" or info[dll.name] != pipeline.sha256(dll)):
         sys.exit("Game, offline pass or GameAssembly changed. Run port.py build again.")
-    env = dict(os.environ, RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", RADICAL_FIXED_DT="1")
+    env = dict(os.environ if env is None else env,
+               RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", RADICAL_FIXED_DT="1")
     return subprocess.call([engine / "build/radical.exe", "--game", game, "--game-assembly", dll,
-                            "--work", WORK, "--schemas", SCHEMAS, "--frames", str(frames)],
-                           env=env, cwd=WORK)
+                            "--work", work, "--schemas", SCHEMAS, "--frames", str(frames)],
+                           env=env, cwd=work)
 
 
 def main():
