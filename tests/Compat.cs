@@ -1,0 +1,83 @@
+// Smoke-test the rewritten libraries on .NET Framework without initializing a Unity player.
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using KopiLua;
+using Newtonsoft.Json;
+
+public class Compat
+{
+    public int Field;
+    public string Text { get; set; }
+    public Dictionary<string, List<int>> Map { get; set; }
+    public DateTime? Stamp;
+
+    static void Check(bool ok, string label)
+    {
+        if (!ok) throw new InvalidOperationException(label);
+        Console.WriteLine("PASS " + label);
+    }
+
+    static void JsonRoundTrip()
+    {
+        var src = new Compat { Field = -3, Text = "Test \u263a \n",
+                               Map = new Dictionary<string, List<int>> { { "key", new List<int> { 3, 8 } } } };
+        var dst = NetwonsoftJsonConvert.DeserializeObject<Compat>(NetwonsoftJsonConvert.SerializeObject(src));
+        Check(dst.Field == src.Field && dst.Text == src.Text && !dst.Stamp.HasValue &&
+              dst.Map["key"].Count == 2 && dst.Map["key"][1] == 8, "embedded JSON round trip");
+        Check(!new Newtonsoft.Json.Serialization.DefaultContractResolver().DynamicCodeGeneration, "no dynamic code");
+    }
+
+    static void LuaRoundTrip()
+    {
+        var vm = Lua.luaL_newstate();
+        var data = new List<char>();
+        Check(Lua.luaL_loadstring(vm, "local function f(x) return 41.25 + x end return f(0.75)") == 0, "Lua source");
+        int status = Lua.lua_dump(vm, delegate(Lua.lua_State state, Lua.CharPtr ptr, uint size, object ctx) {
+            for (uint i = 0; i < size; ++i) data.Add(ptr[i]);
+            return 0;
+        }, null);
+        Check(status == 0 && data.Count > 12, "Lua bytecode export");
+        Check(Lua.lua_pcall(vm, 0, 1, 0) == 0 && Lua.lua_tonumber(vm, -1) == 42, "Lua source result");
+        Lua.lua_settop(vm, 0);
+        uint length = (uint)data.Count;
+        data.Add('\0');
+        Check(Lua.luaL_loadbuffer(vm, data.ToArray(), length, "test") == 0 &&
+              Lua.lua_pcall(vm, 0, 1, 0) == 0 && Lua.lua_tonumber(vm, -1) == 42, "Lua bytecode result");
+    }
+
+    public static int PlusOne(int n) { return n + 1; }
+
+    static void StringHelpers()
+    {
+        const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        var copy = Assembly.Load("Assembly-CSharp").GetType("FrameStatsExtensions.StringFormatEx")
+                           .GetMethod("CopyBufferToString", flags);
+        object[] args = { "abcde".ToCharArray(), 2, "....", '_' };
+        copy.Invoke(null, args);
+        Check((string)args[2] == "ab__", "fixed-width padding");
+        args[1] = 5;
+        copy.Invoke(null, args);
+        Check((string)args[2] == "abcd", "fixed-width truncation");
+
+        var convert = Assembly.Load("LineBreaker").GetType("Topten.RichTextKit.Utils.Utf32Utils")
+                              .GetMethod("ToUtf32", flags, null, new[] { typeof(string) }, null);
+        var codes = (int[])convert.Invoke(null, new object[] { "A\U0001F642\ud800B\udc00" });
+        Check(codes.Length == 5 && codes[0] == 65 && codes[1] == 0x1f642 && codes[2] == 0xfffd &&
+              codes[3] == 66 && codes[4] == 0xfffd, "UTF-32 pairs and lone surrogates");
+    }
+
+    static void Main()
+    {
+        StringHelpers();
+        JsonRoundTrip();
+        LuaRoundTrip();
+        using (var lua = new LuaInterface.Lua())
+        {
+            lua["k"] = 3;
+            lua.RegisterFunction("plus", null, typeof(Compat).GetMethod("PlusOne"));
+            lua.DoString("function test(x) return plus(x)+k end");
+            Check(Convert.ToInt32(lua.GetFunction("test").Call(4)[0]) == 8, "Lua calls a registered C# function");
+        }
+    }
+}

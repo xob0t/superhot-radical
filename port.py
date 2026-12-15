@@ -1,0 +1,107 @@
+"""Build and exercise the offline PC port using a verified local copy of SUPERHOT."""
+
+import argparse
+import hashlib
+import importlib.util
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from urllib.request import urlopen
+from zipfile import ZipFile
+
+ROOT = Path(__file__).resolve().parent
+WORK = ROOT / "work"
+PACK = ROOT / "recovered"
+PACKAGE = WORK / "recovered-build" / "x64-dn2cpp"
+SCHEMAS = WORK / "typetrees"
+API = {"pipeline": 4, "port_helpers": 1, "run_harness": 3}
+CECIL_URL = "https://api.nuget.org/v3-flatcontainer/mono.cecil/0.10.0-beta6/mono.cecil.0.10.0-beta6.nupkg"
+CECIL_SHA = "61a263ba2fcb56cea081d8efce125ab55c42e08b169567d08bce5e58ecb1072d"
+
+
+def load_module(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def locate():
+    override = os.environ.get("RADICAL_ROOT")
+    roots = [Path(override)] if override else (
+        path for parent in ROOT.parents for path in (parent / "radical", parent / "projects/radical")
+    )
+    for root in roots:
+        helper = root / "tools/port_locate.py"
+        if helper.is_file():
+            return load_module("port_locate", helper).Locator(ROOT, API)
+    sys.exit("Set RADICAL_ROOT to the Radical checkout.")
+
+
+def cecil():
+    path = WORK / "Mono.Cecil.dll"
+    if not path.exists():
+        with urlopen(CECIL_URL, timeout=60) as response, ZipFile(io.BytesIO(response.read())) as archive:
+            data = archive.read("lib/net40/Mono.Cecil.dll")
+        if hashlib.sha256(data).hexdigest() != CECIL_SHA:
+            sys.exit("Unexpected Mono.Cecil download")
+        path.write_bytes(data)
+    if hashlib.sha256(path.read_bytes()).hexdigest() != CECIL_SHA:
+        sys.exit(f"Unexpected Mono.Cecil version in {path}")
+    return path
+
+
+def build(engine, game):
+    tools = engine / "tools"
+    subprocess.run([sys.executable, "-I", tools / "typetrees/gen_schema.py",
+                    "2020.3.24f1", "2020.3.22f1", "--out", SCHEMAS], check=True)
+    subprocess.run([sys.executable, "-I", tools / "recovered/build.py", "--pack", PACK,
+                    "--work", WORK, "--backend", "dn2cpp", "--game", game,
+                    "recover", "repair", "link", "il2cpp", "package"],
+                   env=dict(os.environ, MONO_CECIL=str(cecil())), check=True)
+
+
+def run(engine, game, frames):
+    pipeline = load_module("recovered_build", engine / "tools/recovered/build.py")
+    pack = pipeline.packs.load(PACK)
+    try:
+        checked = pipeline.check_game(game, pack)
+    except pipeline.Refused as err:
+        sys.exit(str(err))
+    dll = PACKAGE / "GameAssembly.dll"
+    info_path = PACKAGE / "build-info.json"
+    if not info_path.is_file() or not dll.is_file():
+        sys.exit("Run port.py build first")
+    info = json.loads(info_path.read_text(encoding="utf-8"))
+    if (info["pack_digest"] != pack.digest or info["game_build"] != checked.build
+            or info["backend"] != "dn2cpp" or info[dll.name] != pipeline.sha256(dll)):
+        sys.exit("Game, offline pass or GameAssembly changed. Run port.py build again.")
+    env = dict(os.environ, RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", RADICAL_FIXED_DT="1")
+    return subprocess.call([engine / "build/radical.exe", "--game", game, "--game-assembly", dll,
+                            "--work", WORK, "--schemas", SCHEMAS, "--frames", str(frames)],
+                           env=env, cwd=WORK)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("action", choices=("build", "run"))
+    parser.add_argument("--game", type=Path, help="folder containing SH_Data (or set SUPERHOT_GAME)")
+    parser.add_argument("--frames", type=int, default=120, help="finite run length (default 120)")
+    args = parser.parse_args()
+    if args.frames < 1:
+        parser.error("--frames must be positive")
+    locator = locate()
+    engine = locator.radical(needs=API, exe=args.action == "run")
+    steam = Path(os.environ.get("ProgramFiles(x86)", os.environ.get("ProgramFiles", "."))) / "Steam/steamapps/common"
+    game = (args.game or locator.game("SUPERHOT_GAME", steam / "SUPERHOT")).resolve()
+    WORK.mkdir(exist_ok=True)
+    if args.action == "run":
+        return run(engine, game, args.frames)
+    build(engine, game)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

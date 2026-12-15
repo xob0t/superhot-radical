@@ -1,0 +1,205 @@
+// Build an offline player from the managed PC game. All edits apply to copies in the build workspace.
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+static class Platform
+{
+    const string Steam = "com.rlabrecque.steamworks.net";
+    const string Tag = "OFFLINE";
+
+    public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        var changed = new HashSet<MethodDefinition>();
+        bool game = module.Assembly.Name.Name == "Assembly-CSharp";
+        if (game)
+        {
+            LocalAccount(module, changed);
+            OfflineAchievements(module, changed);
+            // Use InControl's Unity input path. Its separate XInput plug-in starts a
+            // polling thread and tries to abort it when the device manager stops.
+            PlatformStubs.StubType(module, "InControl.XInputDeviceManager", Tag, changed, log, errors);
+            // External video export starts a desktop process and aborts a pipe thread.
+            // The in-game replay timeline has its own recorder and remains enabled.
+            PlatformStubs.StubType(module, "Utilities.Replays.FFMPEGReplayCapturer",
+                                   Tag, changed, log, errors);
+            Stub(Method(module, "Utilities.Replays.ReplayManager", "get_VideoRecordingSupported"), changed, errors);
+            foreach (string type in new[] { "SteamSystemAccount", "SteamUser", "SHSteam.SHSteamAPI" })
+                PlatformStubs.StubType(module, type, Tag, changed, log, errors);
+            // StubType skips constructors. This type initializer also calls SteamAPI.Init.
+            Stub(Method(module, "SteamSystemAccount", ".cctor"), changed, errors);
+            // The optional convex decomposition bridge marshals its callback before calling the
+            // absent desktop DLL. Return no generated hulls without touching authored colliders.
+            PlatformStubs.StubType(module, "UltimateFracturing.ConcaveColliderInterface",
+                                   Tag, changed, log, errors, false);
+        }
+        if (module.Assembly.Name.Name == "Assembly-CSharp-firstpass")
+        {
+            // No remote camera streams in offline mode. Keep local movie decoding.
+            PlatformStubs.StubType(module, "MP.Net.HttpMjpegStreamer", Tag, changed, log, errors);
+        }
+
+        foreach (var method in AssemblyRefs.AllTypes(module.Types).SelectMany(t => t.Methods))
+        {
+            if (method.IsPInvokeImpl)
+            {
+                // Retain the managed signatures used by VR and device probes. XInput reports a
+                // disconnected device via an error code, so returning zero would invent a controller.
+                method.PInvokeInfo = null;
+                method.IsPInvokeImpl = false;
+                method.ImplAttributes = MethodImplAttributes.IL | MethodImplAttributes.Managed;
+                if (method.DeclaringType.FullName == "XInputDotNetPure.Imports" &&
+                    method.ReturnType.MetadataType == MetadataType.UInt32)
+                {
+                    var il = Replace(method, changed);
+                    il.Emit(OpCodes.Ldc_I4, 1167); // ERROR_DEVICE_NOT_CONNECTED
+                    il.Emit(OpCodes.Ret);
+                }
+                else Stub(method, changed, errors);
+                continue;
+            }
+            if (!method.HasBody) continue;
+            if (method.FullName == "System.Void SaveManager::SaveLauncherInfo(System.String,System.String)" ||
+                method.Body.Instructions.Any(i => IsOutbound(i.Operand as MethodReference)))
+            {
+                Stub(method, changed, errors);
+                continue;
+            }
+            foreach (var i in method.Body.Instructions.ToArray())
+            {
+                var target = i.Operand as MethodReference;
+                if (target == null) continue;
+                if (target.FullName == "System.Void UnityEngine.Application::OpenURL(System.String)")
+                {
+                    i.OpCode = OpCodes.Pop;
+                    i.Operand = null;
+                    changed.Add(method);
+                }
+                // The optional user level downloader starts the transfer in its constructor.
+                if (target.FullName == "System.Void UnityEngine.WWW::.ctor(System.String)" && i.OpCode == OpCodes.Newobj)
+                {
+                    Repairs.Cleanup.LongBranches(method.Body);
+                    i.OpCode = OpCodes.Pop;
+                    i.Operand = null;
+                    method.Body.GetILProcessor().InsertAfter(i, Instruction.Create(OpCodes.Ldnull));
+                    changed.Add(method);
+                }
+            }
+        }
+        foreach (var method in changed) log.Add(Tag + " " + method.FullName);
+        PlatformStubs.CheckStacks(changed, Tag, errors);
+        int n = changed.Count;
+        if (game && errors.Count == 0)
+        {
+            n += PlatformStubs.Prune(module, Steam, Tag, log, errors);
+            n += PlatformStubs.Drop(module, new[] { Steam }, new[] { "steam_api" }, Tag, log, errors);
+        }
+        return n;
+    }
+
+    static bool IsOutbound(MethodReference call)
+    {
+        if (call == null) return false;
+        switch (call.DeclaringType.FullName)
+        {
+            case "System.Diagnostics.Process": return call.Name == "Start";
+            case "System.Net.WebRequest": return call.Name == "Create";
+            case "System.Net.WebClient": return call.Name.StartsWith("Upload") || call.Name.StartsWith("Download");
+            case "UnityEngine.Networking.UnityWebRequest": return call.Name == "Send" || call.Name == "SendWebRequest";
+            default: return false;
+        }
+    }
+
+    static MethodDefinition Method(ModuleDefinition module, string type, string name)
+    {
+        return module.GetType(type).Methods.Single(m => m.Name == name);
+    }
+
+    static ILProcessor Replace(MethodDefinition method, ISet<MethodDefinition> changed)
+    {
+        changed.Add(method);
+        method.Body = new MethodBody(method);
+        return method.Body.GetILProcessor();
+    }
+
+    static void Stub(MethodDefinition method, ISet<MethodDefinition> changed, List<string> errors)
+    {
+        string why = PlatformStubs.Stub(method);
+        if (why == null) changed.Add(method);
+        else errors.Add(Tag + " " + method.FullName + ": " + why);
+    }
+
+    static void LocalAccount(ModuleDefinition module, ISet<MethodDefinition> changed)
+    {
+        // This account already installs the preselected-user factory, signals login and creates
+        // FileSystemStorage under Application.persistentDataPath (Radical's sandbox).
+        var local = module.GetType("SystemAccounts.WindowsSystemAccount").Methods.Single(
+            m => m.IsConstructor && !m.IsStatic && m.Parameters.Count == 0);
+        var awake = Method(module, "PlayerManager", "OnAwake");
+        awake.Body.Instructions.Single(i => i.OpCode == OpCodes.Newobj &&
+            ((MethodReference)i.Operand).DeclaringType.FullName == "SteamSystemAccount").Operand = local;
+        changed.Add(awake);
+        var user = local.Body.Instructions.Single(i => i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).FullName == "System.String System.Environment::get_UserName()");
+        user.OpCode = OpCodes.Ldstr;
+        user.Operand = "Player";
+        changed.Add(local);
+    }
+
+    static void OfflineAchievements(ModuleDefinition module, ISet<MethodDefinition> changed)
+    {
+        // Keep the local achievement manager alive. Finish async operations through its original
+        // null-safe callback helpers, with empty online lists and the original local state.
+        var manager = module.GetType("SteamSystemAchievements");
+        var ok = module.GetType("GameAchievements.AchievementResult").Fields.Single(f => f.Name == "OK");
+        foreach (var m in manager.Methods.Where(m => m.HasBody && !m.IsConstructor))
+        {
+            if (m.Name == "SyncWithLocalState")
+            {
+                var local = Replace(m, changed);
+                local.Emit(OpCodes.Ldarg_1);
+                local.Emit(OpCodes.Ret);
+                continue;
+            }
+            var callback = m.Parameters.LastOrDefault();
+            if (callback == null || !callback.ParameterType.FullName.StartsWith("System.Action`") ||
+                m.Name.StartsWith("add_") || m.Name.StartsWith("remove_"))
+            {
+                if (m.Name == "Close" || m.Name == "ClearAchievements" || m.Name == "CreateListeners" ||
+                    m.Name.StartsWith("<") || m.Name.StartsWith("BuildOnline"))
+                {
+                    var stub = Replace(m, changed);
+                    if (m.ReturnType.MetadataType != MetadataType.Void) stub.Emit(OpCodes.Ldnull);
+                    stub.Emit(OpCodes.Ret);
+                }
+                continue;
+            }
+            var safeCall = m.Body.Instructions.Select(i => i.Operand as GenericInstanceMethod)
+                .First(r => r != null && r.Name == "SafeCall" && r.DeclaringType.FullName == "GameExtensions");
+            var il = Replace(m, changed);
+            il.Emit(OpCodes.Ldarg, callback);
+            if (m.Name == "OnAchievementStateChanged")
+            {
+                il.Emit(OpCodes.Ldarga, m.Parameters[0]);
+                il.Emit(OpCodes.Call, Method(module, "GameAchievements.AchievementState", "get_ID"));
+            }
+            il.Emit(OpCodes.Ldsfld, ok);
+            if (m.Name == "InitAchievementsAsync" || m.Name == "InitUserStatsAsync")
+            {
+                var list = safeCall.GenericArguments[1];
+                il.Emit(OpCodes.Newobj, new MethodReference(".ctor", module.TypeSystem.Void, list) { HasThis = true });
+            }
+            if (m.Name == "GetUserStatAsync")
+            {
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Newobj, module.GetType("GameAchievements.UserStatState").Methods.Single(
+                    c => c.IsConstructor && c.Parameters.Count == 2));
+            }
+            il.Emit(OpCodes.Call, safeCall);
+            il.Emit(OpCodes.Ret);
+        }
+    }
+}
