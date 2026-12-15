@@ -2,9 +2,13 @@
 
 An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. The first target is Windows x64. PS Vita is planned. This repository contains no game or Unity binaries.
 
+**Status** — The game's own scripts advance from `PCFirst` to `SHMenu`. The menu screen is black and the game is not playable yet. See [boot results and remaining issues](docs/boot.md).
+
 ## Build on Windows
 
 Use the original SUPERHOT, Steam build 27089675. The game pack pins the executable, Unity player library, startup metadata and managed assemblies. A different build will fail verification.
+
+Until the Radical changes land, use two Radical checkouts. For `port.py build`, point `RADICAL_ROOT` at [the PC compression branch](https://github.com/xob0t/radical/tree/build/dn2cpp-pc-compression), which includes the typed invoker fix. For `port.py run`, point it at [the Unity 2020 bindings branch](https://github.com/xob0t/radical/tree/bindings/unity-2020-startup) and build the engine there as described below.
 
 1. Build Radical in a sibling checkout with `cmake -G Ninja -B build` and `cmake --build build`. Use MinGW-w64, Python with UnityPy, .NET Framework's C# compiler, and the .NET 11 SDK and pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-dn2cpp-external-checkout) described by Radical. Set `RADICAL_ROOT` for a different checkout.
 2. Set `SUPERHOT_GAME` to the folder containing `SH_Data` if the game is outside Steam's default library. The commands also accept `--game <folder>`.
@@ -26,4 +30,6 @@ The [game pack](recovered/game-pack.json) and [managed passes](recovered/passes)
 
 The embedded JSON serializer uses late binding. Lua keeps source execution, bytecode conversion and registered C# calls. Dynamic CLR proxies, external assembly loading, console input, shell commands and process exit are unavailable. Two string helpers use managed operations instead of relying on the Mono string layout.
 
-[Rendering investigation](docs/rendering.md) covers the first playable scene and includes a repeatable asset audit. [Radical #677](https://github.com/xob0t/radical/pull/677) fixes packed vertex dimensions. [Radical #678](https://github.com/xob0t/radical/pull/678) adds the optional PhysX backend. Unity physics bindings, player-loop integration and gameplay verification are still needed.
+The [rendering investigation](docs/rendering.md) includes a repeatable asset audit of the first gameplay scene. [Radical #677](https://github.com/xob0t/radical/pull/677) fixes packed vertex dimensions and [#679](https://github.com/xob0t/radical/pull/679) selects the correct submeshes in static batches. The intro uses legacy deferred shader passes that still need a compatible rendering path.
+
+[Radical #678](https://github.com/xob0t/radical/pull/678) adds an optional PhysX backend. Unity physics bindings, player-loop integration and gameplay verification are still needed. Vita also needs compression support in its native build, followed by memory, performance and input checks on hardware.
