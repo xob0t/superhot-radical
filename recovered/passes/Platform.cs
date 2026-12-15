@@ -18,6 +18,9 @@ static class Platform
         {
             LocalAccount(module, changed);
             OfflineAchievements(module, changed);
+            // Launch analytics schedules retries before any network API is called.
+            // Disable the component and its coroutine state machines at the source.
+            PlatformStubs.StubType(module, "GameSight", Tag, changed, log, errors);
             // Use InControl's Unity input path. Its separate XInput plug-in starts a
             // polling thread and tries to abort it when the device manager stops.
             PlatformStubs.StubType(module, "InControl.XInputDeviceManager", Tag, changed, log, errors);
