@@ -1,0 +1,11 @@
+work/
+build/
+__pycache__/
+*.py[cod]
+.venv/
+AGENTS.local.md
+.ruff_cache/
+*.dll
+*.exe
+*.vpk
+*.pdb
