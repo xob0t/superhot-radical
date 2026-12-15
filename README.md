@@ -24,6 +24,22 @@ The build downloads Mono.Cecil 0.10.0-beta6 from NuGet into `work/` on first use
 
 The launcher checks the installed build, pack digest and packaged DLL, then starts Radical hidden with a fixed clock, silent audio and a finite frame count. Inspect `work/run/radical.log`, `work/run/icall-report.txt` and `work/run/frames.tsv`. Saves use Radical's sandbox under `work/`. To read a frame back, set `RADICAL_RENDER_SHOT` to a comma-separated list of frame numbers before launching.
 
+## Optional audio memory test
+
+The game requests audio data for most menu clips at startup. To reduce resident audio, keep compressed clips encoded and stream large clips from the original bank. Set `SUPERHOT_GAME` to the installation folder and use Python 3.11 or newer with UnityPy.
+
+```powershell
+python -I tools/stream_audio.py
+$env:RADICAL_DATA_OVERLAY = (Resolve-Path work/audio-overlay).Path
+$env:RADICAL_AUDIO_KEEP_COMPRESSED = '1'
+$env:RADICAL_FIXED_DISPLAY = '960x544'
+python -I port.py run --frames 3150
+```
+
+The tool verifies the two input files and the output against the pinned build. It changes 36 load flags in a private copy of `resources.assets` under `work/`. The installation and external audio bank stay unchanged. Keep the generated file private. Unset the three environment variables to restore the regular run. The paired input checker starts with its own clean environment.
+
+In a 3,150-frame Windows test with Return at frame 3,000, the mixer reported 166.36 MiB of audio at exit with default settings and 20.59 MiB with the overlay and compression. State records matched on every frame. Both runs started 37 voices with no underruns. The largest sample difference in separate 48 kHz stereo WAV captures was 0.000032 on a scale of 1. These results cover the Windows mixer with a frame-driven clock. Vita memory use, streaming latency and CPU cost still need measurement.
+
 ## Scope
 
 The [game pack](recovered/game-pack.json) and [managed passes](recovered/passes) adapt copies in the workspace. The local account handles login and storage. Steam, online services, external video export, remote camera streams, native controller plug-ins and native convex decomposition are disabled. In-game replay recording is separate from video export. Input uses the Unity path. Authored collision shapes are preserved.
