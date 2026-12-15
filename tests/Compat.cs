@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using KopiLua;
 using Newtonsoft.Json;
 
@@ -69,6 +70,15 @@ public class Compat
 
     static void Main()
     {
+        // Inspect the repaired IL without invoking the analytics library or starting Unity.
+        var analytics = Assembly.Load("Assembly-CSharp").GetType("GameSight", true);
+        foreach (string name in new[] { "Init", "Update", "PostGameLaunch" })
+        {
+            var method = analytics.GetMethod(name, BindingFlags.Static | BindingFlags.Instance |
+                                                   BindingFlags.Public | BindingFlags.NonPublic);
+            byte[] body = method.GetMethodBody().GetILAsByteArray();
+            Check(body.Length == 1 && body[0] == OpCodes.Ret.Value, "offline GameSight." + name);
+        }
         StringHelpers();
         JsonRoundTrip();
         LuaRoundTrip();
