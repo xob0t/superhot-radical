@@ -12,7 +12,7 @@ python -I tools/check_input.py capture "$env:SUPERHOT_GAME"
 
 The tool creates two fresh sandboxes under a unique directory in `work/`. It compares a 3,150-frame control run with a second run that taps Return at frame 3,000. To recheck saved evidence, pass the two directories to `python -I tools/check_input.py compare <control> <return>`. The tool checks state records and the scripted audio request. Inspect each sandbox's `render/` folder to check the images.
 
-In the combined Windows test at 960 x 544 with [offline analytics disabled](https://github.com/xob0t/superhot-radical/pull/2), both runs entered the menu on frame 37. The runtime implemented 160 of 197 observed calls and reported zero managed exceptions. State hashes matched through frame 2,999 and first differed on the tap.
+In the combined Windows test at 960 × 544 with [offline analytics disabled](https://github.com/xob0t/superhot-radical/pull/2), both runs entered the menu on frame 37. The runtime reported zero managed exceptions. With the render-buffer bindings in the integration build, it implemented 163 of 197 observed calls. State hashes matched through frame 2,999 and first differed on the tap.
 
 - The control showed the piOS reply prompt on frames 2,999 and 3,149. The input run showed the same prompt at 2,999 and the opening chat by 3,149. The three prompt PNGs were byte-identical.
 - The silent mixer started 37 voices with no underruns. Listening quality remains unevaluated. At exit the PC build reported 166.36 MiB of audio in memory, 105.1 MiB of device textures and 52.6 MiB of render targets. These figures identify memory risks for the Vita. They measure the PC renderer and mixer.
@@ -55,5 +55,5 @@ In two pairs the state hashes matched through frame 2,999 and first differed on 
 
 ## Remaining checks
 
-1. Verify the [first level](rendering.md) through normal play. A diagnostic load of scene 3 at frame 120 bypassed the normal menu route. In a 1,200-frame integration run, the movement prompt and crosshair appeared, but most geometry was missing and the log contained ten distinct managed exceptions. The scripted projection matrix was finite after the camera getter fixes. The legacy deferred material passes and render target bindings still need investigation.
+1. Verify the [first level](rendering.md) through normal play. A diagnostic load of scene 3 at frame 120 bypassed the normal menu route. In a 1,200-frame integration run, the movement prompt and crosshair appeared, but most geometry was missing and the log contained ten distinct managed exceptions. The scripted projection matrix was finite after the camera getter fixes. The [paired geometry check](rendering.md#windows-geometry-check) restored the room with a temporary unlit shader. The original lighting remains unresolved.
 2. Test reflection and Lua under AOT. The Windows .NET library tests cover JSON and Lua round trips and a registered callback. In a separate probe, explicitly closing a raw Lua state after opening all libraries asserted with both the original and rewritten libraries.
