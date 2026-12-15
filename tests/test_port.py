@@ -1,0 +1,75 @@
+"""Offline launch contract without loading the game or starting a player."""
+
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import port
+
+
+class LaunchTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.folder = Path(tmp.name)
+        self.dll = self.folder / "GameAssembly.dll"
+        self.dll.write_bytes(b"test")
+        self.game = self.folder / "game"
+        self.engine = self.folder / "engine"
+        package = patch.object(port, "PACKAGE", self.folder)
+        package.start()
+        self.addCleanup(package.stop)
+        module = patch.object(port, "load_module")
+        self.pipeline = module.start().return_value
+        self.addCleanup(module.stop)
+        self.pipeline.packs.load.return_value.digest = "pack"
+        self.pipeline.check_game.return_value.build = "build"
+        self.pipeline.sha256.return_value = "dll"
+        info = {"pack_digest": "pack", "game_build": "build", "backend": "dn2cpp", self.dll.name: "dll"}
+        (self.folder / "build-info.json").write_text(json.dumps(info))
+
+    @patch("port.subprocess.call")
+    def test_hidden_bounded_offline_run(self, call):
+        port.run(self.engine, self.game, 7)
+        args = call.call_args.args[0]
+        env = call.call_args.kwargs["env"]
+        self.assertEqual(args[0], self.engine / "build/radical.exe")
+        self.assertEqual(args[args.index("--frames") + 1], "7")
+        self.assertEqual(args[args.index("--game-assembly") + 1], self.dll)
+        self.assertEqual(args[args.index("--schemas") + 1], port.SCHEMAS)
+        self.assertEqual(env["RADICAL_WINDOW"], "hidden")
+        self.assertEqual(env["RADICAL_AUDIO"], "null")
+        self.assertEqual(env["RADICAL_FIXED_DT"], "1")
+        self.assertEqual(call.call_args.kwargs["cwd"], port.WORK)
+
+    @patch("port.subprocess.call")
+    def test_missing_or_stale_package_never_launches(self, call):
+        self.pipeline.check_game.return_value.build = "other"
+        with self.assertRaises(SystemExit):
+            port.run(self.engine, self.game, 1)
+        self.pipeline.check_game.return_value.build = "build"
+        self.pipeline.sha256.return_value = "different"
+        with self.assertRaises(SystemExit):
+            port.run(self.engine, self.game, 1)
+        self.pipeline.sha256.return_value = "dll"
+        self.pipeline.packs.load.return_value.digest = "changed"
+        with self.assertRaises(SystemExit):
+            port.run(self.engine, self.game, 1)
+        self.dll.unlink()
+        with self.assertRaises(SystemExit):
+            port.run(self.engine, self.game, 1)
+        call.assert_not_called()
+
+    @patch("port.subprocess.call")
+    def test_rejects_non_dn2cpp_package(self, call):
+        path = self.folder / "build-info.json"
+        info = json.loads(path.read_text())
+        info["backend"] = "il2cpp"
+        path.write_text(json.dumps(info))
+        with self.assertRaises(SystemExit):
+            port.run(self.engine, self.game, 1)
+        call.assert_not_called()

@@ -1,0 +1,35 @@
+# SUPERHOT on Radical
+
+An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. The first target is Windows x64. PS Vita is planned. This repository contains no game or Unity binaries.
+
+**Status** — The combined Windows build displays the piOS menu and opens the first chat when you press Return. This works at 960 × 544 on PC. Gameplay and PS Vita boot remain unverified. See [the tested engine revisions and results](docs/boot.md).
+
+## Build on Windows
+
+Use the original SUPERHOT, Steam build 27089675. The game pack pins the executable, Unity player library, startup metadata and managed assemblies. A different build will fail verification.
+
+The engine changes are still under review. For a visible menu, use the [combined Radical revisions](docs/boot.md#visible-menu) for both `port.py build` and `port.py run`. Rebuild the package after updating the compiler. An older DLL can abort at the first render texture allocation.
+
+1. Build Radical in a sibling checkout with `cmake -G Ninja -B build` and `cmake --build build`. Use MinGW-w64, Python with UnityPy, .NET Framework's C# compiler, and the .NET 11 SDK and pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-dn2cpp-external-checkout) described by Radical. Set `RADICAL_ROOT` for a different checkout.
+2. Set `SUPERHOT_GAME` to the folder containing `SH_Data` if the game is outside Steam's default library. The commands also accept `--game <folder>`.
+3. From this checkout run
+
+```powershell
+python -I port.py build
+python -I -m unittest discover -s tests -v
+python -I port.py run --frames 120
+```
+
+The build downloads Mono.Cecil 0.10.0-beta6 from NuGet into `work/` on first use and checks its DLL hash. It generates schemas for both the game and its built-in resources. Radical verifies the game, copies the assemblies, applies the port passes, links the dependency closure and produces `work/recovered-build/x64-dn2cpp/GameAssembly.dll`. No Unity editor or downgrade is needed.
+
+The launcher checks the installed build, pack digest and packaged DLL, then starts Radical hidden with a fixed clock, silent audio and a finite frame count. Inspect `work/run/radical.log`, `work/run/icall-report.txt` and `work/run/frames.tsv`. Saves use Radical's sandbox under `work/`. To read a frame back, set `RADICAL_RENDER_SHOT` to a comma-separated list of frame numbers before launching.
+
+## Scope
+
+The [game pack](recovered/game-pack.json) and [managed passes](recovered/passes) adapt copies in the workspace. The local account handles login and storage. Steam, online services, external video export, remote camera streams, native controller plug-ins and native convex decomposition are disabled. In-game replay recording is separate from video export. Input uses the Unity path. Authored collision shapes are preserved.
+
+The embedded JSON serializer uses late binding. Lua keeps source execution, bytecode conversion and registered C# calls. Dynamic CLR proxies, external assembly loading, console input, shell commands and process exit are unavailable. Two string helpers use managed operations instead of relying on the Mono string layout.
+
+The [rendering investigation](docs/rendering.md) includes a repeatable asset audit of the first gameplay scene. [Radical #677](https://github.com/xob0t/radical/pull/677) fixes packed vertex dimensions and [#679](https://github.com/xob0t/radical/pull/679) selects the correct submeshes in static batches. The intro uses legacy deferred shader passes that still need a compatible rendering path.
+
+[Radical #678](https://github.com/xob0t/radical/pull/678) adds an optional PhysX backend. Unity physics bindings, player-loop integration and gameplay verification are still needed. Vita also needs compression support in its native build, followed by memory, performance and input checks on hardware.

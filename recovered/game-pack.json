@@ -1,0 +1,207 @@
+{
+  "format": 1,
+  "name": "superhot",
+  "game": {
+    "scripting": "mono",
+    "binary": "SH.exe",
+    "managed_dir": "SH_Data/Managed",
+    "builds": [
+      {
+        "name": "Steam build 27089675",
+        "binary": "368eb9ecb3bbaf0fd64bf03c86d9da7be2fee67e391ba16f94fa1769ffea6b68",
+        "files": {
+          "UnityPlayer.dll": "b46f04becd69d183163ddb6d66723d1b215f5ac85e352ae0214572267149e305",
+          "SH_Data/globalgamemanagers": "841605d3fc6436777d7a9c7cc436c57ec4ef4cccab6e0083eada5f0192d31e66",
+          "SH_Data/RuntimeInitializeOnLoads.json": "6a33c1efd5944feb0cb1e012e26b30c3f43fec918e5643e72ab945a9c504ff13",
+          "SH_Data/Managed/Assembly-CSharp-firstpass.dll": "f077b7829e249794d034a14728cefb83ae063ef9cb1ae3d2f371c5db79b4908c",
+          "SH_Data/Managed/Assembly-CSharp.dll": "2906dfc1aa68905d10384af7b16e57cf86f8f18715c96c7ad06ed1bead4a69aa",
+          "SH_Data/Managed/com.rlabrecque.steamworks.net.dll": "fb1ec651fde1ef686670335fa7e3a6f77eaf78f477fea6279f0b8b6ca046f02f",
+          "SH_Data/Managed/DecalSystem.Runtime.dll": "faac6369591391f0c876baf2d883e034803fcdc7fe66236387a1839f8f1f2cdf",
+          "SH_Data/Managed/GraphLogger.dll": "a6cf614b8db167f11d209ad492431f1f512c241392f8c2c3d719c5b19c63bfad",
+          "SH_Data/Managed/HOTween.dll": "be25bcd6e0d8946aac6adac12578f19fe9cd614aedd958d6221ed8592975ead8",
+          "SH_Data/Managed/KopiLua.dll": "05c92d44661a3f7e1a9acb6176de54b95603631a46dfbd05ffc3e1dd3f42747e",
+          "SH_Data/Managed/KopiLuaDll.dll": "ad5d50a9ff86fe3211fc8809a8eee6ced63914e5c673cb419a41d99ff20eb139",
+          "SH_Data/Managed/KopiLuaInterface.dll": "aa99fbf2779da120744211f7b5c88804110a98a0b1a5687b02d1148086895dc2",
+          "SH_Data/Managed/LineBreaker.dll": "5462485b0d97aff6436b9b02e056cbcb9add1a6eef31e1df2ff5ee20bad0edff",
+          "SH_Data/Managed/Mono.Posix.dll": "a33abceffeaa6b6d5dbd2cf77210daddfe331ed40eeae4cea3c5efb0c0db2cc0",
+          "SH_Data/Managed/Mono.Security.dll": "2b7651b398dc63af0dbc0038758981c29238a495681a7ed487357a464ad4de15",
+          "SH_Data/Managed/mscorlib.dll": "a3118a7db8073014a66cda8076882473e21dc7aed711dd3efc8ad193bb6b9a0b",
+          "SH_Data/Managed/Newtonsoft.Json.dll": "830e019e1796b4eb5a8b0e72824972a70c4bd266428ecd1770e680bcb6861bdc",
+          "SH_Data/Managed/ProBuilderCore-Unity5.dll": "257bd973cb7c544f2e1877525116fb270d15a71767d5b0ad7f61d279fbfa19db",
+          "SH_Data/Managed/ProBuilderMeshOps-Unity5.dll": "c031c722701a13a7be69a57361db6c296511ea0018c73fed9ccbb66029d2f31b",
+          "SH_Data/Managed/ProCore.dll": "53447ba6acc32c59aa667bf58c50354e18e14178d298cc13899ba9ef458886af",
+          "SH_Data/Managed/SUPERHOTSPY-Shared.dll": "2621c9f026d1976368d2c77e8acbab92ce3be035887534bec5d259fa3ef72804",
+          "SH_Data/Managed/System.Configuration.dll": "cd5793957604e1448443da0d703f29a31100d4a7030c140121c7ddf6b2027d94",
+          "SH_Data/Managed/System.Core.dll": "d982f54622edc2ed4637fe547b70907f589a2ae4de4b6d604c54ee35f97dca03",
+          "SH_Data/Managed/System.dll": "49d2f95dbab6f851d620e96475d8443c904259516eda4bd5d3a77055c0bf96f3",
+          "SH_Data/Managed/System.Runtime.Serialization.dll": "c5998c329e93930241728eef8370496d60a44a3945589320402db0223c6ef527",
+          "SH_Data/Managed/System.Security.dll": "c931417eb4690730438d7c93d1cf6e1864695d8d90a5833fe83298802a84ee58",
+          "SH_Data/Managed/System.ServiceModel.Internals.dll": "44ba40965149ae2cc0021100ca6f5157346d8df8a88fdaf76489b208f163e933",
+          "SH_Data/Managed/System.Xml.dll": "340ef89526404ea0a8161efcea85216efaae956f09fe28a01f565d40de38e683",
+          "SH_Data/Managed/System.Xml.Linq.dll": "5fa26c37af7ed3c73c2909c95406f91dad5bd366bff822a640142b9c556020c8",
+          "SH_Data/Managed/Unity.Timeline.dll": "79240e6a734636fb303e9a10afb7aef3d9f78ca5efd7295967792316bea3ac49",
+          "SH_Data/Managed/UnityEngine.AccessibilityModule.dll": "24bb309915137cb41a6f7f64fabe665cc3d48762157c1e552b88f307689e87b0",
+          "SH_Data/Managed/UnityEngine.AIModule.dll": "744fb3c54b08eb7ce4edb8fba796340bf7d567b92e4a479ef047af6ae385014f",
+          "SH_Data/Managed/UnityEngine.AndroidJNIModule.dll": "3e21973b82db726d144e4573ba0e2ba15b1374736eaeb59a708fef88a596f973",
+          "SH_Data/Managed/UnityEngine.AnimationModule.dll": "53d55909cc8f8c82abea29ab107b3b8e970975ed951e1ec2791d085aebabd560",
+          "SH_Data/Managed/UnityEngine.ARModule.dll": "9d9d9f7cbb8d9e7fcf327906a8ab413fc4060877bbe7242e50cbf06a8a155f6d",
+          "SH_Data/Managed/UnityEngine.AssetBundleModule.dll": "cc805b66537f592819da24b2fec94ebae35affcf1b02e2648e62aaa30f2f4b04",
+          "SH_Data/Managed/UnityEngine.AudioModule.dll": "f0fc4a409425171039a77aa699807a65623e15a6aeec00cfd64df601fe2d28ec",
+          "SH_Data/Managed/UnityEngine.ClothModule.dll": "cc336772d16dd36a8e8d948c81a458d9449ec519cbc04d689cc93792da2b8a16",
+          "SH_Data/Managed/UnityEngine.ClusterInputModule.dll": "10690babdf6d49c80dc26c66fdd7234a9f16b460344edffaef8b91a0bd62c1d4",
+          "SH_Data/Managed/UnityEngine.ClusterRendererModule.dll": "1573141ffebf807f72cca3bb7a16a0938b76a4994c5facc08f010133157324b9",
+          "SH_Data/Managed/UnityEngine.CoreModule.dll": "32572aef39e4e9b2cd1b732d0e01998874993344c5682662fad513a3e7e49658",
+          "SH_Data/Managed/UnityEngine.CrashReportingModule.dll": "0ac4d3323821af65a790cad927d5712248ba267c14d8543158b8e10d6f5c41de",
+          "SH_Data/Managed/UnityEngine.DirectorModule.dll": "36387604c819a669bbecdd779d7a9df89976e588b44b7c3f2908384bc331bf4d",
+          "SH_Data/Managed/UnityEngine.dll": "4e2fc42f42059559768f0308af60e4e2cdf2ed58111da9a3a2df5ebf6abb68ae",
+          "SH_Data/Managed/UnityEngine.DSPGraphModule.dll": "956f7a058e36058e134c657de877c3f52ca19c4bb1f23bc216c7f9ebaae8065e",
+          "SH_Data/Managed/UnityEngine.GameCenterModule.dll": "6db8d5a146fbc67d4f2fd4579d8e1389963b74d8332dc8b5c19868fd28a4a644",
+          "SH_Data/Managed/UnityEngine.GIModule.dll": "a086be50ea50703111917c9e95b9fec8799ee0e64ae3437d2c51935363e7cebc",
+          "SH_Data/Managed/UnityEngine.GridModule.dll": "bb51be687cf5d139c566f2ee54e52f9cdbdcc6fc3aced5030b268f9cc944b39b",
+          "SH_Data/Managed/UnityEngine.HotReloadModule.dll": "e334c23602c7d5b57b6d82f9f104b0501ff9b1c1e0ebfc4284e2ac5aba898282",
+          "SH_Data/Managed/UnityEngine.ImageConversionModule.dll": "4bd837a65c7dcf0c9155d15c0630a5a580c53b8bd1c80bdad659e543f80cf7b1",
+          "SH_Data/Managed/UnityEngine.IMGUIModule.dll": "1809669a9c76ab7e115f81bf67a0f0e94d77b414186c2b9f4314179d74e9884d",
+          "SH_Data/Managed/UnityEngine.InputLegacyModule.dll": "e68e52e6d2019936216e7a8dd6ea2c079c7f7fa3db1303b9bef6788243e95437",
+          "SH_Data/Managed/UnityEngine.InputModule.dll": "f6242ebfb39b98ce5a09dcccf9bea03dd0d78ad5b6e16da797bc10444aab0def",
+          "SH_Data/Managed/UnityEngine.JSONSerializeModule.dll": "3782620d077b803c1235c46d6a4a3a4f95d8714f1581d58f869383c12f1af8a3",
+          "SH_Data/Managed/UnityEngine.LocalizationModule.dll": "5d4e6c785432319daac6ec296db011829932185a02cc6451c5c40906b554d2b5",
+          "SH_Data/Managed/UnityEngine.ParticleSystemModule.dll": "f92efc4be3cd49bdf5a7dc5a69b8e3e9785d9178b6c8e3d82fbbe24fedecaea4",
+          "SH_Data/Managed/UnityEngine.PerformanceReportingModule.dll": "b5f8fb199133a5aa664add7ac8af1f29bc35c57dd949265509482118c8b8b783",
+          "SH_Data/Managed/UnityEngine.Physics2DModule.dll": "2e3b65dee1a1b6bc80fffab9c477f5e55d3f5fed9ff5cb1fe5be8a422f5fdb59",
+          "SH_Data/Managed/UnityEngine.PhysicsModule.dll": "de0fcc69c3b078c994518fd2b6addb1a298c757d8095e0fb223afed5f1833351",
+          "SH_Data/Managed/UnityEngine.ProfilerModule.dll": "0b7564791e3afffbcf4700dbf86e7c456b4d5528508f4e4455eeeff38a366729",
+          "SH_Data/Managed/UnityEngine.RuntimeInitializeOnLoadManagerInitializerModule.dll": "5e6cee7bde83fe618f02597ddf10b2df421056ff8cd1c70094eda8ae79d1a6c0",
+          "SH_Data/Managed/UnityEngine.ScreenCaptureModule.dll": "645960fa2dd30cb79049995c75647bddbc38695cff7c067bfb152d287a383dff",
+          "SH_Data/Managed/UnityEngine.SharedInternalsModule.dll": "68c8fd1be3431bb4dc87aa264d802548888e7c9949319dbb4e51eb75f61010ce",
+          "SH_Data/Managed/UnityEngine.SpatialTracking.dll": "7ef8637a43b7edf5b4577d192f304b2ba561b48c4a6bcac5846ae7ea659935b9",
+          "SH_Data/Managed/UnityEngine.SpriteMaskModule.dll": "caea2fc6b940697ff24fa3b43f65fd3082bc27d0cf01f23589f357d37547311c",
+          "SH_Data/Managed/UnityEngine.SpriteShapeModule.dll": "0b71f25800afcccd0eecd254d39925fac002265d7ee302ef806ca8634069b86f",
+          "SH_Data/Managed/UnityEngine.StreamingModule.dll": "341b53f68728c77866c688277ff2b2387cadaf986b82f14a939b52cb5e053e73",
+          "SH_Data/Managed/UnityEngine.SubstanceModule.dll": "839f61a59274c3debc76551de08924c0d0ae801b99d43bfb10f7201dd196c4ee",
+          "SH_Data/Managed/UnityEngine.SubsystemsModule.dll": "90e5e4204c53c5f0e93f7c6fe7ce7b52fee4c95adcfcdf8fd25194caff76c0ac",
+          "SH_Data/Managed/UnityEngine.TerrainModule.dll": "c74c515b323bc48d3fe0362cae48d07d2f8812f5313394d4a97418ff60613983",
+          "SH_Data/Managed/UnityEngine.TerrainPhysicsModule.dll": "4994a62ddd2857c2d68ccf809cb91d3e067a1aa3a5dafa98106aeee71e7db441",
+          "SH_Data/Managed/UnityEngine.TextCoreModule.dll": "5d36823b178018de4ce2aaeec2eed70912a48908f3ddbe721a18fcb106e1d3be",
+          "SH_Data/Managed/UnityEngine.TextRenderingModule.dll": "a781542163647487631378c56858013a3a9cf857311c4d29fadb9ac276495f73",
+          "SH_Data/Managed/UnityEngine.TilemapModule.dll": "8c251d30ea180fb5db317b5d1101382fac3ca8fffd38f33702975f5659629051",
+          "SH_Data/Managed/UnityEngine.TLSModule.dll": "dc21e85fb8e7e7bb6956cf627fd5c3d52103e49484e4a92e33f0016d21a80ba6",
+          "SH_Data/Managed/UnityEngine.UI.dll": "d7da05aa02ecaea83b8f11c93ecd03f117f45197d6de0e937d7f2bfdcdbbc722",
+          "SH_Data/Managed/UnityEngine.UIElementsModule.dll": "8024ea95540406afb7bf025342436940b60c9bef4b345dc7425035994a7862cc",
+          "SH_Data/Managed/UnityEngine.UIElementsNativeModule.dll": "8c27636fa14890a8bee1b8239d3f178b3f719e4e9decd3d81b46fc201bb508fa",
+          "SH_Data/Managed/UnityEngine.UIModule.dll": "160d98a221a768cf35f1ae52722ca8075e258cd5c99a40a5bcb730c8fe4ee6f8",
+          "SH_Data/Managed/UnityEngine.UmbraModule.dll": "e0a85f82b614acf0eca76da305e395299c33c11bdb4e312bb8cca1e5047ee140",
+          "SH_Data/Managed/UnityEngine.UNETModule.dll": "23198e32eee51c27ea26fe1d8782edd3e6aba7a4971c3244ca3247c43213376d",
+          "SH_Data/Managed/UnityEngine.UnityAnalyticsModule.dll": "128c04539d7eff3415b5e0baa40150167f67f8623ea0e5a45c94d572d08006c4",
+          "SH_Data/Managed/UnityEngine.UnityConnectModule.dll": "60504fdf2cdde829d09b7ecaa6aa4497a2e1790ebab66dca8a07930bd4ff878a",
+          "SH_Data/Managed/UnityEngine.UnityCurlModule.dll": "554f96b9d1227da09de388c92ff951d2afffbfc3015bfe1c6f4f686f4f25f989",
+          "SH_Data/Managed/UnityEngine.UnityTestProtocolModule.dll": "2042ac4a0e3e3e98f29a5ba8b93571d22417876724ab34e63621727bc948efd8",
+          "SH_Data/Managed/UnityEngine.UnityWebRequestAssetBundleModule.dll": "daf8b6d4fbb9e48acbcf6b1f6ad6e351b0363d1bd1c110e7fe3fb4a593b93c71",
+          "SH_Data/Managed/UnityEngine.UnityWebRequestAudioModule.dll": "c546a1593b1157d504bd421dd577d39160654cb446dd40e65f041b3d28a60a5d",
+          "SH_Data/Managed/UnityEngine.UnityWebRequestModule.dll": "1b0f7322b23b345927058f41083ccd8b1c8425d74daa2208fb531a841f314313",
+          "SH_Data/Managed/UnityEngine.UnityWebRequestTextureModule.dll": "5d8fa5f42d60f811f9e5b37ab6ecc17ba2efa118bc042be77a9f940854ec8351",
+          "SH_Data/Managed/UnityEngine.UnityWebRequestWWWModule.dll": "9870741ce4e32e202935d93b99f3678e2e19c3f516c1bb5eb1080c9bef260739",
+          "SH_Data/Managed/UnityEngine.VehiclesModule.dll": "2e671c680605744856646f531a37f32cbc9fca2746dd68a778a8882ea934996f",
+          "SH_Data/Managed/UnityEngine.VFXModule.dll": "7c47e3de50c30b8ece805105726c13e23315da89ab09c3762a3e84e733213aaa",
+          "SH_Data/Managed/UnityEngine.VideoModule.dll": "76cb252f6ad2d844407bace2f89ef7b0c36a16fe641dd5887d5657bced1cf338",
+          "SH_Data/Managed/UnityEngine.VirtualTexturingModule.dll": "42cf6e220d45e17556ca59eb951012df713dae874670017e3ae5815a1f5a9735",
+          "SH_Data/Managed/UnityEngine.VRModule.dll": "389681b0b5f429606ebbe6dcafebb834e1e4fa0e0f8369f8afa86ebb044be2ff",
+          "SH_Data/Managed/UnityEngine.WindModule.dll": "26767c1e8f10b99809595e9e4e59191602c63e274b023b46b7747c9975fe85db",
+          "SH_Data/Managed/UnityEngine.XR.LegacyInputHelpers.dll": "65fa84df43644597410d2d23a4daf719a8f89234586d7a5c79e02376877b31e2",
+          "SH_Data/Managed/UnityEngine.XRModule.dll": "580d6d24e777fcb8a471f60635b4d97bf33f93b5b2dcbde9476adadb61fee912"
+        }
+      }
+    ]
+  },
+  "toolchain": {
+    "cecil": "${MONO_CECIL}"
+  },
+  "pass_sources": [
+    "passes/*.cs"
+  ],
+  "assemblies": [
+    {
+      "name": "Assembly-CSharp",
+      "passes": [
+        "Platform",
+        "ReflectionCompat",
+        "StringCompat"
+      ],
+      "forbid": [
+        "com.rlabrecque.steamworks.net"
+      ],
+      "forbid_native": [
+        "steam_api",
+        "User32",
+        "XInputInterface",
+        "InControlNative",
+        "ConvexDecompositionDll"
+      ]
+    },
+    {
+      "name": "Assembly-CSharp-firstpass",
+      "passes": [
+        "Platform",
+        "JsonAot"
+      ],
+      "forbid_native": [
+        "PS4NativeReplays",
+        "InputProvider",
+        "openvr_api"
+      ]
+    },
+    {
+      "name": "UnityEngine.UI"
+    },
+    {
+      "name": "Unity.Timeline"
+    },
+    {
+      "name": "HOTween"
+    },
+    {
+      "name": "KopiLua",
+      "passes": [
+        "LuaAot"
+      ]
+    },
+    {
+      "name": "KopiLuaInterface",
+      "passes": [
+        "LuaInterfaceAot"
+      ]
+    },
+    {
+      "name": "DecalSystem.Runtime"
+    },
+    {
+      "name": "GraphLogger"
+    },
+    {
+      "name": "ProBuilderCore-Unity5"
+    },
+    {
+      "name": "ProBuilderMeshOps-Unity5"
+    },
+    {
+      "name": "ProCore"
+    },
+    {
+      "name": "LineBreaker",
+      "passes": [
+        "StringCompat"
+      ]
+    },
+    {
+      "name": "SUPERHOTSPY-Shared",
+      "passes": [
+        "Platform"
+      ]
+    },
+    {
+      "name": "UnityEngine.SpatialTracking"
+    },
+    {
+      "name": "UnityEngine.XR.LegacyInputHelpers"
+    }
+  ]
+}
