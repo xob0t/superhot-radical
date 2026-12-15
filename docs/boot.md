@@ -11,9 +11,12 @@ $env:RADICAL_STATE_HASH = '1'
 $env:RADICAL_ICALL_COUNT = '1'
 $env:RADICAL_RENDER_SHOT = '35,80,599'
 python -I port.py run --frames 600
+python -I tools/check_boot.py work/run --inspect-render
 ```
 
-Check the scene transitions in `work/run/radical.log` and the script counts in `work/run/icall-report.txt`. A successful process exit alone does not establish that scripts ran. State hashes are in `work/run/state.tsv` and frame readbacks in `work/render/`. Copy any evidence worth keeping under `work/` before repeating a run.
+The checker verifies complete frame records, successful startup callbacks and the scene transition using `radical.log`, `frames.tsv` and `icall-report.txt`. It reports later callback failures separately. Exit code 0 means managed boot passed, 1 means a check failed and 2 means the evidence could not be read or was incomplete.
+
+The optional `--inspect-render` flag uses Pillow to check RGB variation in menu backbuffers recorded by that run. Use `--require-non-solid` to fail if none vary. A varied image alone cannot establish that the menu is readable or accepts input. State hashes are in `work/run/state.tsv` and frame readbacks in `work/render/`. Copy any evidence worth keeping under `work/` before repeating a run.
 
 ## Observed
 
