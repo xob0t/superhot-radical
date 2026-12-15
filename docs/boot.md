@@ -24,7 +24,19 @@ The optional `--inspect-render` flag uses Pillow to check RGB variation in menu 
 - The game's asynchronous scene request activated scene 1, `SHMenu`, on frame 37. Radical loaded 61 GameObjects and 193 scripts. Independent 300-frame and 600-frame runs produced identical first 300 state records.
 - Back-buffer reads at frames 35, 80 and 599 were entirely black. The menu camera target held one solid color. The 600-frame run reached 138 distinct engine calls, 76 of which still returned stub values.
 
-## Next checks
+## First-launch input
+
+The first keyboard test used the same offline package with a local integration of Radical [#677](https://github.com/xob0t/radical/pull/677), [#679](https://github.com/xob0t/radical/pull/679), [#680](https://github.com/xob0t/radical/pull/680), [#683](https://github.com/xob0t/radical/pull/683), [#684](https://github.com/xob0t/radical/pull/684) and the [mixer changes](https://github.com/xob0t/radical/commit/3ab01ba5). The basic startup branch alone lacks the object creation and mixer calls needed for this test.
+
+```powershell
+python -I tools/check_input.py capture "$env:SUPERHOT_GAME"
+```
+
+Set `SUPERHOT_GAME` to the installation folder and `RADICAL_ROOT` to the combined engine checkout. The tool creates two fresh sandboxes under a unique directory in `work/`. It compares a 3,150-frame control run with a second run that taps Return at frame 3,000. To recheck saved evidence, pass the two directories to `python -I tools/check_input.py compare <control> <return>`.
+
+In two pairs the state hashes matched through frame 2,999 and first differed on the tap. Only the Return run created an audio source for the terminal Enter cue and requested playback on that frame. This verifies the script response. Playback was stubbed and the sampled frames were black. One further pair showed the same input response but failed the strict state comparison at frame 1,159, before the tap. A repeat with detailed state logging matched there. That frame normally creates two incoming-message sounds. The reason for the intermittent timing difference remains open.
+
+## Next checks on the startup branch
 
 1. Trace the first `AudioManager.Awake` failure and the missing sound lookups in text and menu startup. Both `AudioManager.Update` and `Crosshair2D.Update` threw on all 563 menu frames.
 2. Check the Unity 2020 camera and texture calls. Two render texture requests reported an unsupported format. `AsciiText.Start` reported an unreadable texture. Verify a visible, responsive menu before testing the [first level](rendering.md).
