@@ -47,6 +47,19 @@ class ContinuousTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             route.resume.check_route(self.log, self.end, self.callbacks)
 
+    def test_four_agent_tracks_require_consistent_instances_through_the_turn(self):
+        self.assertEqual(len(route.AGENTS), 4)
+        rows = []
+        for obj, track in enumerate(route.AGENTS):
+            self.assertTrue(track.keys() <= route.POSITIONS.keys())
+            for f, (x, y, z) in track.items():
+                rows.append(f"DETAIL f={f} s=- go id={obj} px={x} py={y} pz={z} path=Enemy/EnemyBody\n")
+        self.assertEqual(route.check_agents(rows), 0)
+        for bad in (rows[:-1], [rows[0].replace("id=0 ", "id=20 "), *rows[1:]],
+                    [row.replace("pz=-4.1593 ", "pz=-4.7428 ") for row in rows]):
+            with self.assertRaises(ValueError):
+                route.check_agents(bad)
+
     def test_player_only_during_transition(self):
         rows = [f"DETAIL f={f} s=- go id=1 px={x} py={y} pz={z} path=_Player\n"
                 for f, (x, y, z) in route.POSITIONS.items()]
