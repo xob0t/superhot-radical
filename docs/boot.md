@@ -313,10 +313,12 @@ check tracks those same two instances into motion and requires each of the eight
 entry positions to match within 0.001 Unity units. The second menu timing shifts
 all eight samples by one frame. Older captures lack the four entry frames.
 
-The [paused projection branch](https://github.com/xob0t/radical/pull/810) at
-e5934edc passed both timings with a maximum entry error of 0.000065 units.
-The longer resume still restarted at 6,098. In a separate uninterrupted run
-the restart at 14,886 was missing. That check retains its original timing.
+[Radical 74ada106](https://github.com/xob0t/radical/commit/74ada106448beaf017ba0e39eaad4a65347bdd71)
+passed both timings with a maximum entry error below 0.000065 units. With the
+same engine, the uninterrupted route restarted the second room on the expected
+frame 14,886. The separate 8,627-frame resume from a fresh first clear restarted
+that room at 6,281 and failed the third-room entry check. A restart does not
+establish a second clear.
 
 The check requires the alley on frame 3,225 and all 2,161 flow updates, with
 no reload or managed errors. It checks the player and camera at 14 points within
