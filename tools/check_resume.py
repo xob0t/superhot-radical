@@ -54,9 +54,42 @@ CORRIDOR_POSITIONS = {
 }
 
 
+# Unity 2020.3 repeats agreed at these checkpoints. Later scene outcomes vary.
+# Frame numbers are zero-based, with the alley entered at 3225.
+NAV_PLAYER = {
+    3755: (21.2136, 3.6100, 2.5488), 4105: (19.4027, 3.6100, 1.5281),
+    4205: (17.7704, 3.6100, 0.4613), 4455: (18.0713, 3.6100, 2.3626),
+    4555: (15.8930, 3.6100, -0.0498), 4705: (15.5670, 3.6100, -0.9088),
+    4905: (19.9953, 3.6100, -0.6081), 5005: (19.9853, 3.6100, -0.6076),
+    5055: (19.1894, 3.6100, -0.5683), 5105: (17.5133, 3.6100, -0.4854),
+    5155: (17.4548, 3.6100, -0.6031), 5205: (16.8219, 3.6100, -1.8764),
+    5305: (17.0149, 3.6100, -2.2671), 5385: (19.8450, 3.6100, -2.8703),
+}
+NAV_AGENTS = (
+    {3755: (9.0837, 2.0300, -5.8237), 3805: (9.8031, 2.0300, -5.1969)},
+    {3755: (12.3792, 2.0300, 2.5282), 4105: (14.7519, 2.0300, 0.6571),
+     4205: (16.3028, 2.0300, -0.0415)},
+    {4455: (7.7752, 2.0731, 4.1150), 4555: (11.4844, 2.0300, 2.9000),
+     4705: (12.8411, 2.0300, 2.0734), 4905: (17.2576, 2.0300, -0.4643)},
+    {4455: (4.9488, 2.0300, -1.5532), 4555: (5.5058, 2.0300, -4.8265),
+     4705: (7.1332, 2.0300, -4.7733), 4905: (12.4652, 2.0300, -4.7229),
+     5005: (12.8600, 2.0300, -4.7170), 5055: (13.0857, 2.0300, -4.6992),
+     5105: (13.5831, 2.0300, -4.7668), 5155: (13.6595, 2.0300, -4.8059),
+     5205: (13.9147, 2.0300, -4.9367), 5385: (13.9209, 2.0300, -4.9399)},
+)
+NAV_SAMPLES = sorted(set(NAV_PLAYER).union(*NAV_AGENTS))
+NAV_FRAMES = NAV_SAMPLES[-1] + 1
+NAV_EVENTS = tuple((f, event) for f, event in EVENTS if f < NAV_FRAMES)
+NAV_KEYS = "".join(f"frame {f} {event}\n" for f, event in NAV_EVENTS)
+
+
 def check_corridor(state, entry=ENTRY):
+    return check_positions(state, CORRIDOR_POSITIONS, entry, "corridor")
+
+
+def check_positions(state, positions, entry, label):
     paths = ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera")
-    targets = {(entry + age, path): position for age, position in CORRIDOR_POSITIONS.items() for path in paths}
+    targets = {(entry + age, path): position for age, position in positions.items() for path in paths}
     seen = set()
     worst = 0.0
     for line in state:
@@ -71,15 +104,15 @@ def check_corridor(state, entry=ENTRY):
         if expected is None:
             continue
         if (frame, path) in seen:
-            raise ValueError(f"duplicate corridor sample at {frame} for {path}")
+            raise ValueError(f"duplicate {label} sample at {frame} for {path}")
         seen.add((frame, path))
         actual = tuple(float(fields.get(axis, "nan")) for axis in ("px", "py", "pz"))
         distance = math.dist(expected, actual)
         if not math.isfinite(distance) or distance > 0.02:
-            raise ValueError(f"corridor position at frame {frame} for {path}: {actual}, expected {expected}")
+            raise ValueError(f"{label} position at frame {frame} for {path}: {actual}, expected {expected}")
         worst = max(worst, distance)
     if missing := targets.keys() - seen:
-        raise ValueError(f"missing corridor sample {min(missing)}")
+        raise ValueError(f"missing {label} sample {min(missing)}")
     return worst
 
 
@@ -103,7 +136,15 @@ def copy_sandbox(work, source, destination, *, second_clear=False):
     shutil.copytree(sandbox, destination, ignore=check_links)
 
 
-def capture(game, source=None, corridor=False):
+def route_spec(corridor, navigation):
+    if navigation:
+        if corridor:
+            raise ValueError("navigation and corridor are separate runs")
+        return NAV_KEYS, NAV_FRAMES
+    return (CORRIDOR_KEYS, CORRIDOR_FRAMES) if corridor else (KEYS, FRAMES)
+
+
+def capture(game, source=None, corridor=False, navigation=False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import port
 
@@ -115,14 +156,18 @@ def capture(game, source=None, corridor=False):
     root = Path(tempfile.mkdtemp(prefix="resume-", dir=port.WORK))
     print(f"Saving resumed run under {root}", flush=True)
     copy_sandbox(port.WORK, source, root / "sandbox")
-    (root / "keys.txt").write_text(CORRIDOR_KEYS if corridor else KEYS, encoding="ascii")
+    keys, frames = route_spec(corridor, navigation)
+    (root / "keys.txt").write_text(keys, encoding="ascii")
     env = harness.child_env(RADICAL_INPUT_SCRIPT="keys.txt", RADICAL_FIXED_DISPLAY="960x544",
                             RADICAL_STATE_HASH=1, RADICAL_RENDER_SHOT="2999,3300,3642,3747,3817,4132,4615,4965,5265,5615,6405,7005,7605,7700,7800,7900,7950")
     if corridor:
         samples = ",".join(str(ENTRY + age) for age in CORRIDOR_POSITIONS)
         env["RADICAL_STATE_HASH_DETAIL"] = samples
         env["RADICAL_RENDER_SHOT"] += "," + samples
-    if port.run(engine, game.resolve(), CORRIDOR_FRAMES if corridor else FRAMES, work=root, env=env):
+    if navigation:
+        env["RADICAL_STATE_HASH_DETAIL"] = ",".join(map(str, NAV_SAMPLES))
+        env["RADICAL_RENDER_SHOT"] = "3755,4455,4905,5055,5385"
+    if port.run(engine, game.resolve(), frames, work=root, env=env):
         raise ValueError("resumed run failed")
     return root
 
@@ -132,24 +177,36 @@ def scene_loads(log):
                             r"\[(?:before )?frame (\d+)\]$", log, re.MULTILINE))
 
 
-def check_route(log, report, callbacks, corridor=False):
+def check_route(log, report, callbacks, corridor=False, navigation=False):
     loads = scene_loads(log)
     scenes = [(m[1], m[2]) for m in loads]
-    if scenes != [("0", "PCFirst"), ("1", "SHMenu"), ("4", check_intro.ALLEY), ("5", THIRD)]:
+    expected_scenes = [("0", "PCFirst"), ("1", "SHMenu"), ("4", check_intro.ALLEY)]
+    if not navigation:
+        expected_scenes.append(("5", THIRD))
+    if scenes != expected_scenes:
         raise ValueError(f"unexpected resumed scenes {scenes}")
     if not 0 <= int(loads[1][3]) < 3000 or int(loads[2][3]) != 3225:
         raise ValueError("resume timing differs from the Unity reference")
-    third = int(loads[3][3])
-    if not HANDOVER < third <= FRAMES - 120:
-        raise ValueError(f"unexpected third level entry at {third}")
     events = re.findall(r"^I input-script frame (\d+): (.+)$", log, re.MULTILINE)
-    expected = [EVENTS[0], (3002, "up Return (tap)"), *EVENTS[1:]]
+    script = NAV_EVENTS if navigation else EVENTS
+    expected = [script[0], (3002, "up Return (tap)"), *script[1:]]
     if corridor:
-        if third != ENTRY:
-            raise ValueError(f"corridor replay is out of sync at frame {third}")
         expected.extend(CORRIDOR_EVENTS)
     if [(int(frame), event) for frame, event in events] != expected:
         raise ValueError("incomplete or unexpected input")
+    if navigation:
+        start = callbacks.get(f"{check_intro.ALLEY}FlowControl.Start")
+        updates = callbacks.get(f"{check_intro.ALLEY}FlowControl.Update", (0, 0))
+        end = f"end of run: active scene '{check_intro.ALLEY}',"
+        if (start != (1, 0) or updates != (NAV_FRAMES - 3225, 0) or end not in log
+                or end not in report or "NATIVE CRASH:" in report):
+            raise ValueError("incomplete alley navigation")
+        return
+    third = int(loads[3][3])
+    if not HANDOVER < third <= FRAMES - 120:
+        raise ValueError(f"unexpected third level entry at {third}")
+    if corridor and third != ENTRY:
+        raise ValueError(f"corridor replay is out of sync at frame {third}")
     before, _, after = log[loads[2].end():loads[3].start()].partition(
         f"I input-script frame {HANDOVER}: mousedown 0\n")
     if not after or "AddComponent(SHReplays.SHMimicComponent)" not in before:
@@ -180,12 +237,23 @@ def read_capture(root, expected):
     return log, report, callbacks, stubs
 
 
-def check(root, corridor=False):
-    if (root / "keys.txt").read_text(encoding="ascii") != (CORRIDOR_KEYS if corridor else KEYS):
+def check(root, corridor=False, navigation=False):
+    keys, frames = route_spec(corridor, navigation)
+    if (root / "keys.txt").read_text(encoding="ascii") != keys:
         raise ValueError("wrong resume script")
-    expected = CORRIDOR_FRAMES if corridor else FRAMES
-    log, report, callbacks, stubs = read_capture(root, expected)
-    third = check_route(log, report, callbacks, corridor)
+    log, report, callbacks, stubs = read_capture(root, frames)
+    third = check_route(log, report, callbacks, corridor, navigation)
+    if navigation:
+        path = root / "run" / "state.tsv"
+        with path.open(encoding="utf-8", errors="replace") as state:
+            error = check_positions(state, NAV_PLAYER, 0, "alley")
+        with path.open(encoding="utf-8", errors="replace") as state:
+            agents = check_intro.navigation_error(state, "Enemy/EnemyBody", NAV_AGENTS)
+        if agents > 0.10:
+            raise ValueError(f"alley agent error {agents:.6f} exceeds 0.10 Unity units")
+        print(f"PASS resumed movement through frame {NAV_FRAMES - 1}. Maximum player/camera error {error:.6f}, "
+              f"four agent tracks {agents:.6f} Unity units. Completion untested.")
+        return
     if corridor:
         with (root / "run" / "state.tsv").open(encoding="utf-8", errors="replace") as state:
             error = check_corridor(state)
@@ -200,11 +268,14 @@ if __name__ == "__main__":
     mode.add_argument("--game", type=Path, help="folder containing SH_Data")
     mode.add_argument("--check", type=Path, help="check a saved resume capture")
     parser.add_argument("--from-advance", type=Path, help="reuse a successful --advance test sandbox")
-    parser.add_argument("--corridor", action="store_true", help="check the third room floor, walk and stop")
+    route = parser.add_mutually_exclusive_group()
+    route.add_argument("--navigation", action="store_true", help="check four alley paths without testing completion")
+    route.add_argument("--corridor", action="store_true", help="check the third room floor, walk and stop")
     args = parser.parse_args()
     if args.from_advance and not args.game:
         parser.error("--from-advance requires --game")
     try:
-        check(args.check or capture(args.game, args.from_advance, args.corridor), args.corridor)
+        check(args.check or capture(args.game, args.from_advance, args.corridor, args.navigation),
+              args.corridor, args.navigation)
     except (OSError, ValueError) as error:
         sys.exit(f"FAIL {error}")

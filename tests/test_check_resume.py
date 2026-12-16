@@ -34,6 +34,46 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual([int(line.split()[1]) for line in resume.KEYS.splitlines()],
                          sorted(f for f, _ in resume.EVENTS))
 
+    def test_navigation_is_a_strict_prefix_and_cannot_pass_as_a_clear(self):
+        self.assertTrue(resume.KEYS.startswith(resume.NAV_KEYS))
+        self.assertEqual(resume.NAV_FRAMES, 5386)
+        with self.assertRaises(ValueError):
+            resume.route_spec(True, True)
+        log = self.log.split("I input-script frame 5395:")[0]
+        end = self.end.replace(resume.THIRD, resume.check_intro.ALLEY)
+        log += "I progress " + end
+        name = f"{resume.check_intro.ALLEY}FlowControl.Update"
+        callbacks = {**self.callbacks, name: (2161, 0)}
+        resume.check_route(log, end, callbacks, navigation=True)
+        with self.assertRaises(ValueError):
+            resume.check_route(log, end, callbacks)
+        for bad in (self.log, log.replace("3225", "3226"), log.replace("5285", "5284"),
+                    log.replace("active scene", "inactive scene"), log + log):
+            with self.assertRaises(ValueError):
+                resume.check_route(bad, end, callbacks, navigation=True)
+        with self.assertRaises(ValueError):
+            resume.check_route(log, end, {**callbacks, name: (2160, 0)}, navigation=True)
+
+    def test_navigation_requires_four_complete_tracks_and_camera(self):
+        def row(frame, obj, pos, path):
+            x, y, z = pos
+            return f"DETAIL f={frame} s=- go id={obj} px={x} py={y} pz={z} path={path}\n"
+        rows = [row(f, i, pos, "Enemy/EnemyBody") for i, track in enumerate(resume.NAV_AGENTS)
+                for f, pos in track.items()]
+        def error(data):
+            return resume.check_intro.navigation_error(data, "Enemy/EnemyBody", resume.NAV_AGENTS)
+        self.assertEqual(error(rows), 0)
+        for bad in (rows[1:], rows + rows[:1], [*rows[:-1], rows[-1].replace("id=3", "id=4")],
+                    [rows[0].replace("py=2.03", "py=nan"), *rows[1:]]):
+            with self.assertRaises(ValueError):
+                error(bad)
+        self.assertGreater(error([s.replace("px=13.0857", "px=13.5") for s in rows]), 0.1)
+        samples = [row(f, 1, pos, path) for f, pos in resume.NAV_PLAYER.items()
+                   for path in ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera")]
+        self.assertEqual(resume.check_positions(samples, resume.NAV_PLAYER, 0, "alley"), 0)
+        with self.assertRaises(ValueError):
+            resume.check_positions(samples[:-1], resume.NAV_PLAYER, 0, "alley")
+
     def test_copy_is_isolated_and_only_uses_test_runs(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)
