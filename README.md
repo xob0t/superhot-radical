@@ -2,7 +2,7 @@
 
 An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. The current target is Windows x64. This repository contains no game or Unity binaries.
 
-**Status** — On Windows the scripted route completes the opening chat and first room, plays the automatic replay and enters the second level. A previous build also completed the second level in a fresh process. The current replay can restart that room in both Radical and Unity. With a verified second-clear test save, a fresh process loads the third room and the player can walk and stop on the corridor floor. Lighting, character poses and effects still differ from Unity. Uninterrupted progression through the second level, later gameplay and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
+**Status** — On Windows the scripted route completes the opening chat and first room, plays the automatic replay and enters the second level. A previous build also completed the second level in a fresh process. The current replay can restart that room in both Radical and Unity. With a verified second-clear test save, a fresh process loads the third room and the player can walk and stop on the corridor floor. One agent on the [first-room descent](docs/boot.md#first-room-navigation) exceeds the navigation tolerance. Lighting, character poses and effects still differ from Unity. Uninterrupted progression through the second level, later gameplay and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
 
 ## Build on Windows
 
