@@ -51,6 +51,8 @@ Set `SUPERHOT_GAME` and use the engine build above. Each check starts with a fre
 | [Check resumed movement and four agent paths](docs/boot.md#resumed-alley-navigation) | `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME" --navigation` |
 | [Resume, finish the second level and enter the third](docs/boot.md#resume-and-complete-the-second-level) | `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME"` |
 
+Use the [offline progress check](docs/boot.md#offline-progress) to compare a first clear and menu return with Unity's saved profiles.
+
 The [corridor check](docs/boot.md#third-room-floor-and-movement) requires a Radical build with static triangle mesh collision. Add `--corridor` to the resume command to check the floor and movement in the third room.
 
 To check a fresh launch from an existing second clear, run [the third-room reload check](docs/boot.md#third-room-reload) with a successful resume capture from this checkout.

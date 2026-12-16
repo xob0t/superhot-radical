@@ -46,6 +46,7 @@ def check(root):
     with (root / "run" / "state.tsv").open(encoding="utf-8") as state:
         resume.check_clock(state, CLOCK)
     print(f"PASS menu return at 3877 and second visit at 6725. {stubs} distinct stubs, no managed exceptions.")
+    return callbacks
 
 
 if __name__ == "__main__":
