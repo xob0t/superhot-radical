@@ -7,6 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_resume as resume
+import check_third as third
 
 
 class ResumeTest(unittest.TestCase):
@@ -77,3 +78,41 @@ class ResumeTest(unittest.TestCase):
             for counts in ((0, 0), (500, 1)):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     resume.check_route(self.log, self.end, {**self.callbacks, name: counts})
+
+    def test_fresh_third_room_load(self):
+        log = self.log.split("I scene    LoadScene(4")[0]
+        log += f"I scene    LoadScene(5 '{resume.THIRD}', mode=Single) -> handle 3 [frame 3225]\n"
+        log += "I input-script frame 3555: down W\nI input-script frame 3615: up W\n"
+        log += "I progress " + self.end
+        callbacks = {f"{resume.THIRD}FlowControl.Start": (1, 0), f"{resume.THIRD}FlowControl.Update": (1080, 0)}
+        third.check_route(log, self.end, callbacks)
+        for bad in (self.log, log.replace("3225", "3226"), log.replace("3555", "3556"), log + "\n" + log):
+            with self.assertRaises(ValueError):
+                third.check_route(bad, self.end, callbacks)
+        callbacks[f"{resume.THIRD}FlowControl.Update"] = (1079, 0)
+        with self.assertRaises(ValueError):
+            third.check_route(log, self.end, callbacks)
+        with self.assertRaises(ValueError):
+            resume.check_route(log, self.end, self.callbacks, True)
+
+    def test_reload_matches_original_scene_ages(self):
+        rows = [f"DETAIL f={third.ENTRY + age} s=- go id=1 px={x} py={y} pz={z} path={path}\n"
+                for age, (x, y, z) in resume.CORRIDOR_POSITIONS.items()
+                for path in ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera")]
+        self.assertEqual(resume.check_corridor(rows, third.ENTRY), 0)
+        with self.assertRaises(ValueError):
+            resume.check_corridor(rows)
+        with self.assertRaises(ValueError):
+            resume.check_corridor(rows[:-1], third.ENTRY)
+
+    def test_reload_only_copies_resume_sandboxes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "resume-second"
+            (source / "sandbox").mkdir(parents=True)
+            (source / "sandbox" / "save").write_bytes(b"test")
+            resume.copy_sandbox(work, source, work / "third", second_clear=True)
+            self.assertEqual((work / "third" / "save").read_bytes(), b"test")
+            for other in (work / "intro-first", work / "desktop", work.parent / source.name):
+                with self.assertRaises(ValueError):
+                    resume.copy_sandbox(work, other, work / "other", second_clear=True)
