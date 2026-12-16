@@ -14,11 +14,16 @@ import check_input as probe
 import port
 
 POLL = "UnityEngine.Input::GetKeyDownInt(UnityEngine.KeyCode)(13)\n"
+CLIP = "UnityEngine.AudioSource::set_clip(UnityEngine.AudioClip)(AudioSource#-9, AudioClip#42)\n"
+PLAY = "UnityEngine.AudioSource::PlayHelper(UnityEngine.AudioSource,System.UInt64)(AudioSource#-9, 0)\n"
 RESPONSE = """UnityEngine.Random::RandomRangeInt(System.Int32,System.Int32)(1, 4)
+UnityEngine.Object::GetName(UnityEngine.Object)(AudioClip#42)
 UnityEngine.Object::SetName(UnityEngine.Object,System.String)(GameObject#-7, str(30)#123"audio: R_terminal_cursor_Enter")
 UnityEngine.GameObject::Internal_AddComponentWithType(System.Type)(GameObject#-7, typeof(UnityEngine.AudioSource))
-STUB UnityEngine.AudioSource::PlayHelper(UnityEngine.AudioSource,System.UInt64)
-"""
+""" + CLIP + PLAY
+MIXER = "I audio    engine: output null, frame-driven clock, 48000 Hz stereo, DSP block 1024\n"
+CUE_LOG = "I audio    Play 'R_terminal_cursor_Enter' on source -9 (0, loop 0, volume 0.1, pan 0)\n"
+TAP_LOG = "I input-script frame 3000: tap Return\n" + CUE_LOG + "I input-script frame 3002: up Return (tap)\n"
 
 
 class InputTests(unittest.TestCase):
@@ -30,7 +35,9 @@ class InputTests(unittest.TestCase):
         for folder, tapped in ((self.control, False), (self.pressed, True)):
             (folder / "run").mkdir(parents=True)
             (folder / "keys.txt").write_text(probe.SCRIPT if tapped else "")
-            (folder / "run/radical.log").write_text(f"I input-script keys.txt: {2 if tapped else 0} events\n")
+            log = f"I input-script keys.txt: {2 if tapped else 0} events\n" + MIXER
+            (folder / "run/radical.log").write_text(log + (TAP_LOG if tapped else ""))
+            self.audio_frames(folder, [int(tapped), 0, 0], [0, int(tapped), 0])
             self.states(folder, probe.TAP if tapped else None)
             self.trace(folder, RESPONSE if tapped else "")
         boot = patch.object(probe.check_boot, "check", return_value=True)
@@ -48,11 +55,42 @@ class InputTests(unittest.TestCase):
         rows = (f"frame {i}\n{POLL}" + (response if i == at else "") for i in probe.TRACE)
         (folder / "trace.txt").write_text("".join(rows))
 
-    def test_accepts_stub_and_implemented_play_request(self):
+    def audio_frames(self, folder, plays, starts):
+        rows = (f"{probe.TAP + i}\t{p}\t{s}\n" for i, (p, s) in enumerate(zip(plays, starts)))
+        (folder / "run/frames.tsv").write_text("frame\tau_plays\tau_starts\n" + "".join(rows))
+
+    def test_accepts_same_source_and_mixer_start(self):
         probe.compare(self.control, self.pressed)
         self.assertEqual(self.boot.call_count, 2)
-        self.trace(self.pressed, RESPONSE.replace("STUB ", ""))
-        probe.compare(self.control, self.pressed)
+        for starts in ([1, 0, 0], [0, 0, 1]):
+            self.audio_frames(self.pressed, [1, 0, 0], starts)
+            probe.compare(self.control, self.pressed)
+
+    def test_requires_matching_clip_and_implemented_play(self):
+        for old, new in ((PLAY, "STUB " + PLAY), (PLAY, PLAY.replace("#-9", "#99")),
+                         (CLIP, ""), (CLIP, CLIP.replace("#42", "#43")), (CLIP, "STUB " + CLIP)):
+            with self.subTest(replacement=new), self.assertRaises(ValueError):
+                self.trace(self.pressed, RESPONSE.replace(old, new))
+                probe.compare(self.control, self.pressed)
+
+    def test_requires_named_cue_on_same_source_and_muted_mixer(self):
+        path = self.pressed / "run/radical.log"
+        log = path.read_text()
+        for old, new in ((CUE_LOG, ""), ("source -9", "source -8"), ("output null", "output device"),
+                         (TAP_LOG, CUE_LOG + TAP_LOG.replace(CUE_LOG, ""))):
+            with self.subTest(replacement=new), self.assertRaises(ValueError):
+                path.write_text(log.replace(old, new))
+                probe.compare(self.control, self.pressed)
+
+    def test_requires_one_play_and_start_only_after_return(self):
+        for plays, starts in (([1, 0, 0], [0, 0, 0]), ([0, 1, 0], [0, 1, 0]),
+                              ([1, 0, 0], [1, 1, 0]), ([1, 0], [0, 1])):
+            self.audio_frames(self.pressed, plays, starts)
+            with self.subTest(plays=plays, starts=starts), self.assertRaisesRegex(ValueError, "voice starts"):
+                probe.compare(self.control, self.pressed)
+        self.audio_frames(self.control, [0, 0, 0], [0, 1, 0])
+        with self.assertRaisesRegex(ValueError, "voice starts"):
+            probe.read_run(self.control, False)
 
     def test_failed_boot_and_ignored_script(self):
         self.boot.side_effect = [True, False]

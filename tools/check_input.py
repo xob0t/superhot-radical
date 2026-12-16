@@ -1,6 +1,7 @@
 """Compare control and Return runs, or capture a fresh pair with the verified offline port."""
 
 import argparse
+import csv
 from pathlib import Path
 import re
 import sys
@@ -45,28 +46,69 @@ def check_trace(path, pressed):
     sections = re.split(r"^frame (\d+)\n", text, flags=re.MULTILINE)
     if list(map(int, sections[1::2])) != list(TRACE) or not all(sections[2::2]):
         raise ValueError(f"{path} lacks the complete trace window")
-    frame = dict(zip(TRACE, sections[2::2]))[TAP]
+    frame = dict(zip(TRACE, sections[2::2]))[TAP].splitlines()
     poll = "UnityEngine.Input::GetKeyDownInt(UnityEngine.KeyCode)(13)"
     if poll not in frame:
         raise ValueError(f"{path} lacks a Return poll on frame {TAP}")
     if not pressed:
-        if CUE in frame:
+        if CUE in text:
             raise ValueError(f"{CUE} also appeared in the control")
         return
-    # IDs vary between builds. Follow the named GameObject through AddComponent.
-    calls = iter(frame.splitlines())
+    # IDs vary between builds. Track the clip used to name the new GameObject,
+    # then the source receiving that clip after AddComponent.
+    calls = iter(frame)
     for expected in (poll, "UnityEngine.Random::RandomRangeInt(System.Int32,System.Int32)(1, 4)"):
         if expected not in calls:
             raise ValueError(f"missing {expected} on frame {TAP}")
-    line = next((s for s in calls if s.startswith("UnityEngine.Object::SetName(") and CUE in s), "")
-    target = re.search(rf'\((GameObject#-?\d+), .*"audio: {CUE}"\)$', line)
+    clip = target = None
+    for line in calls:
+        match = re.fullmatch(r"UnityEngine\.Object::GetName\(UnityEngine\.Object\)\((AudioClip#-?\d+)\)", line)
+        if match:
+            clip = match[1]
+        if line.startswith("UnityEngine.Object::SetName("):
+            target = re.search(rf'\((GameObject#-?\d+), .*"audio: {CUE}"\)$', line)
+        if target:
+            break
     if not target:
         raise ValueError(f"missing SetName for {CUE} on frame {TAP}")
     add = ("UnityEngine.GameObject::Internal_AddComponentWithType(System.Type)"
            f"({target[1]}, typeof(UnityEngine.AudioSource))")
-    if add not in calls or not any(s.removeprefix("STUB ").startswith("UnityEngine.AudioSource::PlayHelper(")
-                                   for s in calls):
-        raise ValueError(f"missing AudioSource creation or PlayHelper after {CUE}")
+    if add not in calls:
+        raise ValueError(f"missing AudioSource creation for {CUE}")
+    assignment = next((s for s in calls if "AudioSource::set_clip(" in s), "")
+    bound = re.fullmatch(r"UnityEngine\.AudioSource::set_clip\(UnityEngine\.AudioClip\)"
+                         r"\(AudioSource#(-?\d+), (AudioClip#-?\d+)\)", assignment)
+    if not bound or bound[2] != clip:
+        raise ValueError(f"missing or mismatched clip assignment for {CUE}")
+    play = ("UnityEngine.AudioSource::PlayHelper(UnityEngine.AudioSource,System.UInt64)"
+            f"(AudioSource#{bound[1]}, 0)")
+    if play not in calls:
+        raise ValueError(f"missing implemented PlayHelper on the source for {CUE}")
+    return bound[1]
+
+
+def check_audio(run, log, source):
+    if not re.search(r"^I audio +engine: output null, frame-driven clock,", log, re.MULTILINE):
+        raise ValueError("expected a frame-driven null mixer")
+    plays = re.findall(rf"^I audio +Play '{CUE}' on source (-?\d+) ", log, re.MULTILINE)
+    if plays != ([] if source is None else [source]):
+        raise ValueError(f"unexpected mixer source for {CUE}")
+    if source is not None:
+        after_tap = log.partition(f"I input-script frame {TAP}: tap Return\n")[2]
+        during_tap, release, _ = after_tap.partition(f"I input-script frame {TAP + 2}: up Return (tap)\n")
+        if not release or f"Play '{CUE}' on source {source} " not in during_tap:
+            raise ValueError(f"missing mixer play during Return for {CUE}")
+    # A 1024-sample block at 48 kHz spans up to three 120 Hz frames. The
+    # counters are aggregate, so require an isolated play and a quiet control.
+    with (run / "frames.tsv").open(encoding="utf-8", newline="") as stream:
+        rows = [row for row in csv.DictReader(stream, delimiter="\t")
+                if TAP <= int(row["frame"]) <= TAP + 2]
+    expected = ["0", "0", "0"] if source is None else ["1", "0", "0"]
+    starts = [row.get("au_starts") for row in rows]
+    if ([row.get("au_plays") for row in rows] != expected
+            or any(count not in ("0", "1") for count in starts)
+            or starts.count("1") != expected.count("1")):
+        raise ValueError(f"unexpected audio requests or voice starts at frame {TAP}")
 
 
 def read_run(folder, pressed):
@@ -84,7 +126,8 @@ def read_run(folder, pressed):
     records = map(STATE.fullmatch, states)
     if len(states) != FRAMES or any(not m or int(m[1]) != i for i, m in enumerate(records)):
         raise ValueError(f"{folder} lacks {FRAMES} ordered state records")
-    check_trace(folder / "trace.txt", pressed)
+    source = check_trace(folder / "trace.txt", pressed)
+    check_audio(run, log, source)
     return states
 
 
@@ -94,7 +137,7 @@ def compare(control, pressed):
     if first != TAP:
         raise ValueError(f"expected first state difference at frame {TAP}, got {first}")
     print(f"PASS states match through {TAP - 1} and first differ at {TAP}. "
-          f"Only Return requested {CUE} on that frame. This checks the script response.")
+          f"Only Return requested {CUE} on that frame and started a voice in the null mixer.")
 
 
 def main(argv=None):
