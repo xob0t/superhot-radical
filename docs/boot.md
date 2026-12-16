@@ -152,6 +152,20 @@ The two engines still differ. At frame 10,931 the player positions differed by
 The replay camera and particles need more work. Direct scene entry skips the
 chat and can produce a different encounter outcome in Unity.
 
+### Verification on Radical main
+
+With [Radical 614c8b47](https://github.com/xob0t/radical/commit/614c8b4795ac9ff2baacc6c4e2d32bbb8008ee27)
+and both 3D build options enabled, the navigation, restart and completion checks
+all passed without managed exceptions. The maximum error was 0.000396 Unity
+units for the sampled player and camera positions and 0.262920 units for the
+agents. The restart occurred at frame 11,880. The completion run reached the
+second level at frame 12,843 and used 436 distinct engine calls, of which
+414 were implemented and 22 were stubs.
+
+The Unity reference can also restart the first room with the same inputs.
+In one such run it entered the room at frame 8,690 and reloaded it at 10,682.
+Compare scene transitions before comparing captures at the same frame.
+
 ## Remaining checks
 
 1. Verify progress beyond the second level entrance. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.

@@ -1,8 +1,8 @@
 # SUPERHOT on Radical
 
-An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. The first target is Windows x64. The PS Vita port is in development. This repository contains no game or Unity binaries.
+An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. The current target is Windows x64. This repository contains no game or Unity binaries.
 
-**Status** — The Windows integration build clears the first room through the opening chat, plays the automatic replay and enters the second level. The room renders with the original materials, and scripted input moves the player, advances two navigation agents and exercises a room restart. Lighting, character poses and effects still differ from Unity. Later levels and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
+**Status** — On Windows the scripted route completes the opening chat and first room, plays the automatic replay and enters the second level. The room renders with the original materials, and scripted input moves the player, advances two navigation agents and exercises a room restart. Lighting, character poses and effects still differ from Unity. Later levels and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
 
 ## Build on Windows
 
@@ -10,7 +10,14 @@ Use the original SUPERHOT, Steam build 27089675. The game pack pins the executab
 
 Use [Radical main](https://github.com/xob0t/radical) for both the compiler and the runtime. Rebuild the package if you compiled it before the [virtual internal call fix](https://github.com/xob0t/radical/commit/a8aa3df6). Older packages can abort when a render texture first sets its dimensions.
 
-1. Build Radical in a sibling checkout with `cmake -G Ninja -B build` and `cmake --build build`. Use MinGW-w64, Python with UnityPy, .NET Framework's C# compiler, and the .NET 11 SDK and pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-dn2cpp-external-checkout) described by Radical. Set `RADICAL_ROOT` for a different checkout.
+1. In a sibling Radical checkout, enable **both 3D physics and navigation**. The default build can load the room without supporting player movement or enemy navigation.
+
+   ```powershell
+   cmake -G Ninja -B build -DRADICAL_PHYSICS3D=ON -DRADICAL_NAVMESH=ON
+   cmake --build build --target radical
+   ```
+
+   Use MinGW-w64, Python with UnityPy, .NET Framework's C# compiler, and the .NET 11 SDK and pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-dn2cpp-external-checkout) described by Radical. Set `RADICAL_ROOT` for a different checkout.
 2. Set `SUPERHOT_GAME` to the folder containing `SH_Data` if the game is outside Steam's default library. The commands also accept `--game <folder>`.
 3. From this checkout run
 
@@ -28,24 +35,16 @@ For automated runs, `python -I port.py run --frames 120` starts Radical hidden w
 
 To check the first menu interaction, set `SUPERHOT_GAME` and run `python -I tools/check_input.py capture "$env:SUPERHOT_GAME"`. The [input check](docs/boot.md#visible-menu) compares two fresh runs and saves frames from before and after the key press.
 
-For the [first-room movement comparison](docs/boot.md#first-room-movement), run
-`python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --walk --require-clean`.
-This check needs an engine build with the Unity 2020 PhysX bindings enabled.
+## Check gameplay on Windows
 
-For the [longer navigation check](docs/boot.md#first-room-navigation), configure
-Radical with `cmake -G Ninja -B build -DRADICAL_PHYSICS3D=ON -DRADICAL_NAVMESH=ON`
-and rebuild it. Use an engine revision containing both the static navigation
-mesh and agent movement changes. Then run
-`python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --navigation --require-clean`.
+Set `SUPERHOT_GAME` and use the engine build above. Each check starts with a fresh sandbox and enters the first room through the opening chat.
 
-For the [room restart check](docs/boot.md#first-room-restart), use the same
-build options with controller queries, collision events and legacy Animation
-playback enabled. Run
-`python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --restart --require-clean`.
-
-To [finish the first level and enter the second](docs/boot.md#first-level-completion),
-use the same integration build and run
-`python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --advance --require-clean`.
+| Check | Command |
+|---|---|
+| [Walk and stop](docs/boot.md#first-room-movement) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --walk --require-clean` |
+| [Track two moving agents](docs/boot.md#first-room-navigation) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --navigation --require-clean` |
+| [Restart the room](docs/boot.md#first-room-restart) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --restart --require-clean` |
+| [Finish the first level and enter the second](docs/boot.md#first-level-completion) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --advance --require-clean` |
 
 ## Optional audio memory test
 
