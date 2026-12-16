@@ -148,12 +148,22 @@ for unscaled input updates. For this comparison the private reference probe
 supplied the game scripts with a 120 Hz unscaled clock as well. The first
 mouse press in Radical was at frame 10,051, corresponding to Unity frame 1,220.
 
-The integration run reached the room at frame 8,951 without a scene override
+An earlier integration run reached the room at frame 8,951 without a scene override
 and finished 11,981 frames without managed exceptions. The largest player
 or camera difference was 0.000754 Unity units. The largest agent difference
 was 0.262920 units. The 0.30 unit limit detects movement regressions while
 allowing the observed path and timing differences. Passing this check does
 not establish animation parity or level completion.
+
+The same check **fails** on [Radical #819](https://github.com/xob0t/radical/pull/819)
+and after [#822](https://github.com/xob0t/radical/pull/822) and
+[#821](https://github.com/xob0t/radical/pull/821). One agent falls behind
+on the descent between samples 9,611 and 9,731. Its largest error reaches
+1.016868 units. The other agent stays within 0.000894 units. The player
+and camera still pass at 0.000396 units. Keep the 0.30 limit when checking
+this route. The [continuous restart](#continuous-second-room-restart) and
+[resumed navigation](#resumed-alley-navigation) checks use different inputs
+and pass independently.
 
 ## First-room restart
 
@@ -573,6 +583,15 @@ render textures used Repeat. Unity 2020 and Unity 6 both use Clamp and reset
 sampling on each temporary checkout. In scene 9 at frame 599, edge error
 fell from 11.285 to 0.058. Scene 25 still showed differences away from the
 edges, including particles whose positions varied between Unity runs.
+
+### Current startup comparison
+
+After [Radical #822](https://github.com/xob0t/radical/pull/822), all 32
+default scenes passed the startup check. Across the same 64 aligned frames
+the mean RGB error was 0.2426, the share of pixels over 24 was 0.1529% and
+the outer eight pixels averaged 0.1888. In eight scenes both samples were
+flat in both players, so those comparisons tell us little about rendering.
+Scene 25 still had a mean RGB error of 2.733 at frame 599.
 
 ## Offline JSON and Lua
 
