@@ -64,7 +64,7 @@ def build(engine, game):
                    env=dict(os.environ, MONO_CECIL=str(cecil())), check=True)
 
 
-def run(engine, game, frames, *, work=WORK, env=None):
+def launch(engine, game, frames, work, env):
     pipeline = load_module("recovered_build", engine / "tools/recovered/build.py")
     pack = pipeline.packs.load(PACK)
     try:
@@ -79,28 +79,45 @@ def run(engine, game, frames, *, work=WORK, env=None):
     if (info["pack_digest"] != pack.digest or info["game_build"] != checked.build
             or info["backend"] != "dn2cpp" or info[dll.name] != pipeline.sha256(dll)):
         sys.exit("Game, offline pass or GameAssembly changed. Run port.py build again.")
-    env = dict(os.environ if env is None else env,
-               RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", RADICAL_FIXED_DT="1")
+    work.mkdir(parents=True, exist_ok=True)
     return subprocess.call([engine / "build/radical.exe", "--game", game, "--game-assembly", dll,
                             "--work", work, "--schemas", SCHEMAS, "--frames", str(frames)],
                            env=env, cwd=work)
 
 
+def run(engine, game, frames, *, work=WORK, env=None):
+    if frames < 1:
+        raise ValueError("a hidden run needs a positive frame count")
+    env = dict(os.environ if env is None else env,
+               RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", RADICAL_FIXED_DT="1")
+    return launch(engine, game, frames, work, env)
+
+
+def play(engine, game, frames):
+    # A manual session must never inherit a scripted route or a test data overlay.
+    env = {k: v for k, v in os.environ.items() if not k.upper().startswith("RADICAL_")}
+    env.update(RADICAL_WINDOW="normal", RADICAL_AUDIO="device")
+    return launch(engine, game, frames, WORK / "desktop", env)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument("action", choices=("build", "run"))
+    parser.add_argument("action", choices=("build", "run", "play"),
+                        help="build the package, run a hidden test, or play in a normal PC window")
     parser.add_argument("--game", type=Path, help="folder containing SH_Data (or set SUPERHOT_GAME)")
-    parser.add_argument("--frames", type=int, default=120, help="finite run length (default 120)")
+    parser.add_argument("--frames", type=int, help="frame limit (run defaults to 120, play runs until closed)")
     args = parser.parse_args()
-    if args.frames < 1:
-        parser.error("--frames must be positive")
+    if args.frames is not None and not 1 <= args.frames <= 2147483647:
+        parser.error("--frames must be between 1 and 2147483647")
     locator = locate()
-    engine = locator.radical(needs=API, exe=args.action == "run")
+    engine = locator.radical(needs=API, exe=args.action != "build")
     steam = Path(os.environ.get("ProgramFiles(x86)", os.environ.get("ProgramFiles", "."))) / "Steam/steamapps/common"
     game = (args.game or locator.game("SUPERHOT_GAME", steam / "SUPERHOT")).resolve()
     WORK.mkdir(exist_ok=True)
     if args.action == "run":
-        return run(engine, game, args.frames)
+        return run(engine, game, args.frames or 120)
+    if args.action == "play":
+        return play(engine, game, args.frames or 0)
     build(engine, game)
 
 
