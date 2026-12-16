@@ -62,7 +62,9 @@ This requires [Radical #783](https://github.com/xob0t/radical/pull/783) or later
 
 To [check scene startup](docs/boot.md#direct-scene-startup) independently of story progression,
 install Pillow and run `python -I tools/check_scenes.py --game "$env:SUPERHOT_GAME"`.
-Use `--scenes 11 15 18` to test specific build indices.
+Use `--scenes 11 15 18` to test specific build indices. Add
+`--reference work/scene-reference` to compare the two frames per scene with your
+[private Unity captures](docs/boot.md#comparing-scene-frames).
 
 ## Optional audio memory test
 

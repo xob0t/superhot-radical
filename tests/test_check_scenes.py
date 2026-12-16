@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -33,6 +34,25 @@ STUB System.Void Example::One()
 
 
 class SceneTests(unittest.TestCase):
+    def test_reference_pixels(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("requires Pillow")
+
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "original-395.png"
+            Image.new("RGB", (2, 1)).save(path)
+            image = Image.new("RGBA", (2, 1), (24, 0, 0, 0))
+            image.putpixel((1, 0), (30, 60, 0, 255))
+            # Ignore alpha, count two changed channels in one pixel only once.
+            self.assertEqual(scenes.compare_frame(image, path), (19, 50))
+            self.assertEqual(scenes.compare_frame(Image.new("RGB", (2, 1)), path), (0, 0))
+            with self.assertRaises(ValueError):
+                scenes.compare_frame(Image.new("RGB", (1, 2)), path)
+            with self.assertRaises(FileNotFoundError):
+                scenes.compare_frame(image, path.with_name("missing.png"))
+
     def test_startup(self):
         self.assertEqual(scenes.check_startup(15, LOG, REPORT), ("Example", 1))
 
