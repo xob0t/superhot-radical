@@ -102,3 +102,29 @@ I progress {self.end}
         for bad in (rows[:-1], rows[:-1] + [rows[-1].replace("-8.3", "-9.6019")]):
             with self.assertRaises(ValueError):
                 intro.check_walk(log, 8951, bad, True)
+
+    def test_advance_needs_replay_handover_and_second_level_updates(self):
+        end = f"end of run: active scene '{intro.ALLEY}', 1 loaded"
+        events = [(9431, "down W"), (9731, "up W"), *intro.ADVANCE_INPUT]
+        self.assertEqual(intro.script(advance=True), intro.KEYS + "".join(
+            f"frame {f} {action}\n" for f, action in events))
+        replay = "I objects  AddComponent(SHReplays.SHMimicComponent) on 'Mimic'\n"
+        log = self.log.split("I progress")[0]
+        for f, action in events:
+            if f == 12550:
+                log += replay
+            log += f"I input-script frame {f}: {action}\n"
+        log += f"I scene    LoadScene(4 '{intro.ALLEY}', mode=Single) -> handle 4 [frame 12843]\n"
+        log += "I progress " + end
+        update = f"{intro.ALLEY}FlowControl.Update"
+        callbacks = {**self.callbacks, f"{intro.ALLEY}FlowControl.Start": (1, 0), update: (2158, 0)}
+        self.assertEqual(intro.check_route(log, end, callbacks, advance=True), 8951)
+        for bad in (log.replace(replay, ""), log.replace(replay, "") + replay,
+                    log.replace("12843", "12549"), log.replace("12843", "14990"),
+                    log.replace("12550: mousedown", "12550: mouseup"),
+                    log.replace("mouse -180 30", "mouse 180 30"), log.replace(intro.ALLEY, intro.INTRO)):
+            with self.assertRaises(ValueError):
+                intro.check_route(bad, end, callbacks, advance=True)
+        for counts in ((119, 0), (2158, 1)):
+            with self.assertRaises(ValueError):
+                intro.check_route(log, end, {**callbacks, update: counts}, advance=True)

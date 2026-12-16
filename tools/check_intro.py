@@ -52,13 +52,39 @@ AGENT_PATHS = (
 )
 
 
-def script(walk=False, navigation=False, restart=False):
+# This route starts from the same chat and walk. Mouse positions are absolute
+# pixels at the fixed replay resolution. The last click hands control back
+# after the automatic replay starts.
+ALLEY = "CezaryDarkAlley_P"
+ADVANCE_FRAMES = 15001
+ADVANCE_POSITIONS = {10331: (-4.6655, 7.6100, 12.4038), 10631: (-2.5012, 7.6100, 13.0916)}
+ADVANCE_INPUT = (
+    (9891, "mouse -180 30"), (9971, "down S"), (10031, "up S"), (10031, "down D"),
+    (10151, "up D"), (10171, "mouse -265 16"), (10201, "mousedown 0"), (10209, "mouseup 0"),
+    (10221, "down W"), (10321, "up W"), (10381, "mouse -310 22"), (10451, "mousedown 0"),
+    (10459, "mouseup 0"), (10461, "down A"), (10497, "up A"), (10511, "mouse -306 19"),
+    (10516, "down W"), (10601, "up W"), (10631, "mousedown 0"), (10639, "mouseup 0"),
+    (10641, "down A"), (10751, "up A"), (10761, "down W"), (11011, "up W"),
+    (11071, "down D"), (11231, "up D"), (12550, "mousedown 0"), (12558, "mouseup 0"),
+)
+ADVANCE_KEYS = WALK_KEYS + "".join(f"frame {f} {action}\n" for f, action in ADVANCE_INPUT)
+
+
+def frame_count(navigation, restart, advance):
+    if advance:
+        return ADVANCE_FRAMES
+    return NAV_FRAMES if navigation or restart else FRAMES
+
+
+def script(walk=False, navigation=False, restart=False, advance=False):
+    if advance:
+        return ADVANCE_KEYS
     if restart:
         return RESTART_KEYS
     return NAV_KEYS if navigation else WALK_KEYS if walk else KEYS
 
 
-def capture(game, walk=False, navigation=False, restart=False):
+def capture(game, walk=False, navigation=False, restart=False, advance=False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import port
 
@@ -67,30 +93,36 @@ def capture(game, walk=False, navigation=False, restart=False):
     port.WORK.mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="intro-", dir=port.WORK))
     print(f"Saving run under {root}", flush=True)
-    (root / "keys.txt").write_text(script(walk, navigation, restart), encoding="ascii")
+    (root / "keys.txt").write_text(script(walk, navigation, restart, advance), encoding="ascii")
     env = harness.child_env(RADICAL_INPUT_SCRIPT="keys.txt", RADICAL_FIXED_DISPLAY="960x544",
                             RADICAL_STATE_HASH=1, RADICAL_RENDER_SHOT="2999,4250,7250,9050,9799")
-    if walk or navigation or restart:
+    if walk or navigation or restart or advance:
         samples = set(WALK_SAMPLES)
         if navigation:
             samples.update(*AGENT_PATHS)
             env["RADICAL_RENDER_SHOT"] += ",10030,10331,10631,11980"
+        if advance:
+            samples.update(ADVANCE_POSITIONS)
+            env["RADICAL_RENDER_SHOT"] += ",10331,10931,11980,12500,13200,15000"
         if restart:
             samples.update(RESTART_POSITIONS)
             env["RADICAL_RENDER_SHOT"] += ",10331,11231,11830,11980"
         env["RADICAL_STATE_HASH_DETAIL"] = ",".join(map(str, sorted(samples)))
         env["RADICAL_RENDER_SHOT"] += ",9430,9611"
-    if port.run(engine, game.resolve(), NAV_FRAMES if navigation or restart else FRAMES, work=root, env=env):
+    frames = frame_count(navigation, restart, advance)
+    if port.run(engine, game.resolve(), frames, work=root, env=env):
         raise ValueError("offline run failed")
     return root
 
 
-def check_route(log, report, callbacks, restart=False):
+def check_route(log, report, callbacks, restart=False, advance=False):
     loads = re.findall(r"^I scene +LoadScene\((\d+) '([^']+)', mode=Single\) -> handle .*?"
                        r"\[(?:before )?frame (\d+)\]$", log, re.MULTILINE)
     expected = [("0", "PCFirst"), ("1", "SHMenu"), ("3", INTRO)]
     if restart:
         expected.append(("3", INTRO))
+    if advance:
+        expected.append(("4", ALLEY))
     if [(index, name) for index, name, _ in loads] != expected:
         raise ValueError(f"unexpected scene sequence {loads}")
     menu, intro = int(loads[1][2]), int(loads[2][2])
@@ -106,7 +138,24 @@ def check_route(log, report, callbacks, restart=False):
             if f"I input-script frame {frame}: {event}\n" not in log:
                 raise ValueError(f"missing {event} at frame {frame}")
         print(f"Room restarted on frame {reload_frame}.")
-    end = f"end of run: active scene '{INTRO}',"
+    if advance:
+        handover = ADVANCE_INPUT[-2][0]
+        alley = int(loads[3][2])
+        # Unity entered the next scene at 12818. Allow half a second at 120 Hz.
+        if alley <= handover or abs(alley - 12818) > 60:
+            raise ValueError(f"unexpected second level entry on frame {alley}")
+        for frame, event in ADVANCE_INPUT:
+            if f"I input-script frame {frame}: {event}\n" not in log:
+                raise ValueError(f"missing {event} at frame {frame}")
+        replay = "AddComponent(SHReplays.SHMimicComponent)"
+        if replay not in log.partition(f"I input-script frame {handover}: mousedown 0")[0]:
+            raise ValueError("no replay before handover")
+        for name, minimum in ((f"{ALLEY}FlowControl.Start", 1), (f"{ALLEY}FlowControl.Update", 120)):
+            count, threw = callbacks.get(name, (0, 0))
+            if count < minimum or threw:
+                raise ValueError(f"{name} threw {threw}/{count} or did not run enough times")
+        print(f"Second level entered on frame {alley}.")
+    end = f"end of run: active scene '{expected[-1][1]}',"
     if end not in log or end not in report or "NATIVE CRASH:" in report:
         raise ValueError("incomplete intro")
     for name in ("SettingsInit.Awake", "SettingsInit.Start", "SHGUI.Update", f"{INTRO}FlowControl.Start",
@@ -120,7 +169,7 @@ def check_route(log, report, callbacks, restart=False):
     return intro
 
 
-def check_walk(log, intro, state, restart=False):
+def check_walk(log, intro, state, restart=False, advance=False):
     if intro != 8951:
         raise ValueError(f"walk replay is out of sync, intro loaded at {intro}")
     for event in ("9431: down W", "9731: up W"):
@@ -128,8 +177,8 @@ def check_walk(log, intro, state, restart=False):
             raise ValueError(f"missing W event {event}")
     camera = "_Player/CameraRoot/Camera/_Camera/StandardCamera"
     wanted = {(f, path) for f in WALK_SAMPLES for path in ("_Player", camera)}
-    if restart:
-        wanted.update((f, "_Player") for f in RESTART_POSITIONS)
+    extra = RESTART_POSITIONS if restart else ADVANCE_POSITIONS if advance else {}
+    wanted.update((f, "_Player") for f in extra)
     seen = set()
     worst = 0.0
     for line in state:
@@ -147,7 +196,7 @@ def check_walk(log, intro, state, restart=False):
             raise ValueError(f"duplicate state at {key}")
         seen.add(key)
         pos = tuple(float(fields.get(name, "nan")) for name in ("px", "py", "pz"))
-        expected = WALK_SAMPLES[frame] if frame in WALK_SAMPLES else RESTART_POSITIONS[frame]
+        expected = WALK_SAMPLES[frame] if frame in WALK_SAMPLES else extra[frame]
         error = math.dist(pos, expected)
         if not math.isfinite(error) or error > 0.01:
             raise ValueError(f"{path} at frame {frame} was {pos}, expected {expected}")
@@ -188,24 +237,24 @@ def check_navigation(log, state):
         raise ValueError("agent deviated by more than 0.30 Unity units")
 
 
-def check(root, require_clean=False, walk=False, navigation=False, restart=False):
-    expected_keys = script(walk, navigation, restart)
+def check(root, require_clean=False, walk=False, navigation=False, restart=False, advance=False):
+    expected_keys = script(walk, navigation, restart, advance)
     if (root / "keys.txt").read_text(encoding="ascii") != expected_keys:
         raise ValueError("unexpected input script")
     run = root / "run"
     log = (run / "radical.log").read_text(encoding="utf-8", errors="replace")
     report = (run / "icall-report.txt").read_text(encoding="utf-8", errors="replace")
     frames, callbacks, stubs = check_boot.parse_report(report)
-    expected_frames = NAV_FRAMES if navigation or restart else FRAMES
+    expected_frames = frame_count(navigation, restart, advance)
     if frames != expected_frames:
         raise ValueError(f"expected {expected_frames} frames, got {frames}")
     check_boot.check_frames(run / "frames.tsv", frames)
-    intro = check_route(log, report, callbacks, restart)
+    intro = check_route(log, report, callbacks, restart, advance)
     errors = check_boot.number(r"^Managed exceptions \((\d+) distinct\)$", report, "managed exception count")
     print(f"Intro entered on frame {intro}. {stubs} distinct stubs, {errors} distinct managed exceptions.")
-    if walk or navigation or restart:
+    if walk or navigation or restart or advance:
         with (run / "state.tsv").open(encoding="utf-8", errors="replace") as state:
-            check_walk(log, intro, state, restart)
+            check_walk(log, intro, state, restart, advance)
             if navigation:
                 state.seek(0)
                 check_navigation(log, state)
@@ -214,7 +263,9 @@ def check(root, require_clean=False, walk=False, navigation=False, restart=False
             print(f"{name} threw {threw}/{calls}")
     if require_clean and (errors or any(threw for _, threw in callbacks.values())):
         raise ValueError("managed errors during the route")
-    if restart:
+    if advance:
+        print("PASS first level, replay and second level entry.")
+    elif restart:
         print("PASS first-room restart. Level completion is untested.")
     else:
         print("PASS keyboard route to intro. Level completion is untested.")
@@ -230,9 +281,10 @@ if __name__ == "__main__":
     routes = parser.add_mutually_exclusive_group()
     routes.add_argument("--navigation", action="store_true", help="extend the walk with mouse input and two agent paths")
     routes.add_argument("--restart", action="store_true", help="check lateral movement and the first room restart")
+    routes.add_argument("--advance", action="store_true", help="complete the first level and enter the second")
     args = parser.parse_args()
     try:
-        route = (args.walk, args.navigation, args.restart)
+        route = (args.walk, args.navigation, args.restart, args.advance)
         check(args.check or capture(args.game, *route), args.require_clean, *route)
     except (OSError, ValueError) as error:
         sys.exit(f"FAIL {error}")
