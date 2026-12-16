@@ -21,6 +21,34 @@ In the combined Windows test at 960 × 544 with [offline analytics disabled](htt
 
 The terminal checks the local hour and minute. A minute change starts a text animation that delays other views and consumes random numbers. This could change the first message at frame 1,159 and shift the first room by a frame even with identical scripted input. The offline build redirects only the terminal clock's time reads. When the hidden launcher sets `RADICAL_FIXED_DT=1`, the display stays at noon. The interactive launcher clears that setting. The pass leaves time reads in other scripts unchanged.
 
+## Mono arithmetic
+
+The Windows build passes `--dn2cpp-float-semantics mono` to the recovered
+pipeline. Unity 2020's Mono player evaluates intermediate float expressions in
+double precision. Rounding an intermediate result to float32 can change the
+outcome of a timer comparison.
+
+On a third-room reload, a 0.3-second timer starts at scaled time
+0.000733333349. At Unity frame 3,280 (Radical frame 3,279), the clock reads
+0.300733358. Subtracting the two single-precision readings in double
+precision gives a value just above the stored duration. Rounding the
+difference to float32 first gives equality and delays the change of time
+scale by one frame.
+
+Two isolated Unity 2020.3.24f1 runs both read 0.301695849 seconds on
+zero-based frame 3,300. The old package read 0.309983349. With Mono arithmetic,
+Radical matched the Unity clock at that sample. The third-room check now
+requires agreement within one microsecond before movement starts. Old
+captures can fail this check even when their positions match.
+
+On [Radical f61b5650](https://github.com/xob0t/radical/commit/f61b5650ecce9fcc4b24e18a755c9c2a2f6e31b2),
+the rebuilt Windows package entered the first two rooms at frames 8,951 and
+12,843. All three first-clear saves matched the Unity comparison byte for byte.
+After Continue, the navigation check passed with maximum errors of 0.000217
+units for the player and camera and 0.038511 units for the four agents.
+The longer run restarted the second room at 5,893. The clock change fixes
+the measured comparison but does not guarantee the same encounter outcome.
+
 ## Scene animation seed
 
 The game uses the current scene name's string hash to seed Unity's shared
@@ -319,8 +347,8 @@ python -I tools/check_third.py --check work/third-<id>
 The first command verifies the old replay and handover, copies only its sandbox
 and starts a fresh process. Continue must enter the third level directly from
 the menu at frame 3,225. The check requires exactly 1,080 updates there, no
-reload or exception, and the same eight pairs of Unity player and camera
-positions as the handover check. The second command rechecks a saved run.
+reload or exception, the [scaled clock sample](#mono-arithmetic), and the
+same eight pairs of Unity player and camera positions as the handover check. The second command rechecks a saved run.
 
 On Radical c9e16d29, the 4,305-frame run passed with a maximum error of
 0.000184 Unity units using a previous second clear. With a copy of the

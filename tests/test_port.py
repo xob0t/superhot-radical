@@ -32,6 +32,14 @@ class LaunchTests(unittest.TestCase):
         info = {"pack_digest": "pack", "game_build": "build", "backend": "dn2cpp", self.dll.name: "dll"}
         (self.folder / "build-info.json").write_text(json.dumps(info))
 
+    @patch("port.cecil", return_value=Path("Mono.Cecil.dll"))
+    @patch("port.subprocess.run")
+    def test_pc_build_uses_mono_intermediates(self, run, _cecil):
+        port.build(self.engine, self.game)
+        args = run.call_args.args[0]
+        self.assertEqual(args[args.index("--dn2cpp-float-semantics") + 1], "mono")
+        self.assertEqual(args[-2:], ["il2cpp", "package"])
+
     @patch("port.subprocess.call")
     def test_hidden_bounded_offline_run(self, call):
         port.run(self.engine, self.game, 7)
