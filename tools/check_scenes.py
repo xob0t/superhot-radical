@@ -38,7 +38,21 @@ def check_startup(index, log, report):
     return name, stubs
 
 
-def check(folder, index):
+def compare_frame(image, reference):
+    from PIL import Image, ImageChops, ImageStat
+
+    with Image.open(reference) as original:
+        if original.size != image.size:
+            raise ValueError(f"{reference.name} is {original.size}, expected {image.size}")
+        diff = ImageChops.difference(image.convert("RGB"), original.convert("RGB"))
+    mae = sum(ImageStat.Stat(diff).mean) / 3
+    r, g, b = diff.split()
+    peak = ImageChops.lighter(r, ImageChops.lighter(g, b))
+    changed = sum(peak.histogram()[25:])
+    return mae, 100 * changed / (image.width * image.height)
+
+
+def check(folder, index, reference=None):
     from PIL import Image
 
     run = folder / "run"
@@ -47,14 +61,20 @@ def check(folder, index):
     name, stubs = check_startup(index, log, report)
     check_boot.check_frames(run / "frames.tsv", FRAMES)
     flat = []
+    comparisons = []
     for frame in SHOTS:
         with Image.open(folder / "render" / f"shot-{frame}-backbuffer.png") as image:
             if image.size != (960, 544):
                 raise ValueError(f"wrong dimensions at frame {frame}")
             if all(hi - lo <= 1 for lo, hi in image.convert("RGB").getextrema()):
                 flat.append(frame)
+            if reference is not None:
+                path = reference / str(index) / f"original-{frame}.png"
+                mae, percent = compare_frame(image, path)
+                comparisons.append(f"f{frame} RGB MAE {mae:.3f}, {percent:.2f}% pixels over 24")
     # Some scenes wait for state normally provided by the preceding scene.
-    return f"{name}, {stubs} distinct stubs" + (f", flat frames {flat}" if flat else "")
+    summary = f"{name}, {stubs} distinct stubs" + (f", flat frames {flat}" if flat else "")
+    return "; ".join([summary, *comparisons])
 
 
 def capture(game, root, scenes):
@@ -80,6 +100,8 @@ def main():
     mode.add_argument("--game", type=Path)
     mode.add_argument("--check", type=Path, help="recheck an existing capture directory")
     parser.add_argument("--scenes", type=int, nargs="+", choices=range(2, 39), default=range(2, 34))
+    parser.add_argument("--reference", type=Path,
+                        help="compare private Unity frames in <folder>/<index>/original-<frame>.png")
     args = parser.parse_args()
     scenes = list(dict.fromkeys(args.scenes))
     root = args.check
@@ -92,7 +114,7 @@ def main():
     failed = 0
     for index in scenes:
         try:
-            print(f"Scene {index} loaded {check(root / str(index), index)}")
+            print(f"Scene {index} loaded {check(root / str(index), index, args.reference)}")
         except (OSError, ValueError) as exc:
             print(f"{index} FAIL {exc}")
             failed += 1

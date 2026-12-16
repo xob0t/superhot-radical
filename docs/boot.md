@@ -406,6 +406,34 @@ diagnosis. A direct load without that setup currently fails the check in
 `EndlessControl.Start`. The checker treats that exception as a failure even
 when Unity reproduces it.
 
+### Comparing scene frames
+
+If you have matching private Unity backbuffer captures, put them under
+`work/scene-reference/<index>/original-395.png` and `original-599.png`.
+Use the same 960 ? 544 resolution, empty profile, scene request on frame 120,
+120 Hz clock and frame numbering as the Radical capture. Keep both sets of
+images under ignored `work/`. A change in the real-time clock used by a tween
+can shift a full-screen overlay even when the simulation times agree.
+
+```powershell
+python -I tools/check_scenes.py --check work/scenes-<id> --reference work/scene-reference --scenes 12 20 22 25
+```
+
+The same option works with `--game` during capture. Missing, unreadable or
+wrong-sized reference frames fail the check. For each pair, RGB MAE is the
+mean absolute difference across all red, green and blue values on a 0?255
+scale. The percentage counts pixels with a difference greater than 24 in
+at least one channel. Both measurements ignore alpha. They help locate
+differences for inspection. The startup pass count does not certify a visual
+match, especially when both frames are black.
+
+A private comparison against Unity 2020.3.24f1 covered both frames in all
+32 default scenes on Radical [#789](https://github.com/xob0t/radical/pull/789).
+At frame 599 the mean RGB error was 0.95 in scene 20, 0.42 in scene 22 and
+3.43 in scene 25. A repeat of scene 12 with the [empty Animator layer fix](https://github.com/xob0t/radical/pull/792)
+reduced the error from 4.30 to 0.98. These values describe individual captures.
+Character poses, glass fragments and shadows still differ in some scenes.
+
 ## Remaining checks
 
 1. Compare uninterrupted second-level play and third-level progression against Unity. The original materials and skybox now render on the integration build. Shading and character poses still differ from Unity. [Per-camera callbacks](https://github.com/xob0t/radical/pull/770) fixed the lingering bright effect in the matched frame. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
