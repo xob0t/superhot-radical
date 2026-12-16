@@ -17,6 +17,7 @@ static class Platform
         if (game)
         {
             LocalAccount(module, changed);
+            ReplayClock(module, changed);
             OfflineAchievements(module, changed);
             // Launch analytics schedules retries before any network API is called.
             // Disable the component and its coroutine state machines at the source.
@@ -132,6 +133,41 @@ static class Platform
         string why = PlatformStubs.Stub(method);
         if (why == null) changed.Add(method);
         else errors.Add(Tag + " " + method.FullName + ": " + why);
+    }
+
+    // A minute change animates the terminal clock. Its text scramble consumes
+    // the shared RNG and delays sibling views even under a fixed frame clock.
+    static void ReplayClock(ModuleDefinition module, ISet<MethodDefinition> changed)
+    {
+        var clock = module.GetType("SHGUIclock");
+        var now = module.ImportReference(typeof(DateTime).GetProperty("Now").GetGetMethod());
+        var read = new MethodDefinition("ReadDisplayTime", MethodAttributes.Private | MethodAttributes.Static,
+                                        now.ReturnType);
+        foreach (var method in clock.Methods.Where(m => m.HasBody))
+        {
+            foreach (var ins in method.Body.Instructions)
+            {
+                if (ins.OpCode != OpCodes.Call || ((MethodReference)ins.Operand).FullName != now.FullName) continue;
+                ins.Operand = read;
+                changed.Add(method);
+            }
+        }
+        clock.Methods.Add(read);
+        var il = read.Body.GetILProcessor();
+        var live = il.Create(OpCodes.Call, now);
+        il.Emit(OpCodes.Ldstr, "RADICAL_FIXED_DT");
+        il.Emit(OpCodes.Call, module.ImportReference(typeof(Environment).GetMethod(
+            "GetEnvironmentVariable", new[] { typeof(string) })));
+        il.Emit(OpCodes.Ldstr, "1");
+        il.Emit(OpCodes.Call, module.ImportReference(typeof(string).GetMethod(
+            "op_Equality", new[] { typeof(string), typeof(string) })));
+        il.Emit(OpCodes.Brfalse, live);
+        il.Emit(OpCodes.Ldc_I8, new DateTime(2000, 1, 1, 12, 0, 0).Ticks);
+        il.Emit(OpCodes.Newobj, module.ImportReference(typeof(DateTime).GetConstructor(new[] { typeof(long) })));
+        il.Emit(OpCodes.Ret);
+        il.Append(live);
+        il.Emit(OpCodes.Ret);
+        changed.Add(read);
     }
 
     static void LocalAccount(ModuleDefinition module, ISet<MethodDefinition> changed)

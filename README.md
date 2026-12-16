@@ -31,7 +31,7 @@ The build downloads Mono.Cecil 0.10.0-beta6 from NuGet into `work/` on first use
 
 Both launch modes check the installed build, pack digest and offline DLL. For a manual Windows session, use `python -I port.py play`. This opens Radical with live input, device audio and real-time pacing. Close the window to quit or set a positive `--frames` limit. Manual saves stay in `work/desktop/sandbox/` across runs. This mode clears inherited Radical test switches. The opening chat works, but the first level still has gameplay and rendering issues.
 
-For automated runs, `python -I port.py run --frames 120` starts Radical hidden with a fixed clock and silent audio. Inspect `work/run/radical.log`, `work/run/icall-report.txt` and `work/run/frames.tsv`. Test saves use `work/sandbox/`. To read a frame back, set `RADICAL_RENDER_SHOT` to a comma-separated list of frame numbers before launching.
+For automated runs, `python -I port.py run --frames 120` starts Radical hidden with a fixed clock and silent audio. The terminal clock displays noon during these runs so a minute rollover cannot change the replay. Interactive play uses local time. Inspect `work/run/radical.log`, `work/run/icall-report.txt` and `work/run/frames.tsv`. Test saves use `work/sandbox/`. To read a frame back, set `RADICAL_RENDER_SHOT` to a comma-separated list of frame numbers before launching.
 
 To check the first menu interaction, set `SUPERHOT_GAME` and run `python -I tools/check_input.py capture "$env:SUPERHOT_GAME"`. The [input check](docs/boot.md#visible-menu) compares two fresh runs and saves frames from before and after the key press.
 

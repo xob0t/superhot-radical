@@ -20,6 +20,22 @@ public class Compat
         Console.WriteLine("PASS " + label);
     }
 
+    static void DisplayClock()
+    {
+        var clock = Assembly.Load("Assembly-CSharp").GetType("SHGUIclock", true);
+        var read = clock.GetMethod("ReadDisplayTime", BindingFlags.Static | BindingFlags.NonPublic);
+        string original = Environment.GetEnvironmentVariable("RADICAL_FIXED_DT");
+        try
+        {
+            Environment.SetEnvironmentVariable("RADICAL_FIXED_DT", "1");
+            Check((DateTime)read.Invoke(null, null) == new DateTime(2000, 1, 1, 12, 0, 0), "fixed replay display time");
+            Environment.SetEnvironmentVariable("RADICAL_FIXED_DT", null);
+            DateTime live = (DateTime)read.Invoke(null, null);
+            Check(Math.Abs((live - DateTime.Now).TotalSeconds) < 2, "live display time");
+        }
+        finally { Environment.SetEnvironmentVariable("RADICAL_FIXED_DT", original); }
+    }
+
     static void JsonRoundTrip()
     {
         var src = new Compat { Field = -3, Text = "Test \u263a \n",
@@ -121,6 +137,7 @@ public class Compat
             byte[] body = method.GetMethodBody().GetILAsByteArray();
             Check(body.Length == 1 && body[0] == OpCodes.Ret.Value, "offline GameSight." + name);
         }
+        DisplayClock();
         StringHelpers();
         JsonRoundTrip();
         ProgressRoundTrip();

@@ -17,6 +17,10 @@ In the combined Windows test at 960 × 544 with [offline analytics disabled](htt
 - The control showed the piOS reply prompt on frames 2,999 and 3,149. The input run showed the same prompt at 2,999 and the opening chat by 3,149. The three prompt PNGs were byte-identical.
 - The silent mixer started 37 voices with no underruns. Listening quality remains unevaluated. At exit the PC build reported 166.36 MiB of audio in memory, 105.1 MiB of device textures and 52.6 MiB of render targets. These figures identify memory risks for the Vita. They measure the PC renderer and mixer.
 
+## Replay clock
+
+The terminal checks the local hour and minute. A minute change starts a text animation that delays other views and consumes random numbers. This could change the first message at frame 1,159 and shift the first room by a frame even with identical scripted input. The offline build redirects only the terminal clock's time reads. When the hidden launcher sets `RADICAL_FIXED_DT=1`, the display stays at noon. The interactive launcher clears that setting. The pass leaves time reads in other scripts unchanged.
+
 ## First level through the menu
 
 After building the offline package, run the following from the port checkout.
@@ -63,7 +67,7 @@ The optional `--inspect-render` flag uses Pillow to check RGB variation in menu 
 
 The first keyboard test used the same offline package with a local integration of Radical [#677](https://github.com/xob0t/radical/pull/677), [#679](https://github.com/xob0t/radical/pull/679), [#680](https://github.com/xob0t/radical/pull/680), [#683](https://github.com/xob0t/radical/pull/683), [#684](https://github.com/xob0t/radical/pull/684) and the [mixer changes](https://github.com/xob0t/radical/commit/3ab01ba5). The basic startup branch alone lacks the object creation and mixer calls needed for this test.
 
-In two pairs the state hashes matched through frame 2,999 and first differed on the tap. Only the Return run created an audio source for the terminal Enter cue and requested playback on that frame. This verifies the script response. Playback was stubbed and the sampled frames were black. One further pair showed the same input response but failed the strict state comparison at frame 1,159, before the tap. A repeat with detailed state logging matched there. That frame normally creates two incoming-message sounds. The reason for the intermittent timing difference remains open.
+In two pairs the state hashes matched through frame 2,999 and first differed on the tap. Only the Return run created an audio source for the terminal Enter cue and requested playback on that frame. This verifies the script response. Playback was stubbed and the sampled frames were black. One further pair showed the same input response but failed the strict state comparison at frame 1,159, before the tap. A repeat with detailed state logging matched there. That frame normally creates two incoming-message sounds. The menu clock can trigger this difference when the minute changes during startup. See [Replay clock](#replay-clock).
 
 ## First-room movement
 
