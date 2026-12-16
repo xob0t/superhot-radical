@@ -124,6 +124,7 @@
       "passes": [
         "Platform",
         "ReflectionCompat",
+        "ProgressAot",
         "StringCompat"
       ],
       "forbid": [
