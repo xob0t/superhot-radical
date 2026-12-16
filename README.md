@@ -56,6 +56,10 @@ To check a fresh launch from an existing second clear, run [the third-room reloa
 python -I tools/check_third.py --game "$env:SUPERHOT_GAME" --from-resume work/resume-<id>
 ```
 
+To [check scene startup](docs/boot.md#direct-scene-startup) independently of story progression,
+install Pillow and run `python -I tools/check_scenes.py --game "$env:SUPERHOT_GAME"`.
+Use `--scenes 11 15 18` to test specific build indices.
+
 ## Optional audio memory test
 
 The game requests audio data for most menu clips at startup. To reduce resident audio, keep compressed clips encoded and stream large clips from the original bank. Set `SUPERHOT_GAME` to the installation folder and use Python 3.11 or newer with UnityPy.
