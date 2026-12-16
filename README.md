@@ -46,6 +46,7 @@ Set `SUPERHOT_GAME` and use the engine build above. Each check starts with a fre
 | [Restart the room](docs/boot.md#first-room-restart) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --restart --require-clean` |
 | [Finish the first level and enter the second](docs/boot.md#first-level-completion) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --advance --require-clean` |
 | [Check the second-level pickup and movement](docs/boot.md#second-level-interaction) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --alley --require-clean` |
+| [Check resumed movement and four agent paths](docs/boot.md#resumed-alley-navigation) | `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME" --navigation` |
 | [Resume, finish the second level and enter the third](docs/boot.md#resume-and-complete-the-second-level) | `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME"` |
 
 The [corridor check](docs/boot.md#third-room-floor-and-movement) requires a Radical build with static triangle mesh collision. Add `--corridor` to the resume command to check the floor and movement in the third room.

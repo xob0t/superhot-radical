@@ -204,6 +204,42 @@ position error over the whole check was 0.000396 Unity units. The isolated
 Unity and Radical captures both showed the pickup. Reflections on the held
 model and the animation of the approaching characters differed.
 
+## Resumed alley navigation
+
+```powershell
+python -I tools/check_resume.py --game "$env:SUPERHOT_GAME" --navigation
+python -I tools/check_resume.py --check work/resume-<id> --navigation
+```
+
+The first command verifies a first clear, then copies its sandbox and resumes
+in a fresh process. Add `--from-advance work/intro-<id>` to reuse a verified
+first clear. The second command checks the saved output without running the game.
+
+This route takes the first 5,386 frames of the completion script. Three offline
+Unity 2020.3.24f1 runs with the same input agreed on the sampled movements through
+frame 5,385. Later timing and restarts varied. At 120 Hz, compare zero-based
+Radical frame numbers to Unity's frameCount minus one.
+
+The check requires the alley on frame 3,225 and all 2,161 flow updates, with
+no reload or managed errors. It checks the player and camera at 14 points within
+0.02 Unity units and follows four distinct agents within 0.10 units. Each track
+must keep the same object ID. On [Radical 1693a712](https://github.com/xob0t/radical/commit/1693a712)
+the largest errors were 0.000217 for the player and camera and 0.038511 for the
+agents. Before [wall avoidance](https://github.com/xob0t/radical/pull/777),
+one agent missed its frame 5,055 position by 0.414 units.
+
+This check ends during gameplay. The separate completion and corridor checks
+below still require the second clear, replay and handover. On the same build,
+the extended resumed route restarted the alley at frame 6,097. Three Unity
+runs restarted at 5,783, 5,788 and 6,099.
+
+A separate continuous comparison started with the opening chat and kept the
+same scene-relative movement input in the alley. Both engines entered the
+first room at 8,951 and the second at 12,843. Both restarted the second room
+at 14,886. The maximum player position difference over 205 paired alley
+samples before that restart was 0.0118 units. The next restarts were at
+15,953 in Radical and 15,955 in Unity.
+
 ## Resume and complete the second level
 
 Run `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME"`. This first runs
@@ -322,5 +358,5 @@ when Unity reproduces it.
 
 ## Remaining checks
 
-1. Compare uninterrupted second-level play and third-level progression against Unity. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
+1. Compare uninterrupted second-level play and third-level progression against Unity. The original materials and skybox now render on the integration build. Shading and character poses still differ from Unity. [Per-camera callbacks](https://github.com/xob0t/radical/pull/770) fixed the lingering bright effect in the matched frame. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
 2. Test reflection and Lua under AOT. The Windows .NET library tests cover JSON and Lua round trips and a registered callback. In a separate probe, explicitly closing a raw Lua state after opening all libraries asserted with both the original and rewritten libraries.

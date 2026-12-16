@@ -232,9 +232,16 @@ def check_navigation(log, state):
     for frame, action in MOUSE:
         if f"I input-script frame {frame}: {action} 0\n" not in log:
             raise ValueError(f"missing {action} at frame {frame}")
+    error = navigation_error(state, "Enemy", AGENT_PATHS)
+    print(f"Navigation maximum position error {error:.6f} Unity units.")
+    if error > 0.30:
+        raise ValueError("agent deviated by more than 0.30 Unity units")
+
+
+def navigation_error(state, path, paths):
     tracks = {}
     for line in state:
-        if not line.startswith("DETAIL ") or " s=- go " not in line or not line.rstrip().endswith(" path=Enemy"):
+        if not line.startswith("DETAIL ") or " s=- go " not in line or not line.rstrip().endswith(f" path={path}"):
             continue
         fields = dict(pair.split("=", 1) for pair in line.split() if "=" in pair)
         frame = int(fields["f"])
@@ -246,17 +253,15 @@ def check_navigation(log, state):
     # Other roots share the same name. Require one continuous instance per path.
     worst = 0.0
     used = set()
-    for path in AGENT_PATHS:
-        candidates = [(max(math.dist(track[f], pos) for f, pos in path.items()), obj)
-                      for obj, track in tracks.items() if obj not in used and path.keys() <= track.keys()]
+    for samples in paths:
+        candidates = [(max(math.dist(track[f], pos) for f, pos in samples.items()), obj)
+                      for obj, track in tracks.items() if obj not in used and samples.keys() <= track.keys()]
         if not candidates:
             raise ValueError("missing continuous navigation track")
         error, obj = min(candidates)
         used.add(obj)
         worst = max(worst, error)
-    print(f"Navigation maximum position error {worst:.6f} Unity units.")
-    if worst > 0.30:
-        raise ValueError("agent deviated by more than 0.30 Unity units")
+    return worst
 
 
 def check_alley(log, state):
