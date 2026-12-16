@@ -403,13 +403,25 @@ including inherited properties. The achievement manager uses the existing manage
 JSON serializer for its two lists. Only Unity's serialized fields participate.
 
 The Windows managed tests check discovery, empty and populated lists, null strings
-and escaping. For an end-to-end check run `tools/check_resume.py` as above. The
-first run and the fresh process use separate sandboxes. In the initial verification,
-the launch and first-clear snapshots matched the offline Unity reference byte for
-byte. The fresh process retained all 61 legacy counters, including five nonzero
-values, plus the modern achievement and user stat lists. On an engine with
-`OnApplicationQuit` dispatch, the additional first-clear shutdown snapshot matched
-Unity too. The gameplay result after loading is a separate check.
+and escaping. To test the saved files, use the [first clear](#first-level-completion)
+and [menu return](#return-to-the-menu) checks. Pass the first capture to the menu
+check with `--from-advance work/intro-<id>`. Then compare the two completed runs
+without launching a player.
+
+```powershell
+python -I tools/check_progress.py work/intro-<id> work/resume-<id>
+```
+
+The checker repeats both route checks and requires one successful
+`PlayerManager.OnApplicationQuit` in each process. It compares SHA-256 digests of
+all three save slots in each sandbox with isolated Unity 2020.3.24f1 captures.
+The first save after Continue and the reload backup must both match the first
+clear's shutdown snapshot. This catches a missing shutdown write even when the
+room still loads. A different serialization order also fails the byte comparison.
+
+On Windows all seven files matched. The first clear retained 61 legacy counters,
+including five nonzero values, plus the modern achievement and user stat lists.
+The menu route exercises persistence without requiring completion of the second room.
 
 ## Third-room floor and movement
 
@@ -520,8 +532,10 @@ wrong-sized reference frames fail the check. For each pair, RGB MAE is the
 mean absolute difference across all red, green and blue values on a scale
 from 0 to 255. The percentage counts pixels with a difference greater than 24 in
 at least one channel. Both measurements ignore alpha. They help locate
-differences for inspection. The startup pass count does not certify a visual
-match, especially when both frames are black.
+differences for inspection. Edge MAE uses only the outer eight rows and columns,
+counting each corner pixel once. The tool reports the mean across frames only
+when all requested checks pass. The startup pass count does not certify a
+visual match, especially when both frames are black.
 
 A private comparison against Unity 2020.3.24f1 covered both frames in all
 32 default scenes on Radical [#789](https://github.com/xob0t/radical/pull/789).
@@ -543,6 +557,20 @@ RGB error fell from 5.297 to 0.508.
 An unset normal map had supplied half alpha, which tilted the normal when
 the shader multiplied red by alpha. Character poses, glass fragments and
 shadows still differ in some scenes.
+
+### Screen edges
+
+On the same 64 private Unity frames, mean RGB error fell from 0.4527 on
+c3c926e9 to 0.2880 on [Radical #809](https://github.com/xob0t/radical/pull/809).
+The outer eight pixels improved from 3.4163 to 0.1953. Mean error decreased
+on 50 frames and stayed unchanged on 14. The share of pixels over 24 fell
+from 0.4086% to 0.2049%. These builds also differ in joint handling.
+
+A postprocessing pass could sample the opposite side of the screen because
+render textures used Repeat. Unity 2020 and Unity 6 both use Clamp and reset
+sampling on each temporary checkout. In scene 9 at frame 599, edge error
+fell from 11.285 to 0.058. Scene 25 still showed differences away from the
+edges, including particles whose positions varied between Unity runs.
 
 ## Offline JSON and Lua
 

@@ -24,6 +24,28 @@ Inspect each run's `render/shot-599-backbuffer.png` and `run/gpu-cost-draws.tsv`
 
 On the Windows integration build, 18 Concrete rows appeared in the draw log at frame 599 but no corresponding opaque passes reached the GPU. Disabling frustum culling in a separate control increased camera draws from 9 to 81. Only nine draws produced passing samples in either run and the final images matched byte for byte. With normal culling and the unlit overlay, all 18 replacement draws reached the GPU, accounting for 564,396 passing samples. The room became visible. Both 605-frame runs still recorded ten distinct managed exceptions. This isolates a pass selection problem and leaves legacy lighting unresolved.
 
+## Compare recorded poses
+
+Use [check_poses.py](../tools/check_poses.py) to compare an existing Radical
+state log and a private Unity pose log without starting a player.
+
+```powershell
+python -I tools/check_poses.py state.tsv bodies.txt
+```
+
+Use the same frame numbering for both captures. Unity rows start with
+`<frame> BODYPOSE <instance> <name> (x, y, z) (qx, qy, qz, qw)` in world space.
+Radical needs GameObject `DETAIL` rows for the sampled frames. At the first
+shared frame the checker matches each name to the closest object with that
+final path component. It keeps the same object ID for later frames.
+
+Each row reports the largest distance in Unity units and largest angular
+error in degrees for one instance and frame. Add `--instance` to select a
+Unity instance or `--frames` followed by frame numbers to select output
+frames. The first shared frame still determines the IDs. Missing, ambiguous
+and invalid samples fail the comparison. Use `--position-limit` and
+`--angle-limit` to fail on errors above the specified values.
+
 ## Original asset audit
 
 Steam build 27089675, Unity 2020.3.24f1. Radical source baseline [caac417d](https://github.com/xob0t/radical/tree/caac417d3b039a8ce5a255e200f58bb80033cf4d). These are file and source observations. No frame was rendered.

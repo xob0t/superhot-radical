@@ -46,12 +46,30 @@ class SceneTests(unittest.TestCase):
             image = Image.new("RGBA", (2, 1), (24, 0, 0, 0))
             image.putpixel((1, 0), (30, 60, 0, 255))
             # Ignore alpha, count two changed channels in one pixel only once.
-            self.assertEqual(scenes.compare_frame(image, path), (19, 50))
-            self.assertEqual(scenes.compare_frame(Image.new("RGB", (2, 1)), path), (0, 0))
+            self.assertEqual(scenes.compare_frame(image, path), (19, 50, 19))
+            self.assertEqual(scenes.compare_frame(Image.new("RGB", (2, 1)), path), (0, 0, 0))
             with self.assertRaises(ValueError):
                 scenes.compare_frame(Image.new("RGB", (1, 2)), path)
             with self.assertRaises(FileNotFoundError):
                 scenes.compare_frame(image, path.with_name("missing.png"))
+
+    def test_edge_excludes_interior_and_counts_each_corner_once(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("requires Pillow")
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "original-599.png"
+            image = Image.new("RGB", (20, 18))
+            image.save(path)
+            image.putpixel((0, 0), (60, 60, 60))
+            image.putpixel((19, 17), (30, 30, 30))
+            image.putpixel((7, 8), (90, 0, 0))
+            image.putpixel((8, 8), (255, 255, 255))
+            mae, percent, edge = scenes.compare_frame(image, path)
+            self.assertAlmostEqual(mae, 375 / 360)
+            self.assertAlmostEqual(percent, 400 / 360)
+            self.assertAlmostEqual(edge, 120 / (360 - 4 * 2))
 
     def test_startup(self):
         self.assertEqual(scenes.check_startup(15, LOG, REPORT), ("Example", 1))
