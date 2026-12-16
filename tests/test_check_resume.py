@@ -1,0 +1,64 @@
+"""Synthetic resume, replay and level handover evidence."""
+
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import check_resume as resume
+
+
+class ResumeTest(unittest.TestCase):
+    def setUp(self):
+        self.callbacks = {f"{scene}FlowControl.{method}": (calls, 0)
+                          for scene in (resume.check_intro.ALLEY, resume.THIRD)
+                          for method, calls in (("Start", 1), ("Update", 300))}
+        self.end = f"end of run: active scene '{resume.THIRD}', 1 loaded"
+        self.replay = "I objects  AddComponent(SHReplays.SHMimicComponent) on 'Mimic'\n"
+        self.log = ("I scene    LoadScene(0 'PCFirst', mode=Single) -> handle 1 [before frame 0]\n"
+                    "I scene    LoadScene(1 'SHMenu', mode=Single) -> handle 2 [frame 37]\n"
+                    "I input-script frame 3000: tap Return\n"
+                    "I input-script frame 3002: up Return (tap)\n"
+                    f"I scene    LoadScene(4 '{resume.check_intro.ALLEY}', mode=Single) -> handle 3 [frame 3225]\n")
+        for f, event in resume.EVENTS[1:]:
+            if f == resume.HANDOVER:
+                self.log += self.replay
+            self.log += f"I input-script frame {f}: {event}\n"
+        self.log += f"I scene    LoadScene(5 '{resume.THIRD}', mode=Single) -> handle 4 [frame 7547]\n"
+        self.log += "I progress " + self.end
+
+    def test_resume(self):
+        self.assertEqual(resume.check_route(self.log, self.end, self.callbacks), 7547)
+        self.assertEqual([int(line.split()[1]) for line in resume.KEYS.splitlines()],
+                         sorted(f for f, _ in resume.EVENTS))
+
+    def test_copy_is_isolated_and_only_uses_test_runs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            source = work / "intro-example"
+            save = source / "sandbox" / "test"
+            save.parent.mkdir(parents=True)
+            save.write_bytes(b"first")
+            destination = work / "resume"
+            resume.copy_sandbox(work, source, destination)
+            (destination / "test").write_bytes(b"second")
+            self.assertEqual(save.read_bytes(), b"first")
+            for other in (work / "desktop", work.parent / source.name):
+                with self.assertRaises(ValueError):
+                    resume.copy_sandbox(work, other, destination)
+
+    def test_rejects_wrong_entry_replay_input_or_handover(self):
+        for old, new in (("3225", "3250"), ("7547", "7254"), ("7547", "7940"),
+                         ("4 '", "3 '"), ("tap Return", "tap A"), ("3752: mousedown", "3752: mouseup"),
+                         (self.replay, ""), ("active scene", "inactive scene")):
+            with self.subTest(old=old), self.assertRaises(ValueError):
+                resume.check_route(self.log.replace(old, new), self.end, self.callbacks)
+        with self.assertRaises(ValueError):
+            resume.check_route(self.replay + self.log.replace(self.replay, ""), self.end, self.callbacks)
+
+    def test_checks_both_flow_controllers(self):
+        for name in self.callbacks:
+            for counts in ((0, 0), (500, 1)):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    resume.check_route(self.log, self.end, {**self.callbacks, name: counts})
