@@ -54,9 +54,9 @@ CORRIDOR_POSITIONS = {
 }
 
 
-def check_corridor(state):
+def check_corridor(state, entry=ENTRY):
     paths = ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera")
-    targets = {(ENTRY + age, path): position for age, position in CORRIDOR_POSITIONS.items() for path in paths}
+    targets = {(entry + age, path): position for age, position in CORRIDOR_POSITIONS.items() for path in paths}
     seen = set()
     worst = 0.0
     for line in state:
@@ -83,12 +83,13 @@ def check_corridor(state):
     return worst
 
 
-def copy_sandbox(work, source, destination):
+def copy_sandbox(work, source, destination, *, second_clear=False):
     """Copy a test save without following links to other profiles."""
     work = work.resolve()
     source = source.resolve()
-    if source.parent != work or not source.name.startswith("intro-"):
-        raise ValueError("expected a check_intro capture under work/")
+    prefix = "resume-" if second_clear else "intro-"
+    if source.parent != work or not source.name.startswith(prefix):
+        raise ValueError(f"expected a {prefix} capture under work/")
     sandbox = source / "sandbox"
 
     def check_links(directory, names):
@@ -126,9 +127,13 @@ def capture(game, source=None, corridor=False):
     return root
 
 
+def scene_loads(log):
+    return list(re.finditer(r"^I scene +LoadScene\((\d+) '([^']+)', mode=Single\) -> handle .*?"
+                            r"\[(?:before )?frame (\d+)\]$", log, re.MULTILINE))
+
+
 def check_route(log, report, callbacks, corridor=False):
-    loads = list(re.finditer(r"^I scene +LoadScene\((\d+) '([^']+)', mode=Single\) -> handle .*?"
-                             r"\[(?:before )?frame (\d+)\]$", log, re.MULTILINE))
+    loads = scene_loads(log)
     scenes = [(m[1], m[2]) for m in loads]
     if scenes != [("0", "PCFirst"), ("1", "SHMenu"), ("4", check_intro.ALLEY), ("5", THIRD)]:
         raise ValueError(f"unexpected resumed scenes {scenes}")
@@ -161,23 +166,28 @@ def check_route(log, report, callbacks, corridor=False):
     return third
 
 
-def check(root, corridor=False):
-    if (root / "keys.txt").read_text(encoding="ascii") != (CORRIDOR_KEYS if corridor else KEYS):
-        raise ValueError("wrong resume script")
+def read_capture(root, expected):
     run = root / "run"
     log = (run / "radical.log").read_text(encoding="utf-8", errors="replace")
     report = (run / "icall-report.txt").read_text(encoding="utf-8", errors="replace")
     frames, callbacks, stubs = check_boot.parse_report(report)
-    expected = CORRIDOR_FRAMES if corridor else FRAMES
     if frames != expected:
         raise ValueError(f"expected {expected} frames, got {frames}")
     check_boot.check_frames(run / "frames.tsv", frames)
-    third = check_route(log, report, callbacks, corridor)
     errors = check_boot.number(r"^Managed exceptions \((\d+) distinct\)$", report, "managed exceptions")
     if errors or any(threw for _, threw in callbacks.values()):
         raise ValueError("managed errors during resume")
+    return log, report, callbacks, stubs
+
+
+def check(root, corridor=False):
+    if (root / "keys.txt").read_text(encoding="ascii") != (CORRIDOR_KEYS if corridor else KEYS):
+        raise ValueError("wrong resume script")
+    expected = CORRIDOR_FRAMES if corridor else FRAMES
+    log, report, callbacks, stubs = read_capture(root, expected)
+    third = check_route(log, report, callbacks, corridor)
     if corridor:
-        with (run / "state.tsv").open(encoding="utf-8", errors="replace") as state:
+        with (root / "run" / "state.tsv").open(encoding="utf-8", errors="replace") as state:
             error = check_corridor(state)
         print(f"PASS corridor walk and stop. Maximum position error {error:.6f} Unity units.")
     print(f"PASS resumed in the alley, completed the replay and entered level three at {third}. "

@@ -2,7 +2,7 @@
 
 An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. The current target is Windows x64. This repository contains no game or Unity binaries.
 
-**Status** — On Windows the scripted route completes the opening chat and first room, plays the automatic replay and enters the second level. A separate run resumes that save, finishes the second level and enters the third, where the player can walk and stop on the corridor floor. The room renders with the original materials, and scripted input moves the player, advances two navigation agents and exercises a room restart. Lighting, character poses and effects still differ from Unity. Uninterrupted progression through the second level, later gameplay and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
+**Status** — On Windows the scripted route completes the opening chat and first room, plays the automatic replay and enters the second level. A previous build also completed the second level in a fresh process. The current replay can restart that room in both Radical and Unity. With a verified second-clear test save, a fresh process loads the third room and the player can walk and stop on the corridor floor. Lighting, character poses and effects still differ from Unity. Uninterrupted progression through the second level, later gameplay and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
 
 ## Build on Windows
 
@@ -49,6 +49,12 @@ Set `SUPERHOT_GAME` and use the engine build above. Each check starts with a fre
 | [Resume, finish the second level and enter the third](docs/boot.md#resume-and-complete-the-second-level) | `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME"` |
 
 The [corridor check](docs/boot.md#third-room-floor-and-movement) requires a Radical build with static triangle mesh collision. Add `--corridor` to the resume command to check the floor and movement in the third room.
+
+To check a fresh launch from an existing second clear, run [the third-room reload check](docs/boot.md#third-room-reload) with a successful resume capture from this checkout.
+
+```powershell
+python -I tools/check_third.py --game "$env:SUPERHOT_GAME" --from-resume work/resume-<id>
+```
 
 ## Optional audio memory test
 

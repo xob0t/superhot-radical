@@ -257,6 +257,31 @@ exceptions. Both players displayed the tutorial at frame 395 when the
 reference tween clock also used the fixed frame rate. Text width and character
 reactions still differed. This check ends before third-level completion.
 
+## Third-room reload
+
+Use a successful capture from `check_resume.py` under this checkout's `work/`.
+Both the ordinary second-clear and the longer `--corridor` captures are accepted.
+
+```powershell
+python -I tools/check_third.py --game "$env:SUPERHOT_GAME" --from-resume work/resume-<id>
+python -I tools/check_third.py --check work/third-<id>
+```
+
+The first command verifies the old replay and handover, copies only its sandbox
+and starts a fresh process. Continue must enter the third level directly from
+the menu at frame 3,225. The check requires exactly 1,080 updates there, no
+reload or exception, and the same eight pairs of Unity player and camera
+positions as the handover check. The second command rechecks a saved run.
+
+On Radical c9e16d29, the 4,305-frame run passed with a maximum error of
+0.000184 Unity units using a previous second clear. With a copy of the
+same save, the offline Unity 2020.3.24f1 player also loaded the corridor at
+3,225. Its player position at the first sample and camera positions at the
+remaining seven matched the reference coordinates to four decimal places.
+The current second-room input can lead to a restart in both engines. A successful reload only verifies
+the existing save and the walk. Completing the second room on the current
+build still requires a fresh pass of `check_resume.py`.
+
 ## Remaining checks
 
 1. Compare uninterrupted second-level play and third-level progression against Unity. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
