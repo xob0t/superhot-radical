@@ -69,6 +69,19 @@ ADVANCE_INPUT = (
 )
 ADVANCE_KEYS = WALK_KEYS + "".join(f"frame {f} {action}\n" for f, action in ADVANCE_INPUT)
 
+# Continue the normal route. Reference samples come from the same scene ages
+# in Unity 2020, where the isolated scene started on frame 120.
+ALLEY_INPUT = (
+    (13210, "mouse -381 3"), (13220, "down W"), (13340, "up W"), (13348, "mouse -584 -217"),
+    (13370, "mousedown 0"), (13378, "mouseup 0"), (13600, "mouse -255 71"), (13750, "down W"),
+    (13860, "up W"), (13900, "down A"), (14000, "up A"),
+)
+ALLEY_POSITIONS = {
+    13260: (21.8025, 3.6100, 5.2894), 13330: (21.3987, 3.6100, 2.6191),
+    13365: (21.2136, 3.6100, 2.5488), 13435: (21.2136, 3.6100, 2.5488),
+    13900: (19.3939, 3.6100, 0.1919), 14000: (21.3793, 3.6100, -1.3535),
+}
+
 
 def frame_count(navigation, restart, advance):
     if advance:
@@ -76,7 +89,9 @@ def frame_count(navigation, restart, advance):
     return NAV_FRAMES if navigation or restart else FRAMES
 
 
-def script(walk=False, navigation=False, restart=False, advance=False):
+def script(walk=False, navigation=False, restart=False, advance=False, alley=False):
+    if alley:
+        return ADVANCE_KEYS + "".join(f"frame {f} {event}\n" for f, event in ALLEY_INPUT)
     if advance:
         return ADVANCE_KEYS
     if restart:
@@ -84,7 +99,7 @@ def script(walk=False, navigation=False, restart=False, advance=False):
     return NAV_KEYS if navigation else WALK_KEYS if walk else KEYS
 
 
-def capture(game, walk=False, navigation=False, restart=False, advance=False):
+def capture(game, walk=False, navigation=False, restart=False, advance=False, alley=False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import port
 
@@ -93,7 +108,8 @@ def capture(game, walk=False, navigation=False, restart=False, advance=False):
     port.WORK.mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="intro-", dir=port.WORK))
     print(f"Saving run under {root}", flush=True)
-    (root / "keys.txt").write_text(script(walk, navigation, restart, advance), encoding="ascii")
+    advance = advance or alley
+    (root / "keys.txt").write_text(script(walk, navigation, restart, advance, alley), encoding="ascii")
     env = harness.child_env(RADICAL_INPUT_SCRIPT="keys.txt", RADICAL_FIXED_DISPLAY="960x544",
                             RADICAL_STATE_HASH=1, RADICAL_RENDER_SHOT="2999,4250,7250,9050,9799")
     if walk or navigation or restart or advance:
@@ -104,6 +120,9 @@ def capture(game, walk=False, navigation=False, restart=False, advance=False):
         if advance:
             samples.update(ADVANCE_POSITIONS)
             env["RADICAL_RENDER_SHOT"] += ",10331,10931,11980,12500,13200,15000"
+        if alley:
+            samples.update(ALLEY_POSITIONS)
+            env["RADICAL_RENDER_SHOT"] += ",13365,13435,13750,14000"
         if restart:
             samples.update(RESTART_POSITIONS)
             env["RADICAL_RENDER_SHOT"] += ",10331,11231,11830,11980"
@@ -169,7 +188,7 @@ def check_route(log, report, callbacks, restart=False, advance=False):
     return intro
 
 
-def check_walk(log, intro, state, restart=False, advance=False):
+def check_walk(log, intro, state, restart=False, advance=False, alley=False):
     if intro != 8951:
         raise ValueError(f"walk replay is out of sync, intro loaded at {intro}")
     for event in ("9431: down W", "9731: up W"):
@@ -179,6 +198,9 @@ def check_walk(log, intro, state, restart=False, advance=False):
     wanted = {(f, path) for f in WALK_SAMPLES for path in ("_Player", camera)}
     extra = RESTART_POSITIONS if restart else ADVANCE_POSITIONS if advance else {}
     wanted.update((f, "_Player") for f in extra)
+    if alley:
+        extra = {**extra, **ALLEY_POSITIONS}
+        wanted.update((f, path) for f in ALLEY_POSITIONS for path in ("_Player", camera))
     seen = set()
     worst = 0.0
     for line in state:
@@ -237,8 +259,34 @@ def check_navigation(log, state):
         raise ValueError("agent deviated by more than 0.30 Unity units")
 
 
-def check(root, require_clean=False, walk=False, navigation=False, restart=False, advance=False):
-    expected_keys = script(walk, navigation, restart, advance)
+def check_alley(log, state):
+    for frame, event in ALLEY_INPUT:
+        if f"I input-script frame {frame}: {event}\n" not in log:
+            raise ValueError(f"missing {event} at frame {frame}")
+    container = "_Player/Hands/Standard/Weapon/Container/"
+    empty = container + "player-hand-model"
+    held = container + "player-pistol-with-hands-model"
+    pickup = "Pickups/PistolGunPickup 1"
+    expected = {13365: {empty, pickup}, 13435: {held}, 14000: {held}}
+    found = {frame: set() for frame in expected}
+    for line in state:
+        if not line.startswith("DETAIL ") or " s=- go " not in line:
+            continue
+        prefix, _, path = line.rstrip("\r\n").partition(" path=")
+        if path not in (empty, pickup, held):
+            continue
+        frame = int(dict(pair.split("=", 1) for pair in prefix.split() if "=" in pair)["f"])
+        if frame in found:
+            if path in found[frame]:
+                raise ValueError(f"duplicate {path} at {frame}")
+            found[frame].add(path)
+    if found != expected:
+        raise ValueError(f"unexpected second-level pickup state {found}")
+
+
+def check(root, require_clean=False, walk=False, navigation=False, restart=False, advance=False, alley=False):
+    advance = advance or alley
+    expected_keys = script(walk, navigation, restart, advance, alley)
     if (root / "keys.txt").read_text(encoding="ascii") != expected_keys:
         raise ValueError("unexpected input script")
     run = root / "run"
@@ -254,7 +302,10 @@ def check(root, require_clean=False, walk=False, navigation=False, restart=False
     print(f"Intro entered on frame {intro}. {stubs} distinct stubs, {errors} distinct managed exceptions.")
     if walk or navigation or restart or advance:
         with (run / "state.tsv").open(encoding="utf-8", errors="replace") as state:
-            check_walk(log, intro, state, restart, advance)
+            check_walk(log, intro, state, restart, advance, alley)
+            if alley:
+                state.seek(0)
+                check_alley(log, state)
             if navigation:
                 state.seek(0)
                 check_navigation(log, state)
@@ -263,7 +314,9 @@ def check(root, require_clean=False, walk=False, navigation=False, restart=False
             print(f"{name} threw {threw}/{calls}")
     if require_clean and (errors or any(threw for _, threw in callbacks.values())):
         raise ValueError("managed errors during the route")
-    if advance:
+    if alley:
+        print("PASS first level, replay, second-level pickup and movement.")
+    elif advance:
         print("PASS first level, replay and second level entry.")
     elif restart:
         print("PASS first-room restart. Level completion is untested.")
@@ -282,9 +335,10 @@ if __name__ == "__main__":
     routes.add_argument("--navigation", action="store_true", help="extend the walk with mouse input and two agent paths")
     routes.add_argument("--restart", action="store_true", help="check lateral movement and the first room restart")
     routes.add_argument("--advance", action="store_true", help="complete the first level and enter the second")
+    routes.add_argument("--alley", action="store_true", help="extend the first clear with a pickup and movement")
     args = parser.parse_args()
     try:
-        route = (args.walk, args.navigation, args.restart, args.advance)
+        route = (args.walk, args.navigation, args.restart, args.advance, args.alley)
         check(args.check or capture(args.game, *route), args.require_clean, *route)
     except (OSError, ValueError) as error:
         sys.exit(f"FAIL {error}")

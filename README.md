@@ -45,6 +45,7 @@ Set `SUPERHOT_GAME` and use the engine build above. Each check starts with a fre
 | [Track two moving agents](docs/boot.md#first-room-navigation) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --navigation --require-clean` |
 | [Restart the room](docs/boot.md#first-room-restart) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --restart --require-clean` |
 | [Finish the first level and enter the second](docs/boot.md#first-level-completion) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --advance --require-clean` |
+| [Check the second-level pickup and movement](docs/boot.md#second-level-interaction) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --alley --require-clean` |
 
 ## Optional audio memory test
 
