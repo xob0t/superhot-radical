@@ -1,6 +1,7 @@
 """Reach the first level through the opening chat with ordinary keyboard input."""
 
 import argparse
+import math
 from pathlib import Path
 import re
 import sys
@@ -18,7 +19,15 @@ KEYS = "frame 3000 tap Return\n" + "".join(
 )
 
 
-def capture(game):
+# Match the offline Unity run at scene ages 479, 660 and 848. The first
+# sample precedes W, the second is during the hold and the last follows release.
+WALK_KEYS = KEYS + "frame 9431 down W\nframe 9731 up W\n"
+START = (-8.3000, 7.6100, 18.9500)
+STOP = (-5.1552, 7.6100, 16.7703)
+WALK_SAMPLES = {9430: START, 9611: STOP, 9799: STOP}
+
+
+def capture(game, walk=False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import port
 
@@ -27,9 +36,12 @@ def capture(game):
     port.WORK.mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="intro-", dir=port.WORK))
     print(f"Saving run under {root}", flush=True)
-    (root / "keys.txt").write_text(KEYS, encoding="ascii")
+    (root / "keys.txt").write_text(WALK_KEYS if walk else KEYS, encoding="ascii")
     env = harness.child_env(RADICAL_INPUT_SCRIPT="keys.txt", RADICAL_FIXED_DISPLAY="960x544",
                             RADICAL_STATE_HASH=1, RADICAL_RENDER_SHOT="2999,4250,7250,9050,9799")
+    if walk:
+        env["RADICAL_STATE_HASH_DETAIL"] = ",".join(map(str, WALK_SAMPLES))
+        env["RADICAL_RENDER_SHOT"] += ",9430,9611"
     if port.run(engine, game.resolve(), FRAMES, work=root, env=env):
         raise ValueError("offline run failed")
     return root
@@ -56,8 +68,42 @@ def check_route(log, report, callbacks):
     return intro
 
 
-def check(root, require_clean=False):
-    if (root / "keys.txt").read_text(encoding="ascii") != KEYS:
+def check_walk(log, intro, state):
+    if intro != 8951:
+        raise ValueError(f"walk replay is out of sync, intro loaded at {intro}")
+    for event in ("9431: down W", "9731: up W"):
+        if f"I input-script frame {event}\n" not in log:
+            raise ValueError(f"missing W event {event}")
+    camera = "_Player/CameraRoot/Camera/_Camera/StandardCamera"
+    wanted = {(f, path) for f in WALK_SAMPLES for path in ("_Player", camera)}
+    seen = set()
+    worst = 0.0
+    for line in state:
+        if not line.startswith("DETAIL ") or " s=- go " not in line:
+            continue
+        prefix, _, path = line.rstrip("\r\n").partition(" path=")
+        if path not in ("_Player", camera):
+            continue
+        fields = dict(pair.split("=", 1) for pair in prefix.split() if "=" in pair)
+        frame = int(fields.get("f", "-1"))
+        if frame not in WALK_SAMPLES:
+            continue
+        key = frame, path
+        if key in seen:
+            raise ValueError(f"duplicate state at {key}")
+        seen.add(key)
+        pos = tuple(float(fields.get(name, "nan")) for name in ("px", "py", "pz"))
+        error = math.dist(pos, WALK_SAMPLES[frame])
+        if not math.isfinite(error) or error > 0.01:
+            raise ValueError(f"{path} at frame {frame} was {pos}, expected {WALK_SAMPLES[frame]}")
+        worst = max(worst, error)
+    if seen != wanted:
+        raise ValueError(f"missing state for {sorted(wanted - seen)}")
+    print(f"PASS walking and stopping. Maximum position error {worst:.6f} Unity units.")
+
+
+def check(root, require_clean=False, walk=False):
+    if (root / "keys.txt").read_text(encoding="ascii") != (WALK_KEYS if walk else KEYS):
         raise ValueError("unexpected input script")
     run = root / "run"
     log = (run / "radical.log").read_text(encoding="utf-8", errors="replace")
@@ -69,6 +115,9 @@ def check(root, require_clean=False):
     intro = check_route(log, report, callbacks)
     errors = check_boot.number(r"^Managed exceptions \((\d+) distinct\)$", report, "managed exception count")
     print(f"Intro entered on frame {intro}. {stubs} distinct stubs, {errors} distinct managed exceptions.")
+    if walk:
+        with (run / "state.tsv").open(encoding="utf-8", errors="replace") as state:
+            check_walk(log, intro, state)
     for name, (calls, threw) in callbacks.items():
         if threw:
             print(f"{name} threw {threw}/{calls}")
@@ -83,8 +132,9 @@ if __name__ == "__main__":
     group.add_argument("--game", type=Path, help="folder containing SH_Data")
     group.add_argument("--check", type=Path, help="previous capture folder containing keys.txt and run/")
     parser.add_argument("--require-clean", action="store_true", help="also fail on any managed exception")
+    parser.add_argument("--walk", action="store_true", help="compare W movement and stopping with Unity")
     args = parser.parse_args()
     try:
-        check(args.check or capture(args.game), args.require_clean)
+        check(args.check or capture(args.game, args.walk), args.require_clean, args.walk)
     except (OSError, ValueError) as error:
         sys.exit(f"FAIL {error}")

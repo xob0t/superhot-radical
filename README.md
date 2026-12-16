@@ -28,6 +28,10 @@ For automated runs, `python -I port.py run --frames 120` starts Radical hidden w
 
 To check the first menu interaction, set `SUPERHOT_GAME` and run `python -I tools/check_input.py capture "$env:SUPERHOT_GAME"`. The [input check](docs/boot.md#visible-menu) compares two fresh runs and saves frames from before and after the key press.
 
+For the [first-room movement comparison](docs/boot.md#first-room-movement), run
+`python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --walk --require-clean`.
+This check needs an engine build with the Unity 2020 PhysX bindings enabled.
+
 ## Optional audio memory test
 
 The game requests audio data for most menu clips at startup. To reduce resident audio, keep compressed clips encoded and stream large clips from the original bank. Set `SUPERHOT_GAME` to the installation folder and use Python 3.11 or newer with UnityPy.

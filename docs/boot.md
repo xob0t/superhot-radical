@@ -65,6 +65,30 @@ The first keyboard test used the same offline package with a local integration o
 
 In two pairs the state hashes matched through frame 2,999 and first differed on the tap. Only the Return run created an audio source for the terminal Enter cue and requested playback on that frame. This verifies the script response. Playback was stubbed and the sampled frames were black. One further pair showed the same input response but failed the strict state comparison at frame 1,159, before the tap. A repeat with detailed state logging matched there. That frame normally creates two incoming-message sounds. The reason for the intermittent timing difference remains open.
 
+## First-room movement
+
+Use an engine build with `-DRADICAL_PHYSICS3D=ON` and the Unity 2020 controller,
+scene query and Rigidbody bindings. The first successful run used a local
+integration build. Older engine revisions can enter the level without moving.
+
+```powershell
+python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --walk --require-clean
+```
+
+This uses the normal chat route, holds W from frame 9,431 until frame 9,731
+and measures the player and camera at frames 9,430, 9,611 and 9,799. Each
+position must be within 0.01 Unity units of the reference. The check rejects
+a different level entry frame so the samples stay aligned. Recheck saved
+evidence with `--walk --check <capture-folder> --require-clean`.
+
+The reference used Unity 2020.3.24f1 in batch mode with the installed data,
+offline managed assemblies and isolated settings. It loaded the same scene at
+frame 120 and simulated the W key from frame 600 until 900 at 120 frames per
+second. The comparison uses matching scene ages. The integration run completed
+9,800 frames without managed exceptions and the largest position difference
+was 0.000398 units. This covers one movement sequence. Lighting, character
+animation, later interactions and level completion need separate checks.
+
 ## Remaining checks
 
 1. Verify the [first level](rendering.md) through normal play. A diagnostic load of scene 3 at frame 120 bypassed the normal menu route. In a 1,200-frame integration run, the movement prompt and crosshair appeared, but most geometry was missing and the log contained ten distinct managed exceptions. The scripted projection matrix was finite after the camera getter fixes. The [paired geometry check](rendering.md#windows-geometry-check) restored the room with a temporary unlit shader. The original lighting remains unresolved.
