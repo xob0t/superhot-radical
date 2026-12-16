@@ -13,6 +13,11 @@ IL = WORK / "recovered" / "il"
 
 
 class CompatibilityTests(unittest.TestCase):
+    @unittest.skipUnless(IL.is_dir(), "requires a repair build")
+    def test_progress_discovery(self):
+        log = (IL.parent / "repair-Assembly-CSharp.log").read_text(encoding="utf-8")
+        self.assertIn("ProgressAot: registered 61 counters before Load", log)
+
     @unittest.skipUnless(os.name == "nt" and IL.is_dir(), "requires a Windows repair build")
     def test_managed_libraries(self):
         compiler = Path(os.environ["SystemRoot"]) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"

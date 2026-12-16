@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using KopiLua;
+using GameAchievements;
 using Newtonsoft.Json;
 
 public class Compat
@@ -27,6 +28,47 @@ public class Compat
         Check(dst.Field == src.Field && dst.Text == src.Text && !dst.Stamp.HasValue &&
               dst.Map["key"].Count == 2 && dst.Map["key"][1] == 8, "embedded JSON round trip");
         Check(!new Newtonsoft.Json.Serialization.DefaultContractResolver().DynamicCodeGeneration, "no dynamic code");
+    }
+
+    static void ProgressRoundTrip()
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        // Avoid Unity component construction and any access to a real profile.
+        var manager = (AchievementsManager)System.Runtime.Serialization.FormatterServices
+            .GetUninitializedObject(typeof(AchievementsManager));
+        var achievements = new Dictionary<AchievementID, AchievementState>();
+        var stats = new Dictionary<UserStatID, UserStatState>();
+        var type = manager.GetType();
+        type.GetField("mAchievementStates", flags).SetValue(manager, achievements);
+        type.GetField("mUserStatsStates", flags).SetValue(manager, stats);
+        var dirty = type.GetField("mDirty", flags);
+        dirty.SetValue(manager, true);
+        string empty = manager.OnBeforeSerialze();
+        var blank = global::JsonSerializer.Deserialize<AchievementStatesSerializableList>(empty);
+        Check(empty.Contains("\"mAchievementsList\":[]") && empty.Contains("\"mUserStatList\":[]") &&
+              ((List<AchievementState>)blank).Count == 0 && ((List<UserStatState>)blank).Count == 0,
+              "empty offline progression lists");
+        var achievement = new AchievementState((AchievementID)3) { Progress = 15 };
+        achievements.Add(achievement.ID, achievement);
+        var stat = new UserStatState((UserStatID)7, null, "42");
+        stats.Add(stat.ID, stat);
+        dirty.SetValue(manager, true);
+        string json = manager.OnBeforeSerialze();
+        Check(json.Contains("\"mMeta\":\"\"") && json.Contains("\"m_Value\":\"42\"") &&
+              !json.Contains("Definition") && !json.Contains("Progress"), "Unity progress fields only");
+        var saved = global::JsonSerializer.Deserialize<AchievementStatesSerializableList>(json);
+        List<AchievementState> a = saved;
+        List<UserStatState> s = saved;
+        Check(a.Count == 1 && a[0].ID == achievement.ID && a[0].Progress == 15 &&
+              s.Count == 1 && s[0].ID == stat.ID && s[0].ValueRaw == "42", "populated offline progress");
+
+        const string value = "embedded \"mMeta\":null, newline\n";
+        stats[stat.ID] = new UserStatState(stat.ID, null, value);
+        stats.Add((UserStatID)8, new UserStatState((UserStatID)8, null, (string)null));
+        dirty.SetValue(manager, true);
+        s = global::JsonSerializer.Deserialize<AchievementStatesSerializableList>(manager.OnBeforeSerialze());
+        Check(s.Count == 2 && s.Exists(x => x.ID == stat.ID && x.ValueRaw == value) &&
+              s.Exists(x => x.ID == (UserStatID)8 && x.ValueRaw == ""), "escaped and null progress strings");
     }
 
     static void LuaRoundTrip()
@@ -81,6 +123,7 @@ public class Compat
         }
         StringHelpers();
         JsonRoundTrip();
+        ProgressRoundTrip();
         LuaRoundTrip();
         using (var lua = new LuaInterface.Lua())
         {
