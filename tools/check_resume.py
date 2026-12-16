@@ -1,6 +1,7 @@
 """Relaunch from a first-clear test sandbox and verify the second level through handover."""
 
 import argparse
+import math
 from pathlib import Path
 import re
 import shutil
@@ -35,6 +36,53 @@ EVENTS = (
 KEYS = "".join(f"frame {f} {event}\n" for f, event in EVENTS)
 
 
+# Scene ages from an isolated Unity 2020.3.24f1 capture. The first two
+# samples are stationary, followed by a half-second walk and a full stop.
+ENTRY = 7547
+CORRIDOR_FRAMES = ENTRY + 1080
+CORRIDOR_EVENTS = ((ENTRY + 330, "down W"), (ENTRY + 390, "up W"))
+CORRIDOR_KEYS = KEYS + "".join(f"frame {f} {event}\n" for f, event in CORRIDOR_EVENTS)
+CORRIDOR_POSITIONS = {
+    75: (7.1690, -1.3900, -18.3000),
+    275: (7.1690, -1.3900, -18.3000),
+    335: (7.1687, -1.3900, -18.2904),
+    360: (7.1607, -1.3900, -18.0092),
+    375: (7.1504, -1.3900, -17.6531),
+    475: (7.1372, -1.3900, -17.1939),
+    775: (7.1372, -1.3900, -17.1939),
+    1079: (7.1372, -1.3900, -17.1939),
+}
+
+
+def check_corridor(state):
+    paths = ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera")
+    targets = {(ENTRY + age, path): position for age, position in CORRIDOR_POSITIONS.items() for path in paths}
+    seen = set()
+    worst = 0.0
+    for line in state:
+        if not line.startswith("DETAIL ") or " s=- go " not in line:
+            continue
+        prefix, _, path = line.rstrip("\r\n").partition(" path=")
+        if path not in paths:
+            continue
+        fields = dict(pair.split("=", 1) for pair in prefix.split() if "=" in pair)
+        frame = int(fields.get("f", "-1"))
+        expected = targets.get((frame, path))
+        if expected is None:
+            continue
+        if (frame, path) in seen:
+            raise ValueError(f"duplicate corridor sample at {frame} for {path}")
+        seen.add((frame, path))
+        actual = tuple(float(fields.get(axis, "nan")) for axis in ("px", "py", "pz"))
+        distance = math.dist(expected, actual)
+        if not math.isfinite(distance) or distance > 0.02:
+            raise ValueError(f"corridor position at frame {frame} for {path}: {actual}, expected {expected}")
+        worst = max(worst, distance)
+    if missing := targets.keys() - seen:
+        raise ValueError(f"missing corridor sample {min(missing)}")
+    return worst
+
+
 def copy_sandbox(work, source, destination):
     """Copy a test save without following links to other profiles."""
     work = work.resolve()
@@ -54,7 +102,7 @@ def copy_sandbox(work, source, destination):
     shutil.copytree(sandbox, destination, ignore=check_links)
 
 
-def capture(game, source=None):
+def capture(game, source=None, corridor=False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import port
 
@@ -66,15 +114,19 @@ def capture(game, source=None):
     root = Path(tempfile.mkdtemp(prefix="resume-", dir=port.WORK))
     print(f"Saving resumed run under {root}", flush=True)
     copy_sandbox(port.WORK, source, root / "sandbox")
-    (root / "keys.txt").write_text(KEYS, encoding="ascii")
+    (root / "keys.txt").write_text(CORRIDOR_KEYS if corridor else KEYS, encoding="ascii")
     env = harness.child_env(RADICAL_INPUT_SCRIPT="keys.txt", RADICAL_FIXED_DISPLAY="960x544",
                             RADICAL_STATE_HASH=1, RADICAL_RENDER_SHOT="2999,3300,3642,3747,3817,4132,4615,4965,5265,5615,6405,7005,7605,7700,7800,7900,7950")
-    if port.run(engine, game.resolve(), FRAMES, work=root, env=env):
+    if corridor:
+        samples = ",".join(str(ENTRY + age) for age in CORRIDOR_POSITIONS)
+        env["RADICAL_STATE_HASH_DETAIL"] = samples
+        env["RADICAL_RENDER_SHOT"] += "," + samples
+    if port.run(engine, game.resolve(), CORRIDOR_FRAMES if corridor else FRAMES, work=root, env=env):
         raise ValueError("resumed run failed")
     return root
 
 
-def check_route(log, report, callbacks):
+def check_route(log, report, callbacks, corridor=False):
     loads = list(re.finditer(r"^I scene +LoadScene\((\d+) '([^']+)', mode=Single\) -> handle .*?"
                              r"\[(?:before )?frame (\d+)\]$", log, re.MULTILINE))
     scenes = [(m[1], m[2]) for m in loads]
@@ -87,6 +139,10 @@ def check_route(log, report, callbacks):
         raise ValueError(f"unexpected third level entry at {third}")
     events = re.findall(r"^I input-script frame (\d+): (.+)$", log, re.MULTILINE)
     expected = [EVENTS[0], (3002, "up Return (tap)"), *EVENTS[1:]]
+    if corridor:
+        if third != ENTRY:
+            raise ValueError(f"corridor replay is out of sync at frame {third}")
+        expected.extend(CORRIDOR_EVENTS)
     if [(int(frame), event) for frame, event in events] != expected:
         raise ValueError("incomplete or unexpected input")
     before, _, after = log[loads[2].end():loads[3].start()].partition(
@@ -105,20 +161,25 @@ def check_route(log, report, callbacks):
     return third
 
 
-def check(root):
-    if (root / "keys.txt").read_text(encoding="ascii") != KEYS:
+def check(root, corridor=False):
+    if (root / "keys.txt").read_text(encoding="ascii") != (CORRIDOR_KEYS if corridor else KEYS):
         raise ValueError("wrong resume script")
     run = root / "run"
     log = (run / "radical.log").read_text(encoding="utf-8", errors="replace")
     report = (run / "icall-report.txt").read_text(encoding="utf-8", errors="replace")
     frames, callbacks, stubs = check_boot.parse_report(report)
-    if frames != FRAMES:
-        raise ValueError(f"expected {FRAMES} frames, got {frames}")
+    expected = CORRIDOR_FRAMES if corridor else FRAMES
+    if frames != expected:
+        raise ValueError(f"expected {expected} frames, got {frames}")
     check_boot.check_frames(run / "frames.tsv", frames)
-    third = check_route(log, report, callbacks)
+    third = check_route(log, report, callbacks, corridor)
     errors = check_boot.number(r"^Managed exceptions \((\d+) distinct\)$", report, "managed exceptions")
     if errors or any(threw for _, threw in callbacks.values()):
         raise ValueError("managed errors during resume")
+    if corridor:
+        with (run / "state.tsv").open(encoding="utf-8", errors="replace") as state:
+            error = check_corridor(state)
+        print(f"PASS corridor walk and stop. Maximum position error {error:.6f} Unity units.")
     print(f"PASS resumed in the alley, completed the replay and entered level three at {third}. "
           f"{stubs} distinct stubs, no managed exceptions.")
 
@@ -129,10 +190,11 @@ if __name__ == "__main__":
     mode.add_argument("--game", type=Path, help="folder containing SH_Data")
     mode.add_argument("--check", type=Path, help="check a saved resume capture")
     parser.add_argument("--from-advance", type=Path, help="reuse a successful --advance test sandbox")
+    parser.add_argument("--corridor", action="store_true", help="check the third room floor, walk and stop")
     args = parser.parse_args()
     if args.from_advance and not args.game:
         parser.error("--from-advance requires --game")
     try:
-        check(args.check or capture(args.game, args.from_advance))
+        check(args.check or capture(args.game, args.from_advance, args.corridor), args.corridor)
     except (OSError, ValueError) as error:
         sys.exit(f"FAIL {error}")

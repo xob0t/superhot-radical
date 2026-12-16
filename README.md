@@ -2,7 +2,7 @@
 
 An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. The current target is Windows x64. This repository contains no game or Unity binaries.
 
-**Status** — On Windows the scripted route completes the opening chat and first room, plays the automatic replay and enters the second level. A separate run resumes that save, finishes the second level and enters the third, where the player currently falls through the floor. The room renders with the original materials, and scripted input moves the player, advances two navigation agents and exercises a room restart. Lighting, character poses and effects still differ from Unity. Uninterrupted progression through the second level, later gameplay and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
+**Status** — On Windows the scripted route completes the opening chat and first room, plays the automatic replay and enters the second level. A separate run resumes that save, finishes the second level and enters the third, where a mesh collider is needed to support the player. The room renders with the original materials, and scripted input moves the player, advances two navigation agents and exercises a room restart. Lighting, character poses and effects still differ from Unity. Uninterrupted progression through the second level, later gameplay and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
 
 ## Build on Windows
 
@@ -47,6 +47,8 @@ Set `SUPERHOT_GAME` and use the engine build above. Each check starts with a fre
 | [Finish the first level and enter the second](docs/boot.md#first-level-completion) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --advance --require-clean` |
 | [Check the second-level pickup and movement](docs/boot.md#second-level-interaction) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --alley --require-clean` |
 | [Resume, finish the second level and enter the third](docs/boot.md#resume-and-complete-the-second-level) | `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME"` |
+
+The [corridor check](docs/boot.md#third-room-floor-and-movement) requires a Radical build with static triangle mesh collision. Add `--corridor` to the resume command to check the floor and movement in the third room.
 
 ## Optional audio memory test
 

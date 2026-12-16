@@ -217,6 +217,24 @@ establishes that the save and second handover work in Radical. The two
 engines still differ during the encounter. In continuous runs from the
 opening chat, Radical also restarted the alley.
 
+## Third-room floor and movement
+
+Run `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME" --corridor`.
+This extends the second run to 8,627 frames. It requires the handover at
+7,547 and rejects an extra scene load. It holds W from 7,877 to 7,937 and
+compares both the player and camera to Unity at eight scene ages, from 75
+through 1,079 frames. Use `--check <capture-folder> --corridor` to recheck
+saved output. The earlier resume command still accepts shorter runs.
+
+In a private Unity 2020.3.24f1 run the scene loaded at frame 120. Holding W
+from frame 450 to 510 moved the camera from (7.1690, -1.3900, -18.3000) to
+(7.1372, -1.3900, -17.1939). The tolerance is 0.02 Unity units for each
+sample. Without mesh collision the same route in Radical restarted twice.
+With static triangle meshes enabled it stayed in the corridor through frame
+8,626. Maximum position error was 0.000184 Unity units, with no managed
+exceptions. Tutorial text and character reactions still differed in the
+isolated comparison. This check ends before third-level completion.
+
 ## Remaining checks
 
 1. Compare uninterrupted second-level play and third-level progression against Unity. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.

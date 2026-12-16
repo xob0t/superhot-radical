@@ -57,6 +57,21 @@ class ResumeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             resume.check_route(self.replay + self.log.replace(self.replay, ""), self.end, self.callbacks)
 
+    def test_corridor_requires_walk_and_both_transforms(self):
+        log = self.log + "".join(f"\nI input-script frame {f}: {event}" for f, event in resume.CORRIDOR_EVENTS)
+        self.assertEqual(resume.check_route(log, self.end, self.callbacks, True), resume.ENTRY)
+        for bad in (self.log, log.replace("7547", "7548"), log.replace("down W", "down A")):
+            with self.assertRaises(ValueError):
+                resume.check_route(bad, self.end, self.callbacks, True)
+        rows = [f"DETAIL f={resume.ENTRY + age} s=- go id=1 px={x} py={y} pz={z} path={path}\n"
+                for age, (x, y, z) in resume.CORRIDOR_POSITIONS.items()
+                for path in ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera")]
+        self.assertEqual(resume.check_corridor(rows), 0)
+        for bad in (rows[1:], rows[:-1], rows + rows[:1], [rows[0].replace("py=-1.39", "py=-7.73"), *rows[1:]],
+                    [*rows[:-1], rows[-1].replace("py=-1.39", "py=nan")]):
+            with self.assertRaises(ValueError):
+                resume.check_corridor(bad)
+
     def test_checks_both_flow_controllers(self):
         for name in self.callbacks:
             for counts in ((0, 0), (500, 1)):
