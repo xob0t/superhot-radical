@@ -1,6 +1,7 @@
 """Check a fresh launch from a previously verified second clear."""
 
 import argparse
+import math
 from pathlib import Path
 import re
 import sys
@@ -54,12 +55,28 @@ def check_route(log, report, callbacks):
         raise ValueError("incomplete third room")
 
 
+def check_clock(state):
+    # Unity frameCount 3301, after the opening time scale change and before movement.
+    # One extra normal-speed tick adds 0.0082875 s even with identical positions.
+    frame = ENTRY + 75
+    for line in state:
+        if line.startswith(f"DETAIL f={frame} s=- globals "):
+            fields = dict(item.split("=", 1) for item in line.split() if "=" in item)
+            actual = float(fields.get("time", "nan"))
+            if not math.isclose(actual, 0.30169584901523194, abs_tol=1e-6):
+                raise ValueError(f"unexpected scaled time {actual} at frame {frame}")
+            return
+    raise ValueError(f"missing clock sample at frame {frame}")
+
+
 def check(root):
     if (root / "keys.txt").read_text(encoding="ascii") != KEYS:
         raise ValueError("wrong reload script")
     log, report, callbacks, stubs = resume.read_capture(root, FRAMES)
     check_route(log, report, callbacks)
     with (root / "run" / "state.tsv").open(encoding="utf-8") as state:
+        check_clock(state)
+        state.seek(0)
         error = resume.check_corridor(state, ENTRY)
     print(f"PASS third-room reload, walk and stop. Maximum position error {error:.6f} Unity units. "
           f"{stubs} distinct stubs, no managed exceptions.")

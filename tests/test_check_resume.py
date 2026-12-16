@@ -119,6 +119,14 @@ class ResumeTest(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     resume.check_route(self.log, self.end, {**self.callbacks, name: counts})
 
+    def test_third_clock_requires_the_unity_scale_change(self):
+        row = "DETAIL f=3300 s=- globals id=0 sub=0 frame_count=3301 time={} fixed_time=0.3"
+        third.check_clock([row.format(0.301695849)])
+        wrong_frame = row.replace("3300", "3299").format(0.301695849)
+        for bad in ([], [row.format("nan")], [row.format(0.309983349)], [wrong_frame]):
+            with self.assertRaises(ValueError):
+                third.check_clock(bad)
+
     def test_fresh_third_room_load(self):
         log = self.log.split("I scene    LoadScene(4")[0]
         log += f"I scene    LoadScene(5 '{resume.THIRD}', mode=Single) -> handle 3 [frame 3225]\n"

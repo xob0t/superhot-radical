@@ -60,6 +60,7 @@ def build(engine, game):
                     "2020.3.24f1", "2020.3.22f1", "--out", SCHEMAS], check=True)
     subprocess.run([sys.executable, "-I", tools / "recovered/build.py", "--pack", PACK,
                     "--work", WORK, "--backend", "dn2cpp", "--game", game,
+                    "--dn2cpp-float-semantics", "mono",
                     "recover", "repair", "link", "il2cpp", "package"],
                    env=dict(os.environ, MONO_CECIL=str(cecil())), check=True)
 

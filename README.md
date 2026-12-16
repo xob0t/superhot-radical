@@ -8,7 +8,7 @@ An experimental port for [Radical](https://github.com/xob0t/radical). It compile
 
 Use the original SUPERHOT, Steam build 27089675. The game pack pins the executable, Unity player library, startup metadata and managed assemblies. A different build will fail verification.
 
-Use [Radical main](https://github.com/xob0t/radical) for both the compiler and the runtime. Rebuild the package if you compiled it before the [virtual internal call fix](https://github.com/xob0t/radical/commit/a8aa3df6). Older packages can abort when a render texture first sets its dimensions.
+Use [Radical main](https://github.com/xob0t/radical) for both the compiler and the runtime. Rebuild the package with `python -I port.py build` after updating this checkout. The Windows build uses dn2cpp's Mono arithmetic mode to match the original player's timer comparisons. Older packages can run an extra frame at full speed when the third level starts. See [the timing comparison](docs/boot.md#mono-arithmetic).
 
 1. In a sibling Radical checkout, enable **both 3D physics and navigation**. The default build can load the room without supporting player movement or enemy navigation.
 
