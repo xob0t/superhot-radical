@@ -93,6 +93,22 @@ def check_corridor(state, entry=ENTRY):
     return check_positions(state, CORRIDOR_POSITIONS, entry, "corridor")
 
 
+def check_clock(state, expected):
+    seen = set()
+    for line in state:
+        if not line.startswith("DETAIL ") or " s=- globals " not in line:
+            continue
+        fields = dict(item.split("=", 1) for item in line.split() if "=" in item)
+        frame = int(fields.get("f", "-1"))
+        if frame in expected:
+            actual = float(fields.get("time", "nan"))
+            if frame in seen or not math.isclose(actual, expected[frame], abs_tol=1e-6):
+                raise ValueError(f"unexpected scaled time {actual} at frame {frame}")
+            seen.add(frame)
+    if missing := expected.keys() - seen:
+        raise ValueError(f"missing clock sample at frame {min(missing)}")
+
+
 def check_positions(state, positions, entry, label, *, camera=True):
     paths = ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera") if camera else ("_Player",)
     targets = {(entry + age, path): position for age, position in positions.items() for path in paths}
@@ -153,10 +169,23 @@ def route_spec(corridor, navigation, menu_frame=MENU_FRAME):
 
 
 def capture(game, source=None, corridor=False, navigation=False, menu_frame=MENU_FRAME):
+    keys, frames = route_spec(corridor, navigation, menu_frame)
+    shots = "2999,3300,3642,3747,3817,4132,4615,4965,5265,5615,6405,7005,7605,7700,7800,7900,7950"
+    samples = ""
+    if corridor:
+        samples = ",".join(str(ENTRY + age) for age in CORRIDOR_POSITIONS)
+        shots += "," + samples
+    if navigation:
+        delay = menu_frame - MENU_FRAME
+        samples = ",".join(str(f + delay) for f in NAV_SAMPLES)
+        shots = ",".join(str(f + delay) for f in (3755, 4455, 4905, 5055, 5385))
+    return capture_resume(game, source, keys, frames, shots, samples)
+
+
+def capture_resume(game, source, keys, frames, shots, samples):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import port
 
-    keys, frames = route_spec(corridor, navigation, menu_frame)
     if source is None:
         source = check_intro.capture(game, advance=True)
     check_intro.check(source, require_clean=True, advance=True)
@@ -167,15 +196,9 @@ def capture(game, source=None, corridor=False, navigation=False, menu_frame=MENU
     copy_sandbox(port.WORK, source, root / "sandbox")
     (root / "keys.txt").write_text(keys, encoding="ascii")
     env = harness.child_env(RADICAL_INPUT_SCRIPT="keys.txt", RADICAL_FIXED_DISPLAY="960x544",
-                            RADICAL_STATE_HASH=1, RADICAL_RENDER_SHOT="2999,3300,3642,3747,3817,4132,4615,4965,5265,5615,6405,7005,7605,7700,7800,7900,7950")
-    if corridor:
-        samples = ",".join(str(ENTRY + age) for age in CORRIDOR_POSITIONS)
+                            RADICAL_STATE_HASH=1, RADICAL_RENDER_SHOT=shots)
+    if samples:
         env["RADICAL_STATE_HASH_DETAIL"] = samples
-        env["RADICAL_RENDER_SHOT"] += "," + samples
-    if navigation:
-        delay = menu_frame - MENU_FRAME
-        env["RADICAL_STATE_HASH_DETAIL"] = ",".join(str(f + delay) for f in NAV_SAMPLES)
-        env["RADICAL_RENDER_SHOT"] = ",".join(str(f + delay) for f in (3755, 4455, 4905, 5055, 5385))
     if port.run(engine, game.resolve(), frames, work=root, env=env):
         raise ValueError("resumed run failed")
     return root

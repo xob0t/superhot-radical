@@ -1,7 +1,6 @@
 """Check a fresh launch from a previously verified second clear."""
 
 import argparse
-import math
 from pathlib import Path
 import re
 import sys
@@ -84,20 +83,7 @@ def check_route(log, report, callbacks, restart=False):
 
 def check_clock(state, restart=False):
     # An extra normal-speed tick adds 0.0082875 s even with identical positions.
-    expected = RESTART_CLOCK if restart else CLOCK
-    seen = set()
-    for line in state:
-        if not line.startswith("DETAIL ") or " s=- globals " not in line:
-            continue
-        fields = dict(item.split("=", 1) for item in line.split() if "=" in item)
-        frame = int(fields.get("f", "-1"))
-        if frame in expected:
-            actual = float(fields.get("time", "nan"))
-            if frame in seen or not math.isclose(actual, expected[frame], abs_tol=1e-6):
-                raise ValueError(f"unexpected scaled time {actual} at frame {frame}")
-            seen.add(frame)
-    if missing := expected.keys() - seen:
-        raise ValueError(f"missing clock sample at frame {min(missing)}")
+    resume.check_clock(state, RESTART_CLOCK if restart else CLOCK)
 
 
 def check(root, restart=False):
