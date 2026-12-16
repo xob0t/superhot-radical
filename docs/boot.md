@@ -254,8 +254,16 @@ the second at 12,843 and reloaded the second at 14,886. All numbers use
 zero-based frames at 120 Hz. Radical with [the animation fix](https://github.com/xob0t/radical/pull/792)
 and [mixer reverb](https://github.com/xob0t/radical/pull/793) matched those frames.
 The maximum second-room player position error was 0.004402 Unity units over
-the 15,017-frame test. The completion check still requires the second replay
-and entry into the third room.
+the 15,017-frame test.
+
+The checker also follows four agents across 25 samples before the restart.
+Three Unity captures agreed on the coordinates to four decimal places.
+Each track requires one distinct object throughout, within 0.10 Unity units
+of every reference point, as in the resumed navigation check. A run before
+[Radical #802](https://github.com/xob0t/radical/pull/802) matched the restart
+frame but one track diverged by 2.209531 units. With the interpolation fix,
+the maximum error across all four tracks was 0.008822 units. The completion
+check still requires the second replay and entry into the third room.
 
 ## Resumed alley navigation
 

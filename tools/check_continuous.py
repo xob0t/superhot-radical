@@ -29,6 +29,24 @@ POSITIONS = {
     15006: (23.5523, 3.6100, 4.7190), 15016: (23.5523, 3.6100, 4.6297),
 }
 
+# Active agent roots in three uninterrupted Unity runs, grouped by instance.
+AGENTS = (
+    {13243: (10.2110, 2.0300, 3.3532), 13343: (12.2784, 2.0300, 2.6064),
+     13543: (13.1516, 2.0300, 1.9159), 13743: (15.4605, 2.0300, 0.2185)},
+    {13243: (8.3535, 2.0300, -8.0393), 13343: (9.0337, 2.0300, -5.9388),
+     13543: (9.8247, 2.0300, -5.1793)},
+    {13943: (4.9824, 2.0300, -0.4709), 14143: (4.9634, 2.0300, -4.6100),
+     14243: (6.6076, 2.0300, -4.5368), 14343: (8.1050, 2.0300, -4.1593),
+     14443: (10.3908, 2.0300, -3.5831), 14543: (12.7452, 2.0300, -2.9896),
+     14643: (13.5011, 2.0300, -2.7991), 14743: (13.9515, 2.0300, -2.6855),
+     14843: (14.0653, 2.0300, -2.6569)},
+    {13943: (7.0646, 2.4769, 5.5068), 14143: (10.4310, 2.0300, 3.2110),
+     14243: (12.2766, 2.0300, 2.6020), 14343: (13.3543, 2.0300, 1.5007),
+     14443: (15.0725, 2.0300, -0.0681), 14543: (17.4434, 2.0300, -0.5194),
+     14643: (18.2752, 2.0300, -0.5685), 14743: (19.0677, 2.0300, -0.6154),
+     14843: (19.6627, 2.0300, -0.6505)},
+)
+
 
 def script():
     # The resumed process starts its mouse at zero. Preserve the deltas here.
@@ -91,6 +109,13 @@ def check_route(log, report, callbacks):
         raise ValueError("incomplete second-room restart")
 
 
+def check_agents(state):
+    error = intro.navigation_error(state, "Enemy/EnemyBody", AGENTS)
+    if error > 0.10:
+        raise ValueError(f"continuous alley agent error {error:.6f} exceeds 0.10 Unity units")
+    return error
+
+
 def check(root):
     if (root / "keys.txt").read_text(encoding="ascii") != script():
         raise ValueError("wrong continuous script")
@@ -100,8 +125,11 @@ def check(root):
         intro.check_walk(log, 8951, state, advance=True)
         state.seek(0)
         error = resume.check_positions(state, POSITIONS, 0, "continuous alley", camera=False)
+        state.seek(0)
+        agents = check_agents(state)
     print(f"PASS continuous first clear and second-room restart at {RESTART}. "
-          f"Maximum alley player error {error:.6f} Unity units. {stubs} distinct stubs, no managed exceptions.")
+          f"Maximum alley player error {error:.6f}, four agent tracks {agents:.6f} Unity units. "
+          f"{stubs} distinct stubs, no managed exceptions.")
 
 
 if __name__ == "__main__":
