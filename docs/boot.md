@@ -282,6 +282,31 @@ The current second-room input can lead to a restart in both engines. A successfu
 the existing save and the walk. Completing the second room on the current
 build still requires a fresh pass of `check_resume.py`.
 
+## Direct scene startup
+
+The check starts a separate hidden offline player and an empty sandbox for each
+build index. The default selection covers 2 through 33, including the attract
+screen and the interlude. The startup scene and menu load normally, then the
+test harness requests the selected scene on frame 120.
+
+```powershell
+python -I tools/check_scenes.py --game "$env:SUPERHOT_GAME" --scenes 11 15 18
+python -I tools/check_scenes.py --check work/scenes-<id> --scenes 11 15 18
+```
+
+Use the same selection when checking a saved run. Each process must complete
+605 frames, keep the requested scene active, produce two 960 ? 544 readbacks
+and finish without managed exceptions or throwing callbacks. The checker reports
+stub counts and flat images separately. A scene can wait for state from an
+earlier level. In private Unity 2020 comparisons, indices 13, 16, 23, 24, 26,
+27 and 31 also showed black at frames 395 and 599. A successful check only
+establishes startup. Use normal gameplay routes to check transitions and saves.
+
+Endless scenes 34 through 38 require mode setup. Select them explicitly for
+diagnosis. A direct load without that setup currently fails the check in
+`EndlessControl.Start`. The checker treats that exception as a failure even
+when Unity reproduces it.
+
 ## Remaining checks
 
 1. Compare uninterrupted second-level play and third-level progression against Unity. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
