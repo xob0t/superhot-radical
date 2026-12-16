@@ -53,3 +53,18 @@ I progress {self.end}
             intro.check_walk(log, 8952, rows)
         with self.assertRaises(ValueError):
             intro.check_walk(log.replace("up W", "up A"), 8951, rows)
+
+    def test_navigation_requires_two_continuous_tracks_and_mouse_transitions(self):
+        log = "".join(f"I input-script frame {f}: {event} 0\n" for f, event in intro.MOUSE)
+        rows = [f"DETAIL f={f} s=- go id={i} sub=0 px={x} py={y} pz={z} path=Enemy\n"
+                for i, path in enumerate(intro.AGENT_PATHS) for f, (x, y, z) in path.items()]
+        intro.check_navigation(log, reversed(rows))
+        self.assertEqual(len(intro.MOUSE), 10)
+        self.assertTrue(intro.NAV_KEYS.startswith(intro.WALK_KEYS))
+        for invalid in (rows[1:], rows + rows[:1], [rows[0].replace("id=0", "id=2")] + rows[1:],
+                        [s.replace("px=", "px=nan ignore=") for s in rows],
+                        [s.replace("px=", "px=0 ignore=") for s in rows]):
+            with self.assertRaises(ValueError):
+                intro.check_navigation(log, invalid)
+        with self.assertRaises(ValueError):
+            intro.check_navigation(log.replace("mouseup", "mousedown", 1), rows)
