@@ -80,7 +80,13 @@ NAV_AGENTS = (
 NAV_SAMPLES = sorted(set(NAV_PLAYER).union(*NAV_AGENTS))
 NAV_FRAMES = NAV_SAMPLES[-1] + 1
 NAV_EVENTS = tuple((f, event) for f, event in EVENTS if f < NAV_FRAMES)
-NAV_KEYS = "".join(f"frame {f} {event}\n" for f, event in NAV_EVENTS)
+MENU_FRAME = EVENTS[0][0]
+
+
+def navigation_offset(navigation, menu_frame):
+    if menu_frame != MENU_FRAME and (not navigation or menu_frame != MENU_FRAME + 1):
+        raise ValueError("only the navigation reference supports a one-frame delay")
+    return menu_frame - MENU_FRAME
 
 
 def check_corridor(state, entry=ENTRY):
@@ -136,18 +142,21 @@ def copy_sandbox(work, source, destination, *, second_clear=False):
     shutil.copytree(sandbox, destination, ignore=check_links)
 
 
-def route_spec(corridor, navigation):
+def route_spec(corridor, navigation, menu_frame=MENU_FRAME):
+    delay = navigation_offset(navigation, menu_frame)
     if navigation:
         if corridor:
             raise ValueError("navigation and corridor are separate runs")
-        return NAV_KEYS, NAV_FRAMES
+        keys = "".join(f"frame {f + delay} {event}\n" for f, event in NAV_EVENTS)
+        return keys, NAV_FRAMES + delay
     return (CORRIDOR_KEYS, CORRIDOR_FRAMES) if corridor else (KEYS, FRAMES)
 
 
-def capture(game, source=None, corridor=False, navigation=False):
+def capture(game, source=None, corridor=False, navigation=False, menu_frame=MENU_FRAME):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import port
 
+    keys, frames = route_spec(corridor, navigation, menu_frame)
     if source is None:
         source = check_intro.capture(game, advance=True)
     check_intro.check(source, require_clean=True, advance=True)
@@ -156,7 +165,6 @@ def capture(game, source=None, corridor=False, navigation=False):
     root = Path(tempfile.mkdtemp(prefix="resume-", dir=port.WORK))
     print(f"Saving resumed run under {root}", flush=True)
     copy_sandbox(port.WORK, source, root / "sandbox")
-    keys, frames = route_spec(corridor, navigation)
     (root / "keys.txt").write_text(keys, encoding="ascii")
     env = harness.child_env(RADICAL_INPUT_SCRIPT="keys.txt", RADICAL_FIXED_DISPLAY="960x544",
                             RADICAL_STATE_HASH=1, RADICAL_RENDER_SHOT="2999,3300,3642,3747,3817,4132,4615,4965,5265,5615,6405,7005,7605,7700,7800,7900,7950")
@@ -165,8 +173,9 @@ def capture(game, source=None, corridor=False, navigation=False):
         env["RADICAL_STATE_HASH_DETAIL"] = samples
         env["RADICAL_RENDER_SHOT"] += "," + samples
     if navigation:
-        env["RADICAL_STATE_HASH_DETAIL"] = ",".join(map(str, NAV_SAMPLES))
-        env["RADICAL_RENDER_SHOT"] = "3755,4455,4905,5055,5385"
+        delay = menu_frame - MENU_FRAME
+        env["RADICAL_STATE_HASH_DETAIL"] = ",".join(str(f + delay) for f in NAV_SAMPLES)
+        env["RADICAL_RENDER_SHOT"] = ",".join(str(f + delay) for f in (3755, 4455, 4905, 5055, 5385))
     if port.run(engine, game.resolve(), frames, work=root, env=env):
         raise ValueError("resumed run failed")
     return root
@@ -177,7 +186,8 @@ def scene_loads(log):
                             r"\[(?:before )?frame (\d+)\]$", log, re.MULTILINE))
 
 
-def check_route(log, report, callbacks, corridor=False, navigation=False):
+def check_route(log, report, callbacks, corridor=False, navigation=False, menu_frame=MENU_FRAME):
+    delay = navigation_offset(navigation, menu_frame)
     loads = scene_loads(log)
     scenes = [(m[1], m[2]) for m in loads]
     expected_scenes = [("0", "PCFirst"), ("1", "SHMenu"), ("4", check_intro.ALLEY)]
@@ -185,14 +195,14 @@ def check_route(log, report, callbacks, corridor=False, navigation=False):
         expected_scenes.append(("5", THIRD))
     if scenes != expected_scenes:
         raise ValueError(f"unexpected resumed scenes {scenes}")
-    if not 0 <= int(loads[1][3]) < 3000 or int(loads[2][3]) != 3225:
+    if not 0 <= int(loads[1][3]) < menu_frame or int(loads[2][3]) != 3225 + delay:
         raise ValueError("resume timing differs from the Unity reference")
     events = re.findall(r"^I input-script frame (\d+): (.+)$", log, re.MULTILINE)
     script = NAV_EVENTS if navigation else EVENTS
     expected = [script[0], (3002, "up Return (tap)"), *script[1:]]
     if corridor:
         expected.extend(CORRIDOR_EVENTS)
-    if [(int(frame), event) for frame, event in events] != expected:
+    if [(int(frame), event) for frame, event in events] != [(f + delay, event) for f, event in expected]:
         raise ValueError("incomplete or unexpected input")
     if navigation:
         start = callbacks.get(f"{check_intro.ALLEY}FlowControl.Start")
@@ -237,21 +247,23 @@ def read_capture(root, expected):
     return log, report, callbacks, stubs
 
 
-def check(root, corridor=False, navigation=False):
-    keys, frames = route_spec(corridor, navigation)
+def check(root, corridor=False, navigation=False, menu_frame=MENU_FRAME):
+    keys, frames = route_spec(corridor, navigation, menu_frame)
     if (root / "keys.txt").read_text(encoding="ascii") != keys:
         raise ValueError("wrong resume script")
     log, report, callbacks, stubs = read_capture(root, frames)
-    third = check_route(log, report, callbacks, corridor, navigation)
+    third = check_route(log, report, callbacks, corridor, navigation, menu_frame)
     if navigation:
+        delay = menu_frame - MENU_FRAME
+        tracks = [{f + delay: p for f, p in track.items()} for track in NAV_AGENTS]
         path = root / "run" / "state.tsv"
         with path.open(encoding="utf-8", errors="replace") as state:
-            error = check_positions(state, NAV_PLAYER, 0, "alley")
+            error = check_positions(state, NAV_PLAYER, delay, "alley")
         with path.open(encoding="utf-8", errors="replace") as state:
-            agents = check_intro.navigation_error(state, "Enemy/EnemyBody", NAV_AGENTS)
+            agents = check_intro.navigation_error(state, "Enemy/EnemyBody", tracks)
         if agents > 0.10:
             raise ValueError(f"alley agent error {agents:.6f} exceeds 0.10 Unity units")
-        print(f"PASS resumed movement through frame {NAV_FRAMES - 1}. Maximum player/camera error {error:.6f}, "
+        print(f"PASS resumed movement through frame {frames - 1}. Maximum player/camera error {error:.6f}, "
               f"four agent tracks {agents:.6f} Unity units. Completion untested.")
         return
     if corridor:
@@ -271,11 +283,13 @@ if __name__ == "__main__":
     route = parser.add_mutually_exclusive_group()
     route.add_argument("--navigation", action="store_true", help="check four alley paths without testing completion")
     route.add_argument("--corridor", action="store_true", help="check the third room floor, walk and stop")
+    parser.add_argument("--menu-frame", type=int, choices=(MENU_FRAME, MENU_FRAME + 1), default=MENU_FRAME,
+                        help="use 3001 with --navigation to check the second Unity timing")
     args = parser.parse_args()
     if args.from_advance and not args.game:
         parser.error("--from-advance requires --game")
     try:
-        check(args.check or capture(args.game, args.from_advance, args.corridor, args.navigation),
-              args.corridor, args.navigation)
+        check(args.check or capture(args.game, args.from_advance, args.corridor, args.navigation, args.menu_frame),
+              args.corridor, args.navigation, args.menu_frame)
     except (OSError, ValueError) as error:
         sys.exit(f"FAIL {error}")

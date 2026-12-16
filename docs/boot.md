@@ -292,6 +292,27 @@ and another continued past 5,385. The early restart fails the navigation
 and completion checks. Keep these separate from the continuous run above,
 which starts from the opening chat and has different restart timing.
 
+### Second menu timing
+
+```powershell
+python -I tools/check_resume.py --game "$env:SUPERHOT_GAME" --navigation --menu-frame 3001
+python -I tools/check_resume.py --check work/resume-<id> --navigation --menu-frame 3001
+```
+
+This separate reference moves the entire input script one frame later,
+including Return at the menu. Unity 2020.3.24f1 loaded the room at 3,226.
+At the same scene ages all 14 player positions and 19 samples across four
+agent paths matched the earlier reference to four decimal places. The check
+ends at frame 5,386 and requires the same 2,161 updates, camera positions,
+track continuity and tolerances. It rejects the other timing's capture.
+
+With Radical 19e5c984 and the rebuilt Windows package, the maximum error
+was 0.000217 units for the player and camera and 0.038511 for the agents.
+Longer captures restarted at 6,104 in Unity and 6,282 in Radical. The
+default menu frame remains 3,000, where Radical still restarted at 5,322.
+Neither navigation timing verifies a clear. The completion and corridor
+checks always use the original timing.
+
 ## Resume and complete the second level
 
 Run `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME"`. This first runs
