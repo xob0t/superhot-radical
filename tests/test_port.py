@@ -47,6 +47,31 @@ class LaunchTests(unittest.TestCase):
         self.assertEqual(call.call_args.kwargs["cwd"], port.WORK)
 
     @patch("port.subprocess.call")
+    def test_manual_session_isolated_from_tests(self, call):
+        with patch.object(port, "WORK", self.folder), patch.dict(port.os.environ, {
+                "RADICAL_INPUT_SCRIPT": "keys.txt", "RADICAL_DATA_OVERLAY": "diagnostic",
+                "RADICAL_FIXED_DT": "1", "RADICAL_TEST_CALLS": "scene.txt", "RADICAL_WINDOW": "hidden"}):
+            port.play(self.engine, self.game, 0)
+        args = call.call_args.args[0]
+        env = call.call_args.kwargs["env"]
+        self.assertEqual(args[0], self.engine / "build/radical.exe")
+        self.assertEqual(args[args.index("--game-assembly") + 1], self.dll)
+        self.assertEqual(args[args.index("--frames") + 1], "0")
+        self.assertEqual(args[args.index("--work") + 1], self.folder / "desktop")
+        self.assertEqual(call.call_args.kwargs["cwd"], self.folder / "desktop")
+        self.assertEqual({k: v for k, v in env.items() if k.upper().startswith("RADICAL_")},
+                         {"RADICAL_WINDOW": "normal", "RADICAL_AUDIO": "device"})
+
+    @patch("port.subprocess.call")
+    def test_play_checks_the_package_and_hidden_runs_are_bounded(self, call):
+        self.pipeline.sha256.return_value = "different"
+        with self.assertRaises(SystemExit):
+            port.play(self.engine, self.game, 10)
+        with self.assertRaises(ValueError):
+            port.run(self.engine, self.game, 0)
+        call.assert_not_called()
+
+    @patch("port.subprocess.call")
     def test_missing_or_stale_package_never_launches(self, call):
         self.pipeline.check_game.return_value.build = "other"
         with self.assertRaises(SystemExit):

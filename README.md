@@ -22,7 +22,9 @@ python -I port.py run --frames 120
 
 The build downloads Mono.Cecil 0.10.0-beta6 from NuGet into `work/` on first use and checks its DLL hash. It generates schemas for both the game and its built-in resources. Radical verifies the game, copies the assemblies, applies the port passes, links the dependency closure and produces `work/recovered-build/x64-dn2cpp/GameAssembly.dll`. No Unity editor or downgrade is needed.
 
-The launcher checks the installed build, pack digest and packaged DLL, then starts Radical hidden with a fixed clock, silent audio and a finite frame count. Inspect `work/run/radical.log`, `work/run/icall-report.txt` and `work/run/frames.tsv`. Saves use Radical's sandbox under `work/`. To read a frame back, set `RADICAL_RENDER_SHOT` to a comma-separated list of frame numbers before launching.
+Both launch modes check the installed build, pack digest and offline DLL. For a manual Windows session, use `python -I port.py play`. This opens Radical with live input, device audio and real-time pacing. Close the window to quit or set a positive `--frames` limit. Manual saves stay in `work/desktop/sandbox/` across runs. This mode clears inherited Radical test switches. The opening chat works, but the first level still has gameplay and rendering issues.
+
+For automated runs, `python -I port.py run --frames 120` starts Radical hidden with a fixed clock and silent audio. Inspect `work/run/radical.log`, `work/run/icall-report.txt` and `work/run/frames.tsv`. Test saves use `work/sandbox/`. To read a frame back, set `RADICAL_RENDER_SHOT` to a comma-separated list of frame numbers before launching.
 
 To check the first menu interaction, set `SUPERHOT_GAME` and run `python -I tools/check_input.py capture "$env:SUPERHOT_GAME"`. The [input check](docs/boot.md#visible-menu) compares two fresh runs and saves frames from before and after the key press.
 
