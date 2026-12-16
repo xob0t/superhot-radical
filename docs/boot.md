@@ -359,6 +359,28 @@ The current second-room input can lead to a restart in both engines. A successfu
 the existing save and the walk. Completing the second room on the current
 build still requires a fresh pass of `check_resume.py`.
 
+### Automatic restart
+
+Use the same verified second clear for a separate 4,150-frame run.
+
+```powershell
+python -I tools/check_third.py --game "$env:SUPERHOT_GAME" --from-resume work/resume-<id> --restart
+python -I tools/check_third.py --check work/third-<id> --restart
+```
+
+This route holds forward through the restart. Two offline Unity 2020.3.24f1
+runs reloaded the corridor at frame 4,091. The check requires that frame,
+two starts, 925 updates, six scaled time samples and matching player and
+camera positions during the walk and on re-entry. It skips paired position
+checks while the camera moves independently.
+
+With [automatic transform synchronization](https://github.com/xob0t/radical/pull/783),
+the scaled clock matched Unity on all 866 frames from entry to the last
+frame before the reload. Before that change, the first clock difference
+was at frame 3,697 and the reload came eight frames late. Two fresh runs on
+Radical 34f56b9d matched the restart frame with a maximum position error of
+0.000467 Unity units. This route tests a restart from a previous save. It leaves third-level completion untested.
+
 ## Direct scene startup
 
 The check starts a separate hidden offline player and an empty sandbox for each
@@ -375,7 +397,7 @@ Use the same selection when checking a saved run. Each process must complete
 605 frames, keep the requested scene active, produce two 960 ? 544 readbacks
 and finish without managed exceptions or throwing callbacks. The checker reports
 stub counts and flat images separately. A scene can wait for state from an
-earlier level. In private Unity 2020 comparisons, indices 13, 16, 23, 24, 26,
+earlier level. In private Unity 2020 comparisons, indices 7, 13, 16, 23, 24, 26,
 27 and 31 also showed black at frames 395 and 599. A successful check only
 establishes startup. Use normal gameplay routes to check transitions and saves.
 

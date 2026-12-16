@@ -57,6 +57,9 @@ To check a fresh launch from an existing second clear, run [the third-room reloa
 python -I tools/check_third.py --game "$env:SUPERHOT_GAME" --from-resume work/resume-<id>
 ```
 
+Add `--restart` to keep walking and check the automatic restart against Unity.
+This requires [Radical #783](https://github.com/xob0t/radical/pull/783) or later.
+
 To [check scene startup](docs/boot.md#direct-scene-startup) independently of story progression,
 install Pillow and run `python -I tools/check_scenes.py --game "$env:SUPERHOT_GAME"`.
 Use `--scenes 11 15 18` to test specific build indices.

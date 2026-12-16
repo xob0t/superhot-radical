@@ -127,6 +127,30 @@ class ResumeTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 third.check_clock(bad)
 
+    def test_corridor_restart_is_a_separate_route(self):
+        log = self.log.split("I scene    LoadScene(4")[0]
+        log += f"I scene    LoadScene(5 '{resume.THIRD}', mode=Single) -> handle 3 [frame 3225]\n"
+        log += "I input-script frame 3555: down W\n"
+        log += f"I scene    LoadScene(5 '{resume.THIRD}', mode=Single) -> handle 4 [frame 4091]\n"
+        log += "I input-script frame 4095: up W\nI progress " + self.end
+        callbacks = {f"{resume.THIRD}FlowControl.Start": (2, 0), f"{resume.THIRD}FlowControl.Update": (925, 0)}
+        third.check_route(log, self.end, callbacks, restart=True)
+        with self.assertRaises(ValueError):
+            third.check_route(log, self.end, callbacks)
+        for bad in (log.replace("4091", "4099"), log.replace("4095", "3615"), log + "\n" + log):
+            with self.assertRaises(ValueError):
+                third.check_route(bad, self.end, callbacks, restart=True)
+        with self.assertRaises(ValueError):
+            third.check_route(log, self.end, {**callbacks, f"{resume.THIRD}FlowControl.Start": (1, 0)}, restart=True)
+
+    def test_restart_requires_the_first_slow_tick_and_scene_reset(self):
+        rows = [f"DETAIL f={f} s=- globals time={t} fixed_time=0"
+                for f, t in third.RESTART_CLOCK.items()]
+        third.check_clock(rows, restart=True)
+        for bad in (rows[:-1], rows + rows, [r.replace("1.160883237", "1.1675499") for r in rows]):
+            with self.assertRaises(ValueError):
+                third.check_clock(bad, restart=True)
+
     def test_fresh_third_room_load(self):
         log = self.log.split("I scene    LoadScene(4")[0]
         log += f"I scene    LoadScene(5 '{resume.THIRD}', mode=Single) -> handle 3 [frame 3225]\n"
