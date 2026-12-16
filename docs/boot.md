@@ -110,7 +110,29 @@ was 0.262920 units. The 0.30 unit limit detects movement regressions while
 allowing the observed path and timing differences. Passing this check does
 not establish animation parity or level completion.
 
+## First-room restart
+
+The restart route uses the opening chat and adds lateral movement to the
+navigation input. It checks five more player positions before the restart and
+the spawn position afterward. It requires exactly one reload of the intro
+between the last two samples, two successful starts of its flow controller
+and no intervening visit to the menu. Check saved evidence with
+`python -I tools/check_intro.py --restart --check <capture-folder> --require-clean`.
+
+The Windows integration replay entered the room on frame 8,951, reloaded it
+on frame 11,884 and returned the player to the starting position by frame
+11,980. The largest sampled player or camera error was 0.000396 Unity units.
+There were no managed exceptions. A build without legacy Animation playback
+stayed in the first room instance and failed this check.
+
+In an offline Unity 2020.3.24f1 run through the chat, the camera animation
+completed on frame 11,822 and the player was back at spawn by frame 11,980.
+A repeat matched the movement samples but did not restart within that time.
+The restart requirement guards the observed Radical path. Encounter timing
+in Unity varies. Loading the room directly also changes the flow and can
+return to the menu instead. This check leaves level completion unverified.
+
 ## Remaining checks
 
-1. Verify completion of the [first level](rendering.md) through normal play. The original materials and skybox now render on the integration build. The room is darker than the reference, character poses differ and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
+1. Verify completion of the [first level](rendering.md) through normal play. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
 2. Test reflection and Lua under AOT. The Windows .NET library tests cover JSON and Lua round trips and a registered callback. In a separate probe, explicitly closing a raw Lua state after opening all libraries asserted with both the original and rewritten libraries.

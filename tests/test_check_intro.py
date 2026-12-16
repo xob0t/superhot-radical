@@ -68,3 +68,37 @@ I progress {self.end}
                 intro.check_navigation(log, invalid)
         with self.assertRaises(ValueError):
             intro.check_navigation(log.replace("mouseup", "mousedown", 1), rows)
+
+    def test_restart_checks_actual_scene_timing_and_input(self):
+        end = self.end
+        log = self.log.split("I progress")[0]
+        log += "".join(f"I input-script frame {f}: {event}\n" for f, event in intro.STRAFE)
+        log += "".join(f"I input-script frame {f}: {event} 0\n" for f, event in intro.MOUSE)
+        log += f"I scene    LoadScene(3 '{intro.INTRO}', mode=Single) -> handle 4 [frame 11860]\n"
+        log += "I progress " + end
+        with self.assertRaises(ValueError):
+            intro.check_route(log, end, self.callbacks, True)
+        self.callbacks[f"{intro.INTRO}FlowControl.Start"] = (2, 0)
+        self.assertEqual(intro.check_route(log, end, self.callbacks, True), 8951)
+        self.assertEqual(intro.script(restart=True), intro.RESTART_KEYS)
+        frames = [int(line.split()[1]) for line in intro.RESTART_KEYS.splitlines()]
+        self.assertEqual(frames, sorted(frames))
+        for bad in (self.log, log.replace("11860", "11830"), log.replace("11860", "11981"),
+                    log.replace("up D", "up W"),
+                    log.replace("mousedown", "mouseup"), log.replace("handle 4", "bad"),
+                    log.replace(f"3 '{intro.INTRO}', mode=Single) -> handle 4",
+                                "1 'SHMenu', mode=Single) -> handle 4")):
+            with self.assertRaises(ValueError):
+                intro.check_route(bad, end, self.callbacks, True)
+
+    def test_strafe_rejects_stuck_player(self):
+        log = "I input-script frame 9431: down W\nI input-script frame 9731: up W\n"
+        rows = [f"DETAIL f={frame} s=- go id=7 px={x} py={y} pz={z} path={path}\n"
+                for frame, (x, y, z) in intro.WALK_SAMPLES.items()
+                for path in ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera")]
+        rows.extend(f"DETAIL f={f} s=- go id=7 px={x} py={y} pz={z} path=_Player\n"
+                    for f, (x, y, z) in intro.RESTART_POSITIONS.items())
+        intro.check_walk(log, 8951, rows, True)
+        for bad in (rows[:-1], rows[:-1] + [rows[-1].replace("-8.3", "-9.6019")]):
+            with self.assertRaises(ValueError):
+                intro.check_walk(log, 8951, bad, True)
