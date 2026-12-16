@@ -17,6 +17,18 @@ In the combined Windows test at 960 × 544 with [offline analytics disabled](htt
 - The control showed the piOS reply prompt on frames 2,999 and 3,149. The input run showed the same prompt at 2,999 and the opening chat by 3,149. The three prompt PNGs were byte-identical.
 - The silent mixer started 37 voices with no underruns. Listening quality remains unevaluated. At exit the PC build reported 166.36 MiB of audio in memory, 105.1 MiB of device textures and 52.6 MiB of render targets. These figures identify memory risks for the Vita. They measure the PC renderer and mixer.
 
+## First level through the menu
+
+After building the offline package, run the following from the port checkout.
+
+```powershell
+python -I tools/check_intro.py --game "$env:SUPERHOT_GAME"
+```
+
+The tool creates a fresh sandbox under `work/intro-*`. It uses keyboard input to answer the message, type through the conversation and start the first level from the menu. It clears inherited Radical switches, including scene overrides and data overlays. Both the original camera passes and the original materials stay in use.
+
+The check requires startup, menu and intro in order, a clean level start and at least 120 updates of the level clock. The 9,800-frame PC run reached the menu at frame 37 and the intro at frame 8,951. This establishes scene entry only. The original run reported ten distinct managed errors during the level, including a timeline exception. The tool prints those failures. Add `--require-clean` to fail on any managed error. Use `--check <capture-folder>` to recheck existing evidence.
+
 ## Earlier diagnostics
 
 The following observations record startup on partial builds. The current menu result is above.
