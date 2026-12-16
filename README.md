@@ -2,7 +2,7 @@
 
 An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. The current target is Windows x64. This repository contains no game or Unity binaries.
 
-**Status** — On Windows the scripted route completes the opening chat and first room, plays the automatic replay and enters the second level. The room renders with the original materials, and scripted input moves the player, advances two navigation agents and exercises a room restart. Lighting, character poses and effects still differ from Unity. Later levels and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
+**Status** — On Windows the scripted route completes the opening chat and first room, plays the automatic replay and enters the second level. A separate run resumes that save, finishes the second level and enters the third, where the player currently falls through the floor. The room renders with the original materials, and scripted input moves the player, advances two navigation agents and exercises a room restart. Lighting, character poses and effects still differ from Unity. Uninterrupted progression through the second level, later gameplay and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
 
 ## Build on Windows
 
@@ -14,7 +14,7 @@ Use [Radical main](https://github.com/xob0t/radical) for both the compiler and t
 
    ```powershell
    cmake -G Ninja -B build -DRADICAL_PHYSICS3D=ON -DRADICAL_NAVMESH=ON
-   cmake --build build --target radical
+   cmake --build build
    ```
 
    Use MinGW-w64, Python with UnityPy, .NET Framework's C# compiler, and the .NET 11 SDK and pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-dn2cpp-external-checkout) described by Radical. Set `RADICAL_ROOT` for a different checkout.
@@ -37,7 +37,7 @@ To check the first menu interaction, set `SUPERHOT_GAME` and run `python -I tool
 
 ## Check gameplay on Windows
 
-Set `SUPERHOT_GAME` and use the engine build above. Each check starts with a fresh sandbox and enters the first room through the opening chat.
+Set `SUPERHOT_GAME` and use the engine build above. Each check starts with a fresh sandbox and enters the first room through the opening chat. The resume check then starts a second process with a copy of that test save.
 
 | Check | Command |
 |---|---|
@@ -46,6 +46,7 @@ Set `SUPERHOT_GAME` and use the engine build above. Each check starts with a fre
 | [Restart the room](docs/boot.md#first-room-restart) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --restart --require-clean` |
 | [Finish the first level and enter the second](docs/boot.md#first-level-completion) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --advance --require-clean` |
 | [Check the second-level pickup and movement](docs/boot.md#second-level-interaction) | `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --alley --require-clean` |
+| [Resume, finish the second level and enter the third](docs/boot.md#resume-and-complete-the-second-level) | `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME"` |
 
 ## Optional audio memory test
 
@@ -80,6 +81,6 @@ The [game pack](recovered/game-pack.json) and [managed passes](recovered/passes)
 
 The embedded JSON serializer uses late binding. Lua keeps source execution, bytecode conversion and registered C# calls. Dynamic CLR proxies, external assembly loading, console input, shell commands and process exit are unavailable. Two string helpers use managed operations instead of relying on the Mono string layout.
 
-The [rendering investigation](docs/rendering.md) includes a repeatable asset audit of the first gameplay scene. [Radical #677](https://github.com/xob0t/radical/pull/677) fixes packed vertex dimensions and [#679](https://github.com/xob0t/radical/pull/679) selects the correct submeshes in static batches. The [paired geometry check](docs/rendering.md#windows-geometry-check) shows the room with a private unlit overlay. The original legacy deferred shader passes still need a compatible rendering path.
+The [rendering investigation](docs/rendering.md) includes a repeatable asset audit of the first gameplay scene. [Radical #677](https://github.com/xob0t/radical/pull/677) fixes packed vertex dimensions and [#679](https://github.com/xob0t/radical/pull/679) selects the correct submeshes in static batches. The [paired geometry check](docs/rendering.md#windows-geometry-check) shows the room with a private unlit overlay. The original materials now render through [the legacy deferred path in Radical](https://github.com/xob0t/radical/pull/708).
 
-[Radical #678](https://github.com/xob0t/radical/pull/678) adds an optional PhysX backend and [#688](https://github.com/xob0t/radical/pull/688) adds native capsule controllers. Unity physics bindings, player-loop integration and gameplay verification are still needed. The [Vita compression support](https://github.com/xob0t/radical/pull/699) resolved all seven compression imports in an ARM test program. Full game linking, packaging, memory, performance and input checks on hardware remain open.
+[Radical #678](https://github.com/xob0t/radical/pull/678) adds an optional PhysX backend and [#688](https://github.com/xob0t/radical/pull/688) adds native capsule controllers. The movement and restart checks exercise Unity physics bindings through the player loop. The [Vita compression support](https://github.com/xob0t/radical/pull/699) resolved all seven compression imports in an ARM test program. Full game linking, packaging, memory, performance and input checks on hardware remain open.

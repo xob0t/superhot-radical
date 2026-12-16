@@ -187,7 +187,37 @@ position error over the whole check was 0.000396 Unity units. The isolated
 Unity and Radical captures both showed the pickup. Reflections on the held
 model and the animation of the approaching characters differed.
 
+## Resume and complete the second level
+
+Run `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME"`. This first runs
+the clean `--advance` check. It copies only that run's sandbox to a new directory
+under `work/`, starts Radical again and selects Continue with Return at frame
+3,000. The original test save stays unchanged. To reuse a verified first clear,
+append `--from-advance work/intro-<id>`. To inspect a saved second run without
+launching the game, use `python -I tools/check_resume.py --check work/resume-<id>`.
+
+On Radical 614c8b47 the second process entered the alley at frame 3,225. The
+check requires a replay before the handover click at 7,255. It entered
+`madCorridor` at 7,547 and ended after 7,951 frames with 21 distinct stubbed
+calls and no managed exceptions. The check verifies the scene sequence,
+scripted input, replay creation and at least 120 updates in each gameplay scene.
+In a longer run with no further input, the third level restarted at frame
+8,082. A separate relaunch with a copy of the second clear resumed directly
+in the third level at frame 3,225.
+
+The third level is not playable on this revision. An isolated comparison
+at 75 frames after entry showed the player falling through the floor in
+Radical. Unity held the camera at Y -1.39 above a static nonconvex mesh
+collider at Y -3. Radical reached Y -7.73. The resume check measures the
+handover only. It does not check whether the third room can be played.
+
+The Unity 2020.3.24f1 reference also resumed the alley at frame 3,225.
+With the same input it restarted the alley at 6,069. The resumed result
+establishes that the save and second handover work in Radical. The two
+engines still differ during the encounter. In continuous runs from the
+opening chat, Radical also restarted the alley.
+
 ## Remaining checks
 
-1. Verify second-level completion and subsequent scenes. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
+1. Compare uninterrupted second-level play and third-level progression against Unity. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
 2. Test reflection and Lua under AOT. The Windows .NET library tests cover JSON and Lua round trips and a registered callback. In a separate probe, explicitly closing a raw Lua state after opening all libraries asserted with both the original and rewritten libraries.
