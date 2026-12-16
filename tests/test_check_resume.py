@@ -105,10 +105,10 @@ class ResumeTest(unittest.TestCase):
         rows = [row(f, i, pos, "Enemy/EnemyBody") for i, track in enumerate(resume.NAV_AGENTS)
                 for f, pos in track.items()]
         def error(data):
-            return resume.check_intro.navigation_error(data, "Enemy/EnemyBody", resume.NAV_AGENTS)
+            return resume.check_agents(data, 0)
         self.assertEqual(error(rows), 0)
         for bad in (rows[1:], rows + rows[:1], [*rows[:-1], rows[-1].replace("id=3", "id=4")],
-                    [rows[0].replace("py=2.03", "py=nan"), *rows[1:]]):
+                    [rows[0].replace("py=1.95", "py=nan"), *rows[1:]]):
             with self.assertRaises(ValueError):
                 error(bad)
         self.assertGreater(error([s.replace("px=13.0857", "px=13.5") for s in rows]), 0.1)
@@ -117,6 +117,20 @@ class ResumeTest(unittest.TestCase):
         self.assertEqual(resume.check_positions(samples, resume.NAV_PLAYER, 0, "alley"), 0)
         with self.assertRaises(ValueError):
             resume.check_positions(samples[:-1], resume.NAV_PLAYER, 0, "alley")
+
+    def test_projection_requires_first_advancing_frame_on_both_timings(self):
+        for delay in (0, 1):
+            def rows(change_frame=None, height=None):
+                for obj, track in enumerate(resume.NAV_AGENTS):
+                    for f, (x, y, z) in track.items():
+                        if obj == 0 and f == change_frame:
+                            y = height
+                        yield (f"DETAIL f={f + delay} s=- go id={obj} px={x} py={y} pz={z} "
+                               "path=Enemy/EnemyBody\n")
+            self.assertEqual(resume.check_agents(rows(), delay), 0)
+            for f, y in ((3225, 2.03), (3226, 2.03), (3227, 2.03), (3228, 1.95)):
+                with self.assertRaisesRegex(ValueError, f"frame {f + delay}"):
+                    resume.check_agents(rows(f, y), delay)
 
     def test_copy_is_isolated_and_only_uses_test_runs(self):
         with tempfile.TemporaryDirectory() as directory:

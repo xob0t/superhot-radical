@@ -65,9 +65,21 @@ NAV_PLAYER = {
     5155: (17.4548, 3.6100, -0.6031), 5205: (16.8219, 3.6100, -1.8764),
     5305: (17.0149, 3.6100, -2.2671), 5385: (19.8450, 3.6100, -2.8703),
 }
+
+# Unity keeps authored heights for three paused updates. On the first
+# advancing update the two Transforms move onto the baked surface.
+ENTRY_FRAMES = (3225, 3226, 3227, 3228)
+
+
+def entry_positions(x, y, z):
+    return {f: (x, y if f < ENTRY_FRAMES[-1] else 2.0300, z) for f in ENTRY_FRAMES}
+
+
 NAV_AGENTS = (
-    {3755: (9.0837, 2.0300, -5.8237), 3805: (9.8031, 2.0300, -5.1969)},
-    {3755: (12.3792, 2.0300, 2.5282), 4105: (14.7519, 2.0300, 0.6571),
+    {**entry_positions(8.3500, 1.9500, -8.0500),
+     3755: (9.0837, 2.0300, -5.8237), 3805: (9.8031, 2.0300, -5.1969)},
+    {**entry_positions(10.2003, 1.8994, 3.3568),
+     3755: (12.3792, 2.0300, 2.5282), 4105: (14.7519, 2.0300, 0.6571),
      4205: (16.3028, 2.0300, -0.0415)},
     {4455: (7.7752, 2.0731, 4.1150), 4555: (11.4844, 2.0300, 2.9000),
      4705: (12.8411, 2.0300, 2.0734), 4905: (17.2576, 2.0300, -0.4643)},
@@ -270,6 +282,12 @@ def read_capture(root, expected):
     return log, report, callbacks, stubs
 
 
+def check_agents(state, delay):
+    tracks = [{f + delay: p for f, p in track.items()} for track in NAV_AGENTS]
+    limits = {f + delay: 0.001 for f in ENTRY_FRAMES}
+    return check_intro.navigation_error(state, "Enemy/EnemyBody", tracks, frame_limits=limits)
+
+
 def check(root, corridor=False, navigation=False, menu_frame=MENU_FRAME):
     keys, frames = route_spec(corridor, navigation, menu_frame)
     if (root / "keys.txt").read_text(encoding="ascii") != keys:
@@ -278,12 +296,11 @@ def check(root, corridor=False, navigation=False, menu_frame=MENU_FRAME):
     third = check_route(log, report, callbacks, corridor, navigation, menu_frame)
     if navigation:
         delay = menu_frame - MENU_FRAME
-        tracks = [{f + delay: p for f, p in track.items()} for track in NAV_AGENTS]
         path = root / "run" / "state.tsv"
         with path.open(encoding="utf-8", errors="replace") as state:
             error = check_positions(state, NAV_PLAYER, delay, "alley")
         with path.open(encoding="utf-8", errors="replace") as state:
-            agents = check_intro.navigation_error(state, "Enemy/EnemyBody", tracks)
+            agents = check_agents(state, delay)
         if agents > 0.10:
             raise ValueError(f"alley agent error {agents:.6f} exceeds 0.10 Unity units")
         print(f"PASS resumed movement through frame {frames - 1}. Maximum player/camera error {error:.6f}, "

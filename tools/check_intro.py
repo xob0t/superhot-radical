@@ -238,7 +238,7 @@ def check_navigation(log, state):
         raise ValueError("agent deviated by more than 0.30 Unity units")
 
 
-def navigation_error(state, path, paths):
+def navigation_error(state, path, paths, *, frame_limits=None):
     tracks = {}
     for line in state:
         if not line.startswith("DETAIL ") or " s=- go " not in line or not line.rstrip().endswith(f" path={path}"):
@@ -259,6 +259,10 @@ def navigation_error(state, path, paths):
         if not candidates:
             raise ValueError("missing continuous navigation track")
         error, obj = min(candidates)
+        if frame_limits:
+            for f, limit in frame_limits.items():
+                if f in samples and math.dist(tracks[obj][f], samples[f]) > limit:
+                    raise ValueError(f"agent at frame {f} exceeds {limit} Unity units")
         used.add(obj)
         worst = max(worst, error)
     return worst
