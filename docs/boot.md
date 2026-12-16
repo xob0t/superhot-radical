@@ -458,7 +458,36 @@ At frame 599 the mean RGB error was 0.95 in scene 20, 0.42 in scene 22 and
 reduced the error from 4.30 to 0.98. These values describe individual captures.
 Character poses, glass fragments and shadows still differ in some scenes.
 
+## Offline JSON and Lua
+
+After a Windows build, run the managed and native library tests together.
+
+```powershell
+python -I -m unittest discover -s tests -p test_compat.py -v
+```
+
+The managed test uses the repaired assemblies with .NET Framework. The native
+test compiles a small Windows host against Radical's public IL2CPP loader.
+It uses the same installation, pack and DLL verification as the launcher,
+then loads the packaged dn2cpp assembly without starting a scene. The test
+skips when the Windows package is absent. Set `SUPERHOT_GAME` and `RADICAL_ROOT`
+when using nonstandard checkout or installation paths.
+
+In an isolated Unity 2020.3.24f1 run the embedded JSON serializer preserved
+a nested object and array. Lua ran a function from source, dumped and
+reloaded its bytecode, found both `System.String` and `System.Math`, then
+updated a managed view through a Lua function. The packaged Windows build
+originally returned nil for both type imports. Lua preloads the desktop
+core library by its old name, `mscorlib`. The repair resolves that name to
+the assembly containing `System.Object`, which follows the runtime in use.
+External assembly files and generated CLR proxy types remain unavailable.
+
+The check uses a managed view because that is how the UI exchanges values
+with Lua. Passing a JSON object with overloaded indexers directly to Lua
+produced an ambiguous lookup in Unity, .NET Framework and dn2cpp. This test
+does not establish compatibility for arbitrary managed objects.
+
 ## Remaining checks
 
 1. Compare uninterrupted second-level play and third-level progression against Unity. The original materials and skybox now render on the integration build. Shading and character poses still differ from Unity. [Per-camera callbacks](https://github.com/xob0t/radical/pull/770) fixed the lingering bright effect in the matched frame. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
-2. Test reflection and Lua under AOT. The Windows .NET library tests cover JSON and Lua round trips and a registered callback. In a separate probe, explicitly closing a raw Lua state after opening all libraries asserted with both the original and rewritten libraries.
+2. Exercise the later interactive scripts in context. The [library tests](#offline-json-and-lua) cover the two runtimes in isolation. Closing a raw Lua state after opening all libraries hit an assertion in both the original and repaired libraries in a separate test.
