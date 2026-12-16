@@ -48,6 +48,27 @@ static class LuaInterfaceAot
             i.OpCode = OpCodes.Nop;
             i.Operand = null;
         }
+        // The Lua bootstrap imports mscorlib. On dn2cpp the linked runtime uses
+        // System.Private.CoreLib. Resolve that one alias through the actual object
+        // type so the same IL still works under the desktop CLR.
+        var byName = load.Body.Instructions.Single(i => i.Operand is MethodReference &&
+            ((MethodReference)i.Operand).FullName == "System.Reflection.Assembly System.Reflection.Assembly::Load(System.String)");
+        if (byName.Previous.OpCode != OpCodes.Ldloc_0 || byName.Next.OpCode != OpCodes.Stloc_1)
+            throw new InvalidOperationException("Unexpected Lua assembly lookup");
+        Repairs.Cleanup.LongBranches(load.Body);
+        il = load.Body.GetILProcessor();
+        var equal = module.ImportReference(typeof(string).GetMethod("op_Equality", new[] { typeof(string), typeof(string) }));
+        var fromHandle = module.ImportReference(typeof(Type).GetMethod("GetTypeFromHandle"));
+        var assembly = module.ImportReference(typeof(Type).GetProperty("Assembly").GetGetMethod());
+        il.InsertBefore(byName, il.Create(OpCodes.Dup));
+        il.InsertBefore(byName, il.Create(OpCodes.Ldstr, "mscorlib"));
+        il.InsertBefore(byName, il.Create(OpCodes.Call, equal));
+        il.InsertBefore(byName, il.Create(OpCodes.Brfalse, byName));
+        il.InsertBefore(byName, il.Create(OpCodes.Pop));
+        il.InsertBefore(byName, il.Create(OpCodes.Ldtoken, module.TypeSystem.Object));
+        il.InsertBefore(byName, il.Create(OpCodes.Call, fromHandle));
+        il.InsertBefore(byName, il.Create(OpCodes.Callvirt, assembly));
+        il.InsertBefore(byName, il.Create(OpCodes.Br, byName.Next));
         changed.Add(load);
 
         // ParameterInfo.IsIn is the low bit of ParameterAttributes. The AOT reflection

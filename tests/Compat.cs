@@ -154,6 +154,10 @@ public class Compat
         LuaRoundTrip();
         using (var lua = new LuaInterface.Lua())
         {
+            var imports = lua.DoString("return type(luanet.import_type('System.String')), " +
+                                       "type(luanet.import_type('System.Math')), type(luanet.import_type('System.MissingProbeType'))");
+            Check((string)imports[0] == "userdata" && (string)imports[1] == "userdata" && (string)imports[2] == "nil",
+                  "Lua core assembly lookup");
             lua["k"] = 3;
             lua.RegisterFunction("plus", null, typeof(Compat).GetMethod("PlusOne"));
             lua.DoString("function test(x) return plus(x)+k end");

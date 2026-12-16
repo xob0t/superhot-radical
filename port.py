@@ -65,7 +65,7 @@ def build(engine, game):
                    env=dict(os.environ, MONO_CECIL=str(cecil())), check=True)
 
 
-def launch(engine, game, frames, work, env):
+def verified_assembly(engine, game):
     pipeline = load_module("recovered_build", engine / "tools/recovered/build.py")
     pack = pipeline.packs.load(PACK)
     try:
@@ -80,6 +80,11 @@ def launch(engine, game, frames, work, env):
     if (info["pack_digest"] != pack.digest or info["game_build"] != checked.build
             or info["backend"] != "dn2cpp" or info[dll.name] != pipeline.sha256(dll)):
         sys.exit("Game, offline pass or GameAssembly changed. Run port.py build again.")
+    return dll
+
+
+def launch(engine, game, frames, work, env):
+    dll = verified_assembly(engine, game)
     work.mkdir(parents=True, exist_ok=True)
     return subprocess.call([engine / "build/radical.exe", "--game", game, "--game-assembly", dll,
                             "--work", work, "--schemas", SCHEMAS, "--frames", str(frames)],
@@ -101,6 +106,11 @@ def play(engine, game, frames):
     return launch(engine, game, frames, WORK / "desktop", env)
 
 
+def installed_game(locator):
+    steam = Path(os.environ.get("ProgramFiles(x86)", os.environ.get("ProgramFiles", "."))) / "Steam/steamapps/common"
+    return locator.game("SUPERHOT_GAME", steam / "SUPERHOT")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("action", choices=("build", "run", "play"),
@@ -112,8 +122,7 @@ def main():
         parser.error("--frames must be between 1 and 2147483647")
     locator = locate()
     engine = locator.radical(needs=API, exe=args.action != "build")
-    steam = Path(os.environ.get("ProgramFiles(x86)", os.environ.get("ProgramFiles", "."))) / "Steam/steamapps/common"
-    game = (args.game or locator.game("SUPERHOT_GAME", steam / "SUPERHOT")).resolve()
+    game = (args.game or installed_game(locator)).resolve()
     WORK.mkdir(exist_ok=True)
     if args.action == "run":
         return run(engine, game, args.frames or 120)
