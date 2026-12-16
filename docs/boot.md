@@ -508,8 +508,10 @@ wrong-sized reference frames fail the check. For each pair, RGB MAE is the
 mean absolute difference across all red, green and blue values on a scale
 from 0 to 255. The percentage counts pixels with a difference greater than 24 in
 at least one channel. Both measurements ignore alpha. They help locate
-differences for inspection. The startup pass count does not certify a visual
-match, especially when both frames are black.
+differences for inspection. Edge MAE uses only the outer eight rows and columns,
+counting each corner pixel once. The tool reports the mean across frames only
+when all requested checks pass. The startup pass count does not certify a
+visual match, especially when both frames are black.
 
 A private comparison against Unity 2020.3.24f1 covered both frames in all
 32 default scenes on Radical [#789](https://github.com/xob0t/radical/pull/789).
@@ -531,6 +533,20 @@ RGB error fell from 5.297 to 0.508.
 An unset normal map had supplied half alpha, which tilted the normal when
 the shader multiplied red by alpha. Character poses, glass fragments and
 shadows still differ in some scenes.
+
+### Screen edges
+
+On the same 64 private Unity frames, mean RGB error fell from 0.4527 on
+c3c926e9 to 0.2880 on [Radical #809](https://github.com/xob0t/radical/pull/809).
+The outer eight pixels improved from 3.4163 to 0.1953. Mean error decreased
+on 50 frames and stayed unchanged on 14. The share of pixels over 24 fell
+from 0.4086% to 0.2049%. These builds also differ in joint handling.
+
+A postprocessing pass could sample the opposite side of the screen because
+render textures used Repeat. Unity 2020 and Unity 6 both use Clamp and reset
+sampling on each temporary checkout. In scene 9 at frame 599, edge error
+fell from 11.285 to 0.058. Scene 25 still showed differences away from the
+edges, including particles whose positions varied between Unity runs.
 
 ## Offline JSON and Lua
 

@@ -3,6 +3,7 @@
 import argparse
 from pathlib import Path
 import re
+from statistics import mean
 import sys
 import tempfile
 
@@ -12,6 +13,7 @@ from check_resume import scene_loads
 
 FRAMES = 605
 SHOTS = (395, 599)
+EDGE = 8
 
 
 def check_startup(index, log, report):
@@ -45,14 +47,21 @@ def compare_frame(image, reference):
         if original.size != image.size:
             raise ValueError(f"{reference.name} is {original.size}, expected {image.size}")
         diff = ImageChops.difference(image.convert("RGB"), original.convert("RGB"))
-    mae = sum(ImageStat.Stat(diff).mean) / 3
+    stats = ImageStat.Stat(diff)
+    mae = mean(stats.mean)
+    # Subtract the interior once so corner pixels count only once.
+    edge_mae = mae
+    if image.width > 2 * EDGE and image.height > 2 * EDGE:
+        inside = diff.crop((EDGE, EDGE, image.width - EDGE, image.height - EDGE))
+        pixels = diff.width * diff.height - inside.width * inside.height
+        edge_mae = (sum(stats.sum) - sum(ImageStat.Stat(inside).sum)) / (3 * pixels)
     r, g, b = diff.split()
     peak = ImageChops.lighter(r, ImageChops.lighter(g, b))
     changed = sum(peak.histogram()[25:])
-    return mae, 100 * changed / (image.width * image.height)
+    return mae, 100 * changed / (image.width * image.height), edge_mae
 
 
-def check(folder, index, reference=None):
+def check(folder, index, reference=None, measurements=None):
     from PIL import Image
 
     run = folder / "run"
@@ -70,8 +79,11 @@ def check(folder, index, reference=None):
                 flat.append(frame)
             if reference is not None:
                 path = reference / str(index) / f"original-{frame}.png"
-                mae, percent = compare_frame(image, path)
-                comparisons.append(f"f{frame} RGB MAE {mae:.3f}, {percent:.2f}% pixels over 24")
+                mae, percent, edge = compare_frame(image, path)
+                if measurements is not None:
+                    measurements.append((mae, percent, edge))
+                comparisons.append(f"f{frame} RGB MAE {mae:.3f}, {percent:.2f}% pixels over 24, "
+                                   f"edge MAE {edge:.3f}")
     # Some scenes wait for state normally provided by the preceding scene.
     summary = f"{name}, {stubs} distinct stubs" + (f", flat frames {flat}" if flat else "")
     return "; ".join([summary, *comparisons])
@@ -112,13 +124,18 @@ def main():
         print(f"Private captures in {root}", flush=True)
         capture(args.game.resolve(), root, scenes)
     failed = 0
+    measurements = []
     for index in scenes:
         try:
-            print(f"Scene {index} loaded {check(root / str(index), index, args.reference)}")
+            print(f"Scene {index} loaded {check(root / str(index), index, args.reference, measurements)}")
         except (OSError, ValueError) as exc:
             print(f"{index} FAIL {exc}")
             failed += 1
     print(f"{len(scenes) - failed}/{len(scenes)} scene startup checks passed")
+    if measurements and not failed:
+        mae, percent, edge = map(mean, zip(*measurements))
+        print(f"{len(measurements)} frames compared, mean RGB MAE {mae:.4f}, "
+              f"{percent:.4f}% pixels over 24, outer {EDGE} px MAE {edge:.4f}")
     return int(failed != 0)
 
 
