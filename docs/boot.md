@@ -166,7 +166,28 @@ The Unity reference can also restart the first room with the same inputs.
 In one such run it entered the room at frame 8,690 and reloaded it at 10,682.
 Compare scene transitions before comparing captures at the same frame.
 
+## Second-level interaction
+
+Run `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --alley --require-clean`.
+It follows the first clear through the replay, then continues with movement and
+a pickup in the alley. Use `--check <capture-folder>` in place of `--game`
+to check a saved run. Earlier `--advance` captures still use their original input.
+
+The check compares the player and camera at six points against an isolated
+Unity 2020.3.24f1 run with the second level loaded at frame 120. The first
+sample is 417 frames after scene entry. The last is at scene age 1,157.
+The mouse positions account for the cursor offset from the first level.
+The item must be present in the scene at frame 13,365. After the click the
+item must leave the scene and the held model must replace the empty hand at
+frame 13,435 and still be present at frame 14,000.
+
+On Radical 614c8b47 the normal route entered the alley at frame 12,843.
+The 15,001-frame run had no managed exceptions. The maximum player or camera
+position error over the whole check was 0.000396 Unity units. The isolated
+Unity and Radical captures both showed the pickup. Reflections on the held
+model and the animation of the approaching characters differed.
+
 ## Remaining checks
 
-1. Verify progress beyond the second level entrance. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
+1. Verify second-level completion and subsequent scenes. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
 2. Test reflection and Lua under AOT. The Windows .NET library tests cover JSON and Lua round trips and a registered callback. In a separate probe, explicitly closing a raw Lua state after opening all libraries asserted with both the original and rewritten libraries.

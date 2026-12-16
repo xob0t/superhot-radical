@@ -128,3 +128,33 @@ I progress {self.end}
         for counts in ((119, 0), (2158, 1)):
             with self.assertRaises(ValueError):
                 intro.check_route(log, end, {**callbacks, update: counts}, advance=True)
+
+    def test_alley_requires_pickup_transition_and_retention(self):
+        log = "".join(f"I input-script frame {f}: {event}\n" for f, event in intro.ALLEY_INPUT)
+        self.assertEqual(intro.script(alley=True), intro.ADVANCE_KEYS + "".join(
+            f"frame {f} {event}\n" for f, event in intro.ALLEY_INPUT))
+        container = "_Player/Hands/Standard/Weapon/Container/"
+        held = container + "player-pistol-with-hands-model"
+        rows = [f"DETAIL f={f} s=- go id=5 path={path}\n" for f, path in (
+            (13365, "Pickups/PistolGunPickup 1"), (13365, container + "player-hand-model"),
+            (13435, held), (14000, held))]
+        intro.check_alley(log, rows)
+        for bad in (rows[1:], rows[:-1], rows + rows[2:3],
+                    rows + [rows[0].replace("13365", "13435")],
+                    rows + [rows[2].replace("13435", "13365")],
+                    [row.replace(" go ", " anim ") for row in rows]):
+            with self.assertRaises(ValueError):
+                intro.check_alley(log, bad)
+        with self.assertRaises(ValueError):
+            intro.check_alley(log.replace("mousedown", "mouseup"), rows)
+
+    def test_alley_checks_player_and_camera_after_first_clear(self):
+        log = "I input-script frame 9431: down W\nI input-script frame 9731: up W\n"
+        positions = {**intro.WALK_SAMPLES, **intro.ADVANCE_POSITIONS, **intro.ALLEY_POSITIONS}
+        rows = [f"DETAIL f={f} s=- go id=7 px={x} py={y} pz={z} path={path}\n"
+                for f, (x, y, z) in positions.items()
+                for path in ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera")]
+        intro.check_walk(log, 8951, rows, advance=True, alley=True)
+        for bad in (rows[:-1], rows[:-2] + rows[-1:], [s.replace("21.3793", "21.0") for s in rows]):
+            with self.assertRaises(ValueError):
+                intro.check_walk(log, 8951, bad, advance=True, alley=True)
