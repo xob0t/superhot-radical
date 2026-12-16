@@ -306,6 +306,20 @@ Unity 2020.3.24f1 runs with the same input agreed on the sampled movements throu
 frame 5,385. Later timing and restarts varied. At 120 Hz, compare zero-based
 Radical frame numbers to Unity's frameCount minus one.
 
+At scene entry, Unity keeps both agents at their authored heights of 1.9500 and
+1.8994 for three updates while scaled time is paused. Their heights change to
+2.0300 on frame 3,228, the first update with positive delta time. The navigation
+check tracks those same two instances into motion and requires each of the eight
+entry positions to match within 0.001 Unity units. The second menu timing shifts
+all eight samples by one frame. Older captures lack the four entry frames.
+
+[Radical 74ada106](https://github.com/xob0t/radical/commit/74ada106448beaf017ba0e39eaad4a65347bdd71)
+passed both timings with a maximum entry error below 0.000065 units. With the
+same engine, the uninterrupted route restarted the second room on the expected
+frame 14,886. The separate 8,627-frame resume from a fresh first clear restarted
+that room at 6,281 and failed the third-room entry check. A restart does not
+establish a second clear.
+
 The check requires the alley on frame 3,225 and all 2,161 flow updates, with
 no reload or managed errors. It checks the player and camera at 14 points within
 0.02 Unity units and follows four distinct agents within 0.10 units. Each track
