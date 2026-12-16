@@ -35,7 +35,7 @@ class ResumeTest(unittest.TestCase):
                          sorted(f for f, _ in resume.EVENTS))
 
     def test_navigation_is_a_strict_prefix_and_cannot_pass_as_a_clear(self):
-        self.assertTrue(resume.KEYS.startswith(resume.NAV_KEYS))
+        self.assertTrue(resume.KEYS.startswith(resume.route_spec(False, True)[0]))
         self.assertEqual(resume.NAV_FRAMES, 5386)
         with self.assertRaises(ValueError):
             resume.route_spec(True, True)
@@ -53,6 +53,26 @@ class ResumeTest(unittest.TestCase):
                 resume.check_route(bad, end, callbacks, navigation=True)
         with self.assertRaises(ValueError):
             resume.check_route(log, end, {**callbacks, name: (2160, 0)}, navigation=True)
+
+    def test_second_navigation_reference_requires_every_frame_to_move(self):
+        keys, frames = resume.route_spec(False, True, 3001)
+        self.assertEqual(frames, 5387)
+        self.assertEqual(keys, "".join(f"frame {f + 1} {event}\n" for f, event in resume.NAV_EVENTS))
+        for corridor, navigation, frame in ((True, False, 3001), (False, False, 3001), (False, True, 3002)):
+            with self.assertRaises(ValueError):
+                resume.route_spec(corridor, navigation, frame)
+        end = self.end.replace(resume.THIRD, resume.check_intro.ALLEY)
+        callbacks = {**self.callbacks, f"{resume.check_intro.ALLEY}FlowControl.Update": (2161, 0)}
+        log = self.log.split("I input-script frame 5395:")[0] + "I progress " + end
+        for frame in reversed([3000, 3002, 3225, *(f for f, _ in resume.NAV_EVENTS[1:])]):
+            log = log.replace(f"frame {frame}", f"frame {frame + 1}")
+        resume.check_route(log, end, callbacks, navigation=True, menu_frame=3001)
+        with self.assertRaises(ValueError):
+            resume.check_route(log, end, callbacks, navigation=True)
+        for frame in (3001, 3003, 3226, 5286):
+            with self.assertRaises(ValueError):
+                resume.check_route(log.replace(str(frame), str(frame - 1)), end, callbacks,
+                                   navigation=True, menu_frame=3001)
 
     def test_navigation_requires_four_complete_tracks_and_camera(self):
         def row(frame, obj, pos, path):
