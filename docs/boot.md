@@ -232,6 +232,31 @@ position error over the whole check was 0.000396 Unity units. The isolated
 Unity and Radical captures both showed the pickup. Reflections on the held
 model and the animation of the approaching characters differed.
 
+## Continuous second-room restart
+
+Run the opening chat, first room, automatic replay and second room in one
+process with a fresh sandbox. Use the second command to check a saved run.
+
+```powershell
+python -I tools/check_continuous.py --game "$env:SUPERHOT_GAME"
+python -I tools/check_continuous.py --check work/continuous-<id>
+```
+
+The script continues the first-clear input with the same mouse deltas and
+scene-relative events as the resumed route. It checks every input event,
+the first replay before handover, the exact load sequence, both rooms' flow
+callbacks and the absence of managed exceptions. It also checks movement in
+the first room and 20 player positions in the second, including movement
+after the restart. During the transition the camera moves independently.
+
+Two isolated Unity 2020.3.24f1 runs entered the first room at frame 8,951,
+the second at 12,843 and reloaded the second at 14,886. All numbers use
+zero-based frames at 120 Hz. Radical with [the animation fix](https://github.com/xob0t/radical/pull/792)
+and [mixer reverb](https://github.com/xob0t/radical/pull/793) matched those frames.
+The maximum second-room player position error was 0.004402 Unity units over
+the 15,017-frame test. The completion check still requires the second replay
+and entry into the third room.
+
 ## Resumed alley navigation
 
 ```powershell
@@ -243,7 +268,7 @@ The first command verifies a first clear, then copies its sandbox and resumes
 in a fresh process. Add `--from-advance work/intro-<id>` to reuse a verified
 first clear. The second command checks the saved output without running the game.
 
-This route takes the first 5,386 frames of the completion script. Three offline
+This route takes the first 5,386 frames of the completion script. Three earlier offline
 Unity 2020.3.24f1 runs with the same input agreed on the sampled movements through
 frame 5,385. Later timing and restarts varied. At 120 Hz, compare zero-based
 Radical frame numbers to Unity's frameCount minus one.
@@ -261,12 +286,11 @@ below still require the second clear, replay and handover. On the same build,
 the extended resumed route restarted the alley at frame 6,097. Three Unity
 runs restarted at 5,783, 5,788 and 6,099.
 
-A separate continuous comparison started with the opening chat and kept the
-same scene-relative movement input in the alley. Both engines entered the
-first room at 8,951 and the second at 12,843. Both restarted the second room
-at 14,886. The maximum player position difference over 205 paired alley
-samples before that restart was 0.0118 units. The next restarts were at
-15,953 in Radical and 15,955 in Unity.
+After [the animation fix](https://github.com/xob0t/radical/pull/792), Radical
+02f0d017 restarted at frame 5,322. One fresh Unity run restarted at 5,312
+and another continued past 5,385. The early restart fails the navigation
+and completion checks. Keep these separate from the continuous run above,
+which starts from the opening chat and has different restart timing.
 
 ## Resume and complete the second level
 
