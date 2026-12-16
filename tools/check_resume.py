@@ -87,8 +87,8 @@ def check_corridor(state, entry=ENTRY):
     return check_positions(state, CORRIDOR_POSITIONS, entry, "corridor")
 
 
-def check_positions(state, positions, entry, label):
-    paths = ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera")
+def check_positions(state, positions, entry, label, *, camera=True):
+    paths = ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera") if camera else ("_Player",)
     targets = {(entry + age, path): position for age, position in positions.items() for path in paths}
     seen = set()
     worst = 0.0
