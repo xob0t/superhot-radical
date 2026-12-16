@@ -2,7 +2,7 @@
 
 An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. The first target is Windows x64. The PS Vita port is in development. This repository contains no game or Unity binaries.
 
-**Status** — The Windows build displays the piOS menu and opens the first chat when you press Return. This works at 960 × 544 on PC. A diagnostic shader makes the first room visible. Gameplay and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
+**Status** — The Windows integration build reaches the first room through the opening chat. The room renders with the original materials, and scripted input moves the player and advances two navigation agents. Lighting, character poses and effects still differ from Unity. Level completion and PS Vita boot remain unverified. See [the startup checks and results](docs/boot.md).
 
 ## Build on Windows
 
@@ -31,6 +31,12 @@ To check the first menu interaction, set `SUPERHOT_GAME` and run `python -I tool
 For the [first-room movement comparison](docs/boot.md#first-room-movement), run
 `python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --walk --require-clean`.
 This check needs an engine build with the Unity 2020 PhysX bindings enabled.
+
+For the [longer navigation check](docs/boot.md#first-room-navigation), configure
+Radical with `cmake -G Ninja -B build -DRADICAL_PHYSICS3D=ON -DRADICAL_NAVMESH=ON`
+and rebuild it. Use an engine revision containing both the static navigation
+mesh and agent movement changes. Then run
+`python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --navigation --require-clean`.
 
 ## Optional audio memory test
 

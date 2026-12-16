@@ -89,7 +89,28 @@ second. The comparison uses matching scene ages. The integration run completed
 was 0.000398 units. This covers one movement sequence. Lighting, character
 animation, later interactions and level completion need separate checks.
 
+## First-room navigation
+
+The navigation check extends the normal walk through frame 11,980. It uses
+five mouse presses, each held for eight frames, and tracks two moving agents
+through 13 position samples. Each path must match a single instance across
+frames. The instance IDs can change between runs. Replay a saved capture with
+`python -I tools/check_intro.py --navigation --check <capture-folder> --require-clean`.
+
+The reference used the same offline Unity player and scene ages as the walk.
+Unity's capture clock fixed the scaled frame time but still reported wall time
+for unscaled input updates. For this comparison the private reference probe
+supplied the game scripts with a 120 Hz unscaled clock as well. The first
+mouse press in Radical was at frame 10,051, corresponding to Unity frame 1,220.
+
+The integration run reached the room at frame 8,951 without a scene override
+and finished 11,981 frames without managed exceptions. The largest player
+or camera difference was 0.000754 Unity units. The largest agent difference
+was 0.262920 units. The 0.30 unit limit detects movement regressions while
+allowing the observed path and timing differences. Passing this check does
+not establish animation parity or level completion.
+
 ## Remaining checks
 
-1. Verify the [first level](rendering.md) through normal play. A diagnostic load of scene 3 at frame 120 bypassed the normal menu route. In a 1,200-frame integration run, the movement prompt and crosshair appeared, but most geometry was missing and the log contained ten distinct managed exceptions. The scripted projection matrix was finite after the camera getter fixes. The [paired geometry check](rendering.md#windows-geometry-check) restored the room with a temporary unlit shader. The original lighting remains unresolved.
+1. Verify completion of the [first level](rendering.md) through normal play. The original materials and skybox now render on the integration build. The room is darker than the reference, character poses differ and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
 2. Test reflection and Lua under AOT. The Windows .NET library tests cover JSON and Lua round trips and a registered callback. In a separate probe, explicitly closing a raw Lua state after opening all libraries asserted with both the original and rewritten libraries.

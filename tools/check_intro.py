@@ -26,8 +26,23 @@ START = (-8.3000, 7.6100, 18.9500)
 STOP = (-5.1552, 7.6100, 16.7703)
 WALK_SAMPLES = {9430: START, 9611: STOP, 9799: STOP}
 
+# Normal menu entry is 8,831 frames later than the isolated Unity reference.
+MOUSE = [(frame + offset, action) for frame in range(10051, 11012, 240)
+         for offset, action in ((0, "mousedown"), (8, "mouseup"))]
+NAV_KEYS = WALK_KEYS + "".join(f"frame {frame} {action} 0\n" for frame, action in MOUSE)
+NAV_FRAMES = 11981
+AGENT_PATHS = (
+    {9430: (-1.7877, 8.9943, 4.3642), 9611: (3.8232, 7.3533, 4.6114),
+     9731: (8.0141, 6.0564, 5.5626), 10030: (8.0214, 6.0563, 5.6923),
+     10331: (8.0534, 6.0559, 6.2527), 10631: (8.0720, 6.0557, 6.5710),
+     11980: (8.1209, 6.0551, 7.3779)},
+    {9611: (14.1195, 6.0200, 17.9261), 9731: (12.5053, 6.0200, 14.4366),
+     10030: (12.5000, 6.0200, 14.4251), 10331: (12.4990, 6.0200, 14.4230),
+     10631: (12.4990, 6.0200, 14.4230), 11980: (12.4990, 6.0200, 14.4230)},
+)
 
-def capture(game, walk=False):
+
+def capture(game, walk=False, navigation=False):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import port
 
@@ -36,13 +51,17 @@ def capture(game, walk=False):
     port.WORK.mkdir(exist_ok=True)
     root = Path(tempfile.mkdtemp(prefix="intro-", dir=port.WORK))
     print(f"Saving run under {root}", flush=True)
-    (root / "keys.txt").write_text(WALK_KEYS if walk else KEYS, encoding="ascii")
+    (root / "keys.txt").write_text(NAV_KEYS if navigation else WALK_KEYS if walk else KEYS, encoding="ascii")
     env = harness.child_env(RADICAL_INPUT_SCRIPT="keys.txt", RADICAL_FIXED_DISPLAY="960x544",
                             RADICAL_STATE_HASH=1, RADICAL_RENDER_SHOT="2999,4250,7250,9050,9799")
-    if walk:
-        env["RADICAL_STATE_HASH_DETAIL"] = ",".join(map(str, WALK_SAMPLES))
+    if walk or navigation:
+        samples = set(WALK_SAMPLES)
+        if navigation:
+            samples.update(*AGENT_PATHS)
+            env["RADICAL_RENDER_SHOT"] += ",10030,10331,10631,11980"
+        env["RADICAL_STATE_HASH_DETAIL"] = ",".join(map(str, sorted(samples)))
         env["RADICAL_RENDER_SHOT"] += ",9430,9611"
-    if port.run(engine, game.resolve(), FRAMES, work=root, env=env):
+    if port.run(engine, game.resolve(), NAV_FRAMES if navigation else FRAMES, work=root, env=env):
         raise ValueError("offline run failed")
     return root
 
@@ -102,22 +121,58 @@ def check_walk(log, intro, state):
     print(f"PASS walking and stopping. Maximum position error {worst:.6f} Unity units.")
 
 
-def check(root, require_clean=False, walk=False):
-    if (root / "keys.txt").read_text(encoding="ascii") != (WALK_KEYS if walk else KEYS):
+def check_navigation(log, state):
+    for frame, action in MOUSE:
+        if f"I input-script frame {frame}: {action} 0\n" not in log:
+            raise ValueError(f"missing {action} at frame {frame}")
+    tracks = {}
+    for line in state:
+        if not line.startswith("DETAIL ") or " s=- go " not in line or not line.rstrip().endswith(" path=Enemy"):
+            continue
+        fields = dict(pair.split("=", 1) for pair in line.split() if "=" in pair)
+        frame = int(fields["f"])
+        track = tracks.setdefault(int(fields["id"]), {})
+        pos = tuple(float(fields.get(name, "nan")) for name in ("px", "py", "pz"))
+        if frame in track or not all(map(math.isfinite, pos)):
+            raise ValueError(f"invalid agent sample at frame {frame}")
+        track[frame] = pos
+    # Other roots share the same name. Require one continuous instance per path.
+    worst = 0.0
+    used = set()
+    for path in AGENT_PATHS:
+        candidates = [(max(math.dist(track[f], pos) for f, pos in path.items()), obj)
+                      for obj, track in tracks.items() if obj not in used and path.keys() <= track.keys()]
+        if not candidates:
+            raise ValueError("missing continuous navigation track")
+        error, obj = min(candidates)
+        used.add(obj)
+        worst = max(worst, error)
+    print(f"Navigation maximum position error {worst:.6f} Unity units.")
+    if worst > 0.30:
+        raise ValueError("agent deviated by more than 0.30 Unity units")
+
+
+def check(root, require_clean=False, walk=False, navigation=False):
+    expected_keys = NAV_KEYS if navigation else WALK_KEYS if walk else KEYS
+    if (root / "keys.txt").read_text(encoding="ascii") != expected_keys:
         raise ValueError("unexpected input script")
     run = root / "run"
     log = (run / "radical.log").read_text(encoding="utf-8", errors="replace")
     report = (run / "icall-report.txt").read_text(encoding="utf-8", errors="replace")
     frames, callbacks, stubs = check_boot.parse_report(report)
-    if frames != FRAMES:
-        raise ValueError(f"expected {FRAMES} frames, got {frames}")
+    expected_frames = NAV_FRAMES if navigation else FRAMES
+    if frames != expected_frames:
+        raise ValueError(f"expected {expected_frames} frames, got {frames}")
     check_boot.check_frames(run / "frames.tsv", frames)
     intro = check_route(log, report, callbacks)
     errors = check_boot.number(r"^Managed exceptions \((\d+) distinct\)$", report, "managed exception count")
     print(f"Intro entered on frame {intro}. {stubs} distinct stubs, {errors} distinct managed exceptions.")
-    if walk:
+    if walk or navigation:
         with (run / "state.tsv").open(encoding="utf-8", errors="replace") as state:
             check_walk(log, intro, state)
+            if navigation:
+                state.seek(0)
+                check_navigation(log, state)
     for name, (calls, threw) in callbacks.items():
         if threw:
             print(f"{name} threw {threw}/{calls}")
@@ -133,8 +188,9 @@ if __name__ == "__main__":
     group.add_argument("--check", type=Path, help="previous capture folder containing keys.txt and run/")
     parser.add_argument("--require-clean", action="store_true", help="also fail on any managed exception")
     parser.add_argument("--walk", action="store_true", help="compare W movement and stopping with Unity")
+    parser.add_argument("--navigation", action="store_true", help="extend the walk with mouse input and two agent paths")
     args = parser.parse_args()
     try:
-        check(args.check or capture(args.game, args.walk), args.require_clean, args.walk)
+        check(args.check or capture(args.game, args.walk, args.navigation), args.require_clean, args.walk, args.navigation)
     except (OSError, ValueError) as error:
         sys.exit(f"FAIL {error}")
