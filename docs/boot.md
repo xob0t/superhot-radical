@@ -132,7 +132,27 @@ The restart requirement guards the observed Radical path. Encounter timing
 in Unity varies. Loading the room directly also changes the flow and can
 return to the menu instead. This check leaves level completion unverified.
 
+## First level completion
+
+`python -I tools/check_intro.py --advance --check <capture-folder> --require-clean`
+checks a 15,001-frame Windows run through the opening chat, the first level,
+the automatic replay and the next scene. It checks player motion through
+frame 10,631, requires replay objects before the handover click at frame
+12,550 and checks that the next level starts and runs at least 120 updates.
+The entry time must be within half a second of the Unity run at 120 Hz.
+
+With matching menu and gameplay inputs the offline Unity 2020.3.24f1 player
+entered the second level at frame 12,818. Two Radical runs entered at 12,843,
+ran 2,158 updates there and reported no managed exceptions. Both reported
+35 distinct stubbed calls. State hashes differed during the menu from frames
+4,539 through 8,950 and matched on every frame from first level entry onward.
+
+The two engines still differ. At frame 10,931 the player positions differed by
+0.138 Unity units and the victory text was at different points in its cycle.
+The replay camera and particles need more work. Direct scene entry skips the
+chat and can produce a different encounter outcome in Unity.
+
 ## Remaining checks
 
-1. Verify completion of the [first level](rendering.md) through normal play. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
+1. Verify progress beyond the second level entrance. The original materials and skybox now render on the integration build. Shading and character poses differ from Unity and a bright effect persists too long. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
 2. Test reflection and Lua under AOT. The Windows .NET library tests cover JSON and Lua round trips and a registered callback. In a separate probe, explicitly closing a raw Lua state after opening all libraries asserted with both the original and rewritten libraries.
