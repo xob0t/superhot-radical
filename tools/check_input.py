@@ -100,12 +100,13 @@ def check_audio(run, log, source):
             raise ValueError(f"missing mixer play during Return for {CUE}")
     # A 1024-sample block at 48 kHz spans up to three 120 Hz frames. The
     # counters are aggregate, so require an isolated play and a quiet control.
+    window = [str(f) for f in range(TAP, TAP + 3)]
     with (run / "frames.tsv").open(encoding="utf-8", newline="") as stream:
-        rows = [row for row in csv.DictReader(stream, delimiter="\t")
-                if TAP <= int(row["frame"]) <= TAP + 2]
+        rows = [row for row in csv.DictReader(stream, delimiter="\t") if row.get("frame") in window]
     expected = ["0", "0", "0"] if source is None else ["1", "0", "0"]
     starts = [row.get("au_starts") for row in rows]
-    if ([row.get("au_plays") for row in rows] != expected
+    if ([row["frame"] for row in rows] != window
+            or [row.get("au_plays") for row in rows] != expected
             or any(count not in ("0", "1") for count in starts)
             or starts.count("1") != expected.count("1")):
         raise ValueError(f"unexpected audio requests or voice starts at frame {TAP}")

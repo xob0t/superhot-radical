@@ -10,7 +10,14 @@ Set `SUPERHOT_GAME` to the installation folder, then run the paired menu check.
 python -I tools/check_input.py capture "$env:SUPERHOT_GAME"
 ```
 
-The tool creates two fresh sandboxes under a unique directory in `work/`. It compares a 3,150-frame control run with a second run that taps Return at frame 3,000. To recheck saved evidence, pass the two directories to `python -I tools/check_input.py compare <control> <return>`. The tool checks state records and the scripted audio request. Inspect each sandbox's `render/` folder to check the images.
+The tool creates two fresh sandboxes under a unique directory in `work/`. It compares a 3,150-frame control run with a second run that taps Return at frame 3,000. To recheck saved evidence, pass the two directories to `python -I tools/check_input.py compare <control> <return>`. Inspect each sandbox's `render/` folder to check the images.
+
+The check follows the terminal Enter clip from its name lookup to the source
+that plays it on frame 3,000. The silent mixer must log the cue on that source
+and start one voice between frames 3,000 and 3,002. The control must stay
+quiet during those frames. A 1,024-sample block at 48 kHz can span three
+120 Hz frames. Old traces with stubbed playback fail this check. The voice
+counts cover the whole mixer and cannot establish audible quality.
 
 In the combined Windows test at 960 × 544 with [offline analytics disabled](https://github.com/xob0t/superhot-radical/pull/2), both runs entered the menu on frame 37. The runtime reported zero managed exceptions. With the render-buffer bindings in the integration build, it implemented 163 of 197 observed calls. State hashes matched through frame 2,999 and first differed on the tap.
 

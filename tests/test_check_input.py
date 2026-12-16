@@ -82,6 +82,14 @@ class InputTests(unittest.TestCase):
                 path.write_text(log.replace(old, new))
                 probe.compare(self.control, self.pressed)
 
+    def test_requires_three_distinct_audio_frames_in_order(self):
+        path = self.pressed / "run/frames.tsv"
+        data = path.read_text()
+        for old, new in (("frame", "time"), ("3001", "3002"), ("3000", "3001")):
+            with self.subTest(replacement=new), self.assertRaisesRegex(ValueError, "voice starts"):
+                path.write_text(data.replace(old, new))
+                probe.read_run(self.pressed, True)
+
     def test_requires_one_play_and_start_only_after_return(self):
         for plays, starts in (([1, 0, 0], [0, 0, 0]), ([0, 1, 0], [0, 1, 0]),
                               ([1, 0, 0], [1, 1, 0]), ([1, 0], [0, 1])):
