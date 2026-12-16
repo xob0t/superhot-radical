@@ -265,6 +265,24 @@ frame but one track diverged by 2.209531 units. With the interpolation fix,
 the maximum error across all four tracks was 0.008822 units. The completion
 check still requires the second replay and entry into the third room.
 
+## Return to the menu
+
+Resume from a first clear, press Escape, then choose Continue again in the
+same process. To start with an existing first clear, add `--from-advance work/intro-<id>`
+to the first command. The check copies the verified sandbox before running.
+
+```powershell
+python -I tools/check_menu_return.py --game "$env:SUPERHOT_GAME"
+python -I tools/check_menu_return.py --check work/resume-<id>
+```
+
+In Unity 2020.3.24f1 the first visit started at frame 3,225. Escape at
+3,650 returned to the menu at 3,877. Return at 6,500 reopened the room at
+6,725. Nine clock samples check that scaled time stops during the transition
+and continues in the menu. The check also requires the exact inputs, both
+room starts, 1,077 room updates and no managed exceptions across 7,150 frames.
+It verifies the round trip independently of completing the room.
+
 ## Resumed alley navigation
 
 ```powershell

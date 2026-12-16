@@ -6,6 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import check_menu_return as menu
 import check_resume as resume
 import check_third as third
 
@@ -28,6 +29,29 @@ class ResumeTest(unittest.TestCase):
             self.log += f"I input-script frame {f}: {event}\n"
         self.log += f"I scene    LoadScene(5 '{resume.THIRD}', mode=Single) -> handle 4 [frame 7547]\n"
         self.log += "I progress " + self.end
+
+    def test_escape_and_continue_preserve_the_scene_and_clock_sequence(self):
+        scene = resume.check_intro.ALLEY
+        end = f"end of run: active scene '{scene}', 1 loaded"
+        log = (self.log.split("I input-script frame 3592:")[0]
+               + "I input-script frame 3650: down Escape\nI input-script frame 3658: up Escape\n"
+               + "I scene    LoadScene(1 'SHMenu', mode=Single) -> handle 4 [frame 3877]\n"
+               + "I input-script frame 6500: tap Return\nI input-script frame 6502: up Return (tap)\n"
+               + f"I scene    LoadScene(4 '{scene}', mode=Single) -> handle 5 [frame 6725]\n" + end)
+        calls = {f"{scene}FlowControl.Start": (2, 0), f"{scene}FlowControl.Update": (1077, 0)}
+        menu.check_route(log, end, calls)
+        for bad in (self.log, log.replace("3877", "3878"), log.replace("up Escape", "up Space"),
+                    log.replace("6725", "6726"), log + "\n" + log):
+            with self.assertRaises(ValueError):
+                menu.check_route(bad, end, calls)
+        with self.assertRaises(ValueError):
+            menu.check_route(log, end, self.callbacks)
+        rows = [f"DETAIL f={f} s=- globals time={t}\n" for f, t in menu.CLOCK.items()]
+        resume.check_clock(rows, menu.CLOCK)
+        with self.assertRaises(ValueError):
+            resume.check_clock([s.replace("0.022779167", "0.022825") for s in rows], menu.CLOCK)
+        with self.assertRaises(ValueError):
+            resume.check_route(log, end, calls)
 
     def test_resume(self):
         self.assertEqual(resume.check_route(self.log, self.end, self.callbacks), 7547)
