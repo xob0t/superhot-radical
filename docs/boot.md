@@ -217,6 +217,23 @@ establishes that the save and second handover work in Radical. The two
 engines still differ during the encounter. In continuous runs from the
 opening chat, Radical also restarted the alley.
 
+## Offline progress
+
+Rebuild the package with `python -I port.py build` after updating the repair passes.
+The legacy serializer discovers attributed properties through assembly enumeration.
+The offline build generates the same registration before loading the profile,
+including inherited properties. The achievement manager uses the existing managed
+JSON serializer for its two lists. Only Unity's serialized fields participate.
+
+The Windows managed tests check discovery, empty and populated lists, null strings
+and escaping. For an end-to-end check run `tools/check_resume.py` as above. The
+first run and the fresh process use separate sandboxes. In the initial verification,
+the launch and first-clear snapshots matched the offline Unity reference byte for
+byte. The fresh process retained all 61 legacy counters, including five nonzero
+values, plus the modern achievement and user stat lists. On an engine with
+`OnApplicationQuit` dispatch, the additional first-clear shutdown snapshot matched
+Unity too. The gameplay result after loading is a separate check.
+
 ## Third-room floor and movement
 
 Run `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME" --corridor`.
