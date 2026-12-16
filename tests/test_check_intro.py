@@ -37,3 +37,19 @@ I progress {self.end}
         for name, result in [("TimeControl.LateUpdate", (5, 0)), (f"{intro.INTRO}FlowControl.Start", (1, 1))]:
             with self.assertRaises(ValueError):
                 intro.check_route(self.log, self.end, {**self.callbacks, name: result})
+
+    def test_walk_checks_both_transforms_and_release(self):
+        log = self.log + "I input-script frame 9431: down W\nI input-script frame 9731: up W\n"
+        rows = [f"DETAIL f={frame} s=- go id=7 sub=0 px={x} py={y} pz={z} path={path}\n"
+                for frame, (x, y, z) in intro.WALK_SAMPLES.items()
+                for path in ("_Player", "_Player/CameraRoot/Camera/_Camera/StandardCamera")]
+        intro.check_walk(log, 8951, rows)
+        self.assertTrue(intro.WALK_KEYS.startswith(intro.KEYS))
+        for bad in (rows[:-1], rows + [rows[-1]], [s.replace("7.61", "7.55") for s in rows],
+                    [s.replace("7.61", "nan") for s in rows], [s.replace("s=-", "s=1") for s in rows]):
+            with self.assertRaises(ValueError):
+                intro.check_walk(log, 8951, bad)
+        with self.assertRaises(ValueError):
+            intro.check_walk(log, 8952, rows)
+        with self.assertRaises(ValueError):
+            intro.check_walk(log.replace("up W", "up A"), 8951, rows)
