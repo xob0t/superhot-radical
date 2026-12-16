@@ -110,6 +110,16 @@ public class Compat
     static void StringHelpers()
     {
         const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+        var variants = Assembly.Load("Assembly-CSharp").GetType("PejAiAnimator+AnimationVariants", true);
+        var seed = variants.GetMethod("SceneNameSeed", flags);
+        // Offline Unity 2020.3.24f1 Mono, including odd lengths and a surrogate pair.
+        string[] names = { "", "A", "AB", "Test", "A\u03a9\u263a", "A\U0001f642B",
+                           "CezaryAddictIntro_P", "CezaryDarkAlley_P", "madCorridor" };
+        int[] expected = { 371857150, 372029405, -331290873, -871204762, 1784916762, 515702824,
+                           -1948070412, 1070492880, -627700506 };
+        for (int i = 0; i < names.Length; ++i)
+            Check((int)seed.Invoke(null, new object[] { names[i] }) == expected[i], "scene name seed " + i);
+
         var copy = Assembly.Load("Assembly-CSharp").GetType("FrameStatsExtensions.StringFormatEx")
                            .GetMethod("CopyBufferToString", flags);
         object[] args = { "abcde".ToCharArray(), 2, "....", '_' };
