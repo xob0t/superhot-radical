@@ -40,13 +40,24 @@ static class StringCompat
         return result;
     }
 
-    public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
+    // Unity 2020 Mono hashes UTF-16 code units in alternating lanes. The game's
+    // animation variants feed this value to the shared Unity random generator.
+    static int SceneNameSeed(string name)
     {
-        string type = module.Assembly.Name.Name == "LineBreaker"
-            ? "Topten.RichTextKit.Utils.Utf32Utils" : "FrameStatsExtensions.StringFormatEx";
-        var target = module.GetType(type).Methods.Single(m => m.HasBody &&
-            m.Body.Instructions.Any(i => i.Operand is MethodReference &&
-                ((MethodReference)i.Operand).FullName == "System.Int32 System.Runtime.CompilerServices.RuntimeHelpers::get_OffsetToStringData()"));
+        unchecked
+        {
+            int a = 5381, b = 5381;
+            for (int i = 0; i < name.Length; i += 2)
+            {
+                a = (a * 33) ^ name[i];
+                if (i + 1 < name.Length) b = (b * 33) ^ name[i + 1];
+            }
+            return a + b * 1566083941;
+        }
+    }
+
+    static void InstallTemplate(ModuleDefinition module, MethodDefinition target, List<string> errors)
+    {
         using (var driver = ModuleDefinition.ReadModule(typeof(StringCompat).Assembly.Location))
         {
             var template = driver.GetType(typeof(StringCompat).FullName).Methods.Single(m => m.Name == target.Name);
@@ -55,10 +66,10 @@ static class StringCompat
                     target.Parameters.Select(p => p.ParameterType.FullName)))
             {
                 errors.Add("StringCompat: signature mismatch " + target.FullName);
-                return 0;
+                return;
             }
 
-            // Both templates are standalone mscorlib functions. Keep branch targets intact and
+            // These templates are standalone mscorlib functions. Keep branch targets intact and
             // rebind locals, arguments and references to the destination assembly.
             var body = new MethodBody(target) { InitLocals = true };
             foreach (var local in template.Body.Variables)
@@ -77,8 +88,45 @@ static class StringCompat
             }
             target.Body = body;
         }
-        PlatformStubs.CheckStacks(new[] { target }, "StringCompat", errors);
-        log.Add("StringCompat: managed " + target.FullName);
-        return 1;
+    }
+
+    static bool Calls(Instruction i, string signature)
+    {
+        var method = i == null ? null : i.Operand as MethodReference;
+        return method != null && method.FullName == signature;
+    }
+
+    static void PatchSceneSeed(ModuleDefinition module, List<MethodDefinition> changed, List<string> errors)
+    {
+        var variants = module.GetType("PejAiAnimator/AnimationVariants");
+        var randomize = variants.Methods.Single(m => m.Name == "Randomize");
+        var hash = randomize.Body.Instructions.Single(i =>
+            Calls(i.Previous, "System.String UnityEngine.Application::get_loadedLevelName()") &&
+            Calls(i, "System.Int32 System.Object::GetHashCode()") &&
+            Calls(i.Next, "System.Void UnityEngine.Random::set_seed(System.Int32)"));
+        var seed = new MethodDefinition("SceneNameSeed", MethodAttributes.Private | MethodAttributes.Static,
+                                        module.TypeSystem.Int32);
+        seed.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        variants.Methods.Add(seed);
+        InstallTemplate(module, seed, errors);
+        hash.OpCode = OpCodes.Call;
+        hash.Operand = seed;
+        changed.Add(seed);
+        changed.Add(randomize);
+    }
+
+    public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
+    {
+        string type = module.Assembly.Name.Name == "LineBreaker"
+            ? "Topten.RichTextKit.Utils.Utf32Utils" : "FrameStatsExtensions.StringFormatEx";
+        var target = module.GetType(type).Methods.Single(m => m.HasBody &&
+            m.Body.Instructions.Any(i => i.Operand is MethodReference &&
+                ((MethodReference)i.Operand).FullName == "System.Int32 System.Runtime.CompilerServices.RuntimeHelpers::get_OffsetToStringData()"));
+        var changed = new List<MethodDefinition> { target };
+        InstallTemplate(module, target, errors);
+        if (module.Assembly.Name.Name == "Assembly-CSharp") PatchSceneSeed(module, changed, errors);
+        PlatformStubs.CheckStacks(changed, "StringCompat", errors);
+        foreach (var m in changed) log.Add("StringCompat: managed " + m.FullName);
+        return changed.Count;
     }
 }

@@ -21,6 +21,19 @@ In the combined Windows test at 960 × 544 with [offline analytics disabled](htt
 
 The terminal checks the local hour and minute. A minute change starts a text animation that delays other views and consumes random numbers. This could change the first message at frame 1,159 and shift the first room by a frame even with identical scripted input. The offline build redirects only the terminal clock's time reads. When the hidden launcher sets `RADICAL_FIXED_DT=1`, the display stays at noon. The interactive launcher clears that setting. The pass leaves time reads in other scripts unchanged.
 
+## Scene animation seed
+
+The game uses the current scene name's string hash to seed Unity's shared
+random generator when it chooses animation variants. The hash can vary
+between managed runtimes. The port reproduces the Unity 2020 Mono calculation
+at that call site only. Rebuild the offline package after updating the pass.
+
+On a fresh first-clear reload with the same input, terminal clock and initial
+seed, all four random-state words matched the Unity 2020.3.24f1 reference
+through zero-based frame 4,104. Before the change they diverged on scene entry
+at 3,225. Later contacts and random draws still differ. The second-room
+completion check remains separate.
+
 ## First level through the menu
 
 After building the offline package, run the following from the port checkout.
