@@ -281,7 +281,14 @@ In Unity 2020.3.24f1 the first visit started at frame 3,225. Escape at
 6,725. Nine clock samples check that scaled time stops during the transition
 and continues in the menu. The check also requires the exact inputs, both
 room starts, 1,077 room updates and no managed exceptions across 7,150 frames.
-It verifies the round trip independently of completing the room.
+[Radical #808](https://github.com/xob0t/radical/pull/808) matched the scene
+sequence and all nine times within one microsecond. This check verifies the
+round trip independently of completing the room.
+
+A separate run continued with the resumed input script after the second
+visit. Both engines took the same fixed steps through frame 8,379. Unity
+first restarted at 8,774 and Radical at 9,712. This later gameplay is
+outside the 7,150-frame menu check.
 
 ## Resumed alley navigation
 
@@ -317,6 +324,12 @@ After [the animation fix](https://github.com/xob0t/radical/pull/792), Radical
 and another continued past 5,385. The early restart fails the navigation
 and completion checks. Keep these separate from the continuous run above,
 which starts from the opening chat and has different restart timing.
+
+With [Radical #808](https://github.com/xob0t/radical/pull/808), the default
+navigation check passed again. Maximum errors were 0.000217 units for the
+player and camera and 0.038511 for the four agents. The extended route
+restarted at frame 6,098. A fresh Unity comparison restarted at 5,609.
+The two runs agreed on the frames with fixed steps through frame 5,214.
 
 ### Second menu timing
 
@@ -492,8 +505,8 @@ python -I tools/check_scenes.py --check work/scenes-<id> --reference work/scene-
 
 The same option works with `--game` during capture. Missing, unreadable or
 wrong-sized reference frames fail the check. For each pair, RGB MAE is the
-mean absolute difference across all red, green and blue values on a 0?255
-scale. The percentage counts pixels with a difference greater than 24 in
+mean absolute difference across all red, green and blue values on a scale
+from 0 to 255. The percentage counts pixels with a difference greater than 24 in
 at least one channel. Both measurements ignore alpha. They help locate
 differences for inspection. The startup pass count does not certify a visual
 match, especially when both frames are black.
@@ -503,7 +516,21 @@ A private comparison against Unity 2020.3.24f1 covered both frames in all
 At frame 599 the mean RGB error was 0.95 in scene 20, 0.42 in scene 22 and
 3.43 in scene 25. A repeat of scene 12 with the [empty Animator layer fix](https://github.com/xob0t/radical/pull/792)
 reduced the error from 4.30 to 0.98. These values describe individual captures.
-Character poses, glass fragments and shadows still differ in some scenes.
+
+A later 64-frame comparison used the same private Unity images for
+[Radical #797](https://github.com/xob0t/radical/pull/797) and the
+[default bump texture branch](https://github.com/xob0t/radical/pull/807) at c3c926e9.
+All 32 startup checks passed. Mean RGB error across all 64 frames fell
+from 0.8284 to 0.4527. Of the 64 frames, 39 improved and 25 were unchanged.
+The mean share of pixels over the threshold fell from 0.703% to 0.409%.
+
+Several rendering changes landed between those builds. A separate comparison
+of [the specular fix](https://github.com/xob0t/radical/pull/801) and the
+default bump texture branch covered six scenes. In scene 10 at frame 599,
+RGB error fell from 5.297 to 0.508.
+An unset normal map had supplied half alpha, which tilted the normal when
+the shader multiplied red by alpha. Character poses, glass fragments and
+shadows still differ in some scenes.
 
 ## Offline JSON and Lua
 
