@@ -391,13 +391,25 @@ including inherited properties. The achievement manager uses the existing manage
 JSON serializer for its two lists. Only Unity's serialized fields participate.
 
 The Windows managed tests check discovery, empty and populated lists, null strings
-and escaping. For an end-to-end check run `tools/check_resume.py` as above. The
-first run and the fresh process use separate sandboxes. In the initial verification,
-the launch and first-clear snapshots matched the offline Unity reference byte for
-byte. The fresh process retained all 61 legacy counters, including five nonzero
-values, plus the modern achievement and user stat lists. On an engine with
-`OnApplicationQuit` dispatch, the additional first-clear shutdown snapshot matched
-Unity too. The gameplay result after loading is a separate check.
+and escaping. To test the saved files, use the [first clear](#first-level-completion)
+and [menu return](#return-to-the-menu) checks. Pass the first capture to the menu
+check with `--from-advance work/intro-<id>`. Then compare the two completed runs
+without launching a player.
+
+```powershell
+python -I tools/check_progress.py work/intro-<id> work/resume-<id>
+```
+
+The checker repeats both route checks and requires one successful
+`PlayerManager.OnApplicationQuit` in each process. It compares SHA-256 digests of
+all three save slots in each sandbox with isolated Unity 2020.3.24f1 captures.
+The first save after Continue and the reload backup must both match the first
+clear's shutdown snapshot. This catches a missing shutdown write even when the
+room still loads. A different serialization order also fails the byte comparison.
+
+On Windows all seven files matched. The first clear retained 61 legacy counters,
+including five nonzero values, plus the modern achievement and user stat lists.
+The menu route exercises persistence without requiring completion of the second room.
 
 ## Third-room floor and movement
 

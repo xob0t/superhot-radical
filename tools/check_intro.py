@@ -327,6 +327,7 @@ def check(root, require_clean=False, walk=False, navigation=False, restart=False
         print("PASS first-room restart. Level completion is untested.")
     else:
         print("PASS keyboard route to intro. Level completion is untested.")
+    return callbacks
 
 
 if __name__ == "__main__":
