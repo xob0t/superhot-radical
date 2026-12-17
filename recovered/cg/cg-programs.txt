@@ -41,11 +41,11 @@ program	FMVTexture	0	-	blit.vert.cg	post-copy.frag.cg
 
 # --- Core 3D Concrete (Legacy Deferred & Forward) ---
 program	XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	0	-	prepass-base.vert.cg	prepass-base.frag.cg
-program	XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	1	-	prepass-final.vert.cg	concrete-final.frag.cg
+program	XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	1	-	concrete-final.vert.cg	concrete-final.frag.cg
 program	XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	0	-	prepass-base.vert.cg	prepass-base.frag.cg
-program	XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	1	-	prepass-final.vert.cg	concrete-final.frag.cg
+program	XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	1	-	concrete-final.vert.cg	concrete-final.frag.cg
 program	XULM/Concrete Cutout 0.2	0	-	prepass-base.vert.cg	prepass-base-cutout.frag.cg
-program	XULM/Concrete Cutout 0.2	1	-	prepass-final.vert.cg	concrete-cutout-final.frag.cg
+program	XULM/Concrete Cutout 0.2	1	-	concrete-final.vert.cg	concrete-cutout-final.frag.cg
 program	XULM/Concrete AlphaBlend 0.2	0	-	forward-lit.vert.cg	concrete-alpha.frag.cg
 program	XULM/Concrete AlphaBlend 0.2	1	-	forward-lit.vert.cg	forward-add.frag.cg
 
@@ -131,6 +131,6 @@ program	Legacy Shaders/Diffuse	3	-	prepass-final.vert.cg	legacy-diffuse-final.fr
 program	Legacy Shaders/Transparent/Cutout/Diffuse	0	-	forward-lit.vert.cg	standard-fwd.frag.cg
 program	Legacy Shaders/Transparent/Cutout/Diffuse	1	-	forward-lit.vert.cg	forward-add.frag.cg
 program	Legacy Shaders/Transparent/Cutout/Diffuse	2	-	prepass-base.vert.cg	prepass-base-cutout.frag.cg
-program	Legacy Shaders/Transparent/Cutout/Diffuse	3	-	prepass-final.vert.cg	concrete-cutout-final.frag.cg
+program	Legacy Shaders/Transparent/Cutout/Diffuse	3	-	prepass-final.vert.cg	legacy-cutout-final.frag.cg
 program	Standard	0	-	forward-lit.vert.cg	standard-fwd.frag.cg
 program	Standard	1	-	forward-lit.vert.cg	forward-add.frag.cg

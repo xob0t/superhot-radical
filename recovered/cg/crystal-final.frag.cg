@@ -1,9 +1,10 @@
 // Cleanroom XULM/Generic Crystal 0.8 postbeta & fovindepepndent PrePassFinal fragment program for PS Vita GXM.
 // Renders SUPERHOT's iconic faceted red crystal enemies and glossy black weapons/objects using
-// _Color, _EmissionColor, _LightBuffer, specular highlights, Fresnel rim, and procedural studio reflections
-// (no samplerCUBE required on GXM).
+// _Color, _EmissionColor, _LightBuffer, specular highlights, Fresnel rim, procedural studio reflections
+// (no samplerCUBE required on GXM), and scene distance + ground fog.
 uniform sampler2D _MainTex;
 uniform sampler2D _LightBuffer;
+uniform sampler2D _GlobalFogGradientTexture;
 
 #ifdef HAS__Color
 uniform float4 _Color;
@@ -70,10 +71,40 @@ uniform float _FinalValueClamp;
 #else
 #define _FinalValueClamp 0.0
 #endif
+#ifdef HAS__GlobalScale
+uniform float _GlobalScale;
+#endif
 #ifdef HAS__WorldSpaceCameraPos
 uniform float3 _WorldSpaceCameraPos;
 #else
 #define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
+#endif
+#ifdef HAS__GlobalIsScreenshot
+uniform float _GlobalIsScreenshot;
+#endif
+#ifdef HAS__LocalShowFog
+uniform float _LocalShowFog;
+#endif
+#ifdef HAS__LocalFogColor
+uniform float4 _LocalFogColor;
+#endif
+#ifdef HAS__LocalFogScale
+uniform float _LocalFogScale;
+#endif
+#ifdef HAS__LocalFogPower
+uniform float _LocalFogPower;
+#endif
+#ifdef HAS__LocalShowGroundFog
+uniform float _LocalShowGroundFog;
+#endif
+#ifdef HAS__LocalGroundFogColor
+uniform float4 _LocalGroundFogColor;
+#endif
+#ifdef HAS__LocalGroundFogZero
+uniform float _LocalGroundFogZero;
+#endif
+#ifdef HAS__LocalGroundFogScale
+uniform float _LocalGroundFogScale;
 #endif
 
 half4 main(float4 uv : TEXCOORD0, float4 screen_pos : TEXCOORD1, float3 wnormal : TEXCOORD2,
@@ -117,11 +148,44 @@ half4 main(float4 uv : TEXCOORD0, float4 screen_pos : TEXCOORD1, float3 wnormal 
     half3 refl = refl_tint * env * (half)saturate(_ReflectionPower) * half(0.65);
 
     half3 focus_add = half3(0.22, 0.22, 0.22) * (half)saturate(_Focus);
-    half3 col = diff + (half3)_EmissionColor.rgb + spec + refl + rim_col + focus_add;
+    float3 col = (float3)(diff + (half3)_EmissionColor.rgb + spec + refl + rim_col + focus_add);
+
+#ifdef HAS__GlobalScale
+    col *= _GlobalScale;
+#endif
 
     if (_FinalValueClamp > 0.01) {
-        half lim = (half)_FinalValueClamp;
-        col = min(col, half3(lim, lim, lim));
+        col = min(col, float3(_FinalValueClamp, _FinalValueClamp, _FinalValueClamp));
     }
-    return half4(col, half(1.0));
+
+#if defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor) && defined(HAS__WorldSpaceCameraPos)
+    float show_fog = (abs(_LocalShowFog) > 0.0) ? 1.0 : 0.0;
+#ifdef HAS__GlobalIsScreenshot
+    if (abs(_GlobalIsScreenshot) > 0.0) {
+        show_fog = 1.0;
+    }
+#endif
+    float dist = length(wpos - _WorldSpaceCameraPos);
+#ifdef HAS__LocalFogScale
+    float fscale = max(_LocalFogScale, 1e-4);
+#else
+    float fscale = 100.0;
+#endif
+#ifdef HAS__LocalFogPower
+    float fpow = _LocalFogPower;
+#else
+    float fpow = 1.0;
+#endif
+    float fog_u = saturate(dist / fscale);
+    float fog_w = (float)tex2D(_GlobalFogGradientTexture, float2(fog_u, 0.5)).r * fpow * show_fog;
+    col = lerp(col, _LocalFogColor.rgb, fog_w);
+
+#if defined(HAS__LocalShowGroundFog) && defined(HAS__LocalGroundFogColor) && defined(HAS__LocalGroundFogZero) && defined(HAS__LocalGroundFogScale)
+    float gf = abs(_LocalGroundFogZero - wpos.y) / max(_LocalGroundFogScale, 1e-4);
+    float gfw = (1.0 - saturate(gf * gf * gf)) * show_fog * _LocalShowGroundFog;
+    float3 gf_col = _LocalGroundFogColor.rgb * (gfw * gfw * _LocalGroundFogColor.a * 5.0 + 1.0);
+    col = lerp(col, gf_col, gfw);
+#endif
+#endif
+    return half4((half3)col, half(1.0));
 }

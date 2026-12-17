@@ -1,0 +1,54 @@
+// Cleanroom Legacy Shaders/Transparent/Cutout/Diffuse PrePassFinal fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+uniform sampler2D _LightBuffer;
+#ifdef LIGHTMAP_ON
+uniform sampler2D unity_Lightmap;
+#ifdef DIRLIGHTMAP_COMBINED
+uniform sampler2D unity_LightmapInd;
+#endif
+#ifdef HAS_unity_Lightmap_HDR
+uniform float4 unity_Lightmap_HDR;
+#endif
+#endif
+#ifdef HAS__Cutoff
+uniform float _Cutoff;
+#else
+#define _Cutoff 0.5
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+
+half4 main(float4 uv : TEXCOORD0, float4 screen_pos : TEXCOORD1, float3 wnormal : TEXCOORD2,
+           float3 wpos : TEXCOORD3, float3 sh : TEXCOORD4, half4 color : COLOR0) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv.xy) * (half4)_Color;
+    clip((float)tex.a - _Cutoff);
+
+    float2 screen_uv = screen_pos.xy / max(screen_pos.w, 1e-5);
+    float4 lb_raw = tex2D(_LightBuffer, screen_uv);
+#ifndef UNITY_HDR_ON
+    float3 lb = -log2(max(lb_raw.rgb, float3(1e-4, 1e-4, 1e-4)));
+#else
+    float3 lb = lb_raw.rgb;
+#endif
+
+#ifdef LIGHTMAP_ON
+    float4 lm_raw = tex2D(unity_Lightmap, uv.zw);
+#ifdef HAS_unity_Lightmap_HDR
+    float3 lm = unity_Lightmap_HDR.x * pow(max(lm_raw.a, 1e-6), unity_Lightmap_HDR.y) * lm_raw.rgb;
+#else
+    float3 lm = (5.0 * lm_raw.a) * lm_raw.rgb;
+#endif
+#ifdef DIRLIGHTMAP_COMBINED
+    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
+    float4 lm_dir = tex2D(unity_LightmapInd, uv.zw);
+    lm = lm * (dot(n, lm_dir.xyz - float3(0.5, 0.5, 0.5)) + 0.5) / max(lm_dir.w, 1e-4);
+#endif
+    float3 shade = lm + lb;
+#else
+    float3 shade = lb + sh;
+#endif
+    return half4((half3)((float3)tex.rgb * shade), half(1.0));
+}
