@@ -147,6 +147,8 @@
           "System.Core.dll",
           "UnityEngine.CoreModule.dll",
           "UnityEngine.InputLegacyModule.dll",
+          "UnityEngine.UIModule.dll",
+          "UnityEngine.UI.dll",
           "Assembly-CSharp.dll"
         ],
         "new_assembly": true

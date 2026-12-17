@@ -49,12 +49,21 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn('"vita"', compat_src)
         self.assertIn("VitaMenuRTWidth = 960", compat_src)
         self.assertIn("VitaMenuRTHeight = 544", compat_src)
+        self.assertIn("SUPERHOT_VITA_SHADOW_CASCADES", compat_src)
+        self.assertIn("SUPERHOT_VITA_SHADOWS", compat_src)
+        self.assertIn("ShouldDisableMonitorCapture", compat_src)
+        self.assertIn("ShouldSkipSHGUIPrint", compat_src)
+        self.assertIn("OnLateUpdate", compat_src)
 
         self.assertIn("CustomMaterialOnScreen", pass_src)
         self.assertIn("UnityStandardAssets.ImageEffects.PostEffectsBase", pass_src)
         self.assertIn("GlobalShaderValueControl", pass_src)
         self.assertIn("GetMenuRTQuality", pass_src)
         self.assertIn("get_ScaleFactor", pass_src)
+        self.assertIn("Utilities.Replays.ReplayRecorder", pass_src)
+        self.assertIn("ScreenCaptureToMonitorTexture", pass_src)
+        self.assertIn("MonitorScreenController", pass_src)
+        self.assertIn("ApplyShadowSettings", pass_src)
 
     @unittest.skipUnless(IL.is_dir(), "requires a repair build")
     def test_repair_logs_record_vita_passes(self):
@@ -66,17 +75,26 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("VitaInput: guarded InControlManager.OnEnable customProfile AttachDevice", acs_log)
         self.assertIn("VitaPostFX: guarded SMAA::OnRenderImage()", acs_log)
         self.assertIn("VitaPostFX: guarded Filmic::OnRenderImage()", acs_log)
+        self.assertIn("VitaPostFX: guarded Utilities.Replays.ReplayRecorder::OnRenderImage()", acs_log)
+        self.assertIn("VitaPostFX: guarded ReplaySetup::ApplyReplaySetup()", acs_log)
+        self.assertIn("VitaPostFX: gated ScreenCaptureToMonitorTexture on-demand in Awake/OnEnable", acs_log)
+        self.assertIn("VitaPostFX: gated ScreenCaptureToMonitorTexture::OnRenderImage()", acs_log)
+        self.assertIn("VitaPostFX: wired MonitorScreenController.UpdateMaterialValues() on-demand monitor capture", acs_log)
+        self.assertIn("VitaPostFX: added unchanged-frame deduplication to SHGUI.Print()", acs_log)
         self.assertIn("VitaPostFX: guarded GlobalShaderValueControl.updateSometimes() AA/CA toggles", acs_log)
         self.assertIn("VitaPostFX: guarded GlobalShaderValueControl.GetMenuRTQuality() for 960x544 Vita UI RT", acs_log)
         self.assertIn("VitaPostFX: guarded SHQualitySettings.MenuRTQuality.get_ScaleFactor() for Vita UI scale", acs_log)
+        self.assertIn("VitaPostFX: added GlobalShaderValueControl.LateUpdate() UI overlay sync", acs_log)
+        self.assertIn("VitaPostFX: wired ApplyShadowSettings() in SettingsInit::Init()", acs_log)
+        self.assertIn("VitaPostFX: wired ApplyShadowSettings() in GlobalShaderValueControl::Awake()", acs_log)
+        self.assertIn("VitaPostFX: wired ApplyShadowSettings() in SetShadowDistance::Start()", acs_log)
+        self.assertIn("VitaPostFX: wired ApplyShadowSettings() in OverrideShadowDistance::Start()", acs_log)
         self.assertIn("ReflectionPreserve: Assembly-CSharp: preserved", acs_log)
         for kept in (
             "AsciiText",
             "VideoPlayer",
             "BlitRenderTexture",
             "CopyToScreenRT",
-            "ScreenCaptureToMonitorTexture",
-            "ReplayRecorder",
         ):
             self.assertNotIn(f"VitaPostFX: guarded {kept}", acs_log)
 
@@ -96,7 +114,8 @@ class VitaPackAndPassTests(unittest.TestCase):
             "SSAOEffect::OnRenderImage()",
         ):
             self.assertIn(f"VitaPostFX: guarded {disabled}", fp_log)
-        self.assertNotIn("CustomMaterialOnScreen", fp_log)
+        self.assertIn("VitaPostFX: added Vita no-op culling to CustomMaterialOnScreen", fp_log)
+        self.assertNotIn("VitaPostFX: guarded CustomMaterialOnScreen::OnRenderImage()", fp_log)
 
 
 if __name__ == "__main__":
