@@ -1,18 +1,27 @@
-// Cleanroom XULM/Dogball - simple & tiny particle fragment program for PS Vita GXM.
+// Cleanroom XULM/Dogball - simple 0.1 fragment program for PS Vita GXM.
+// Clips on _MainTex.a - _Cutoff, combines _Color and _SpecularColor * _NoiseTex.b, and outputs _MainTex.a.
 uniform sampler2D _MainTex;
+uniform sampler2D _NoiseTex;
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
-#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#define _Color float4(0.26, 0.19, 0.16, 0.0)
+#endif
+#ifdef HAS__SpecularColor
+uniform float4 _SpecularColor;
+#else
+#define _SpecularColor float4(0.26, 0.19, 0.16, 0.0)
 #endif
 #ifdef HAS__Cutoff
 uniform float _Cutoff;
+#else
+#define _Cutoff 0.5
 #endif
 
 half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
     half4 tex = (half4)tex2D(_MainTex, uv);
-#ifdef HAS__Cutoff
     clip(tex.a - (half)_Cutoff);
-#endif
-    return tex * (half4)_Color * color;
+    half noise = (half)tex2D(_NoiseTex, uv * 0.05).b;
+    half3 rgb = tex.rgb * (half3)_Color.rgb + tex.rgb * (half3)_SpecularColor.rgb * noise;
+    return half4(rgb, tex.a);
 }

@@ -11,10 +11,10 @@ program	XULM/postprocess/ascii	0	-	blit.vert.cg	post-ascii.frag.cg
 program	Custom/BlitSHGUI	0	-	blit.vert.cg	blit-shgui.frag.cg
 program	Typogenic/Unlit Font	0	-	unlit-tex-vcolor.vert.cg	typogenic-font.frag.cg
 program	SH/Text Shader	0	-	unlit-tex-vcolor.vert.cg	sh-text.frag.cg
-program	SUPERHOT/Overlay/Additive	0	-	unlit-tex-vcolor.vert.cg	overlay-tint.frag.cg
+program	SUPERHOT/Overlay/Additive	0	-	unlit-tex-vcolor.vert.cg	overlay-additive.frag.cg
 program	SUPERHOT/Overlay/Bloom	0	-	unlit-tex-vcolor.vert.cg	overlay-tint.frag.cg
 program	SUPERHOT/Overlay/Blur	0	-	unlit-tex-vcolor.vert.cg	overlay-tint.frag.cg
-program	SUPERHOT/Overlay/Multiply	0	-	unlit-tex-vcolor.vert.cg	overlay-tint.frag.cg
+program	SUPERHOT/Overlay/Multiply	0	-	unlit-tex-vcolor.vert.cg	overlay-multiply.frag.cg
 program	SUPERHOT/Overlay/Transparent	0	-	unlit-tex-vcolor.vert.cg	overlay-tint.frag.cg
 
 # --- Lightweight Post-Processing & Blits ---
@@ -87,7 +87,7 @@ program	XULM/DogBallsParticles 0.5	1	-	prepass-final.vert.cg	particle-crystal-fi
 program	XULM/Dogball - animated 0.1b pod eksplozje też	0	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	XULM/Dogball - animated 0.1b pod eksplozje też	1	-	unlit-tex-vcolor.vert.cg	dogball-anim.frag.cg
 program	XULM/Dogball - animated 0.1b pod eksplozje też	2	-	pos-only.vert.cg	transparent-zero.frag.cg
-program	XULM/Dogball - animated 0.1b pod eksplozje też	3	-	prepass-base.vert.cg	dogball-anim-base.frag.cg
+program	XULM/Dogball - animated 0.1b pod eksplozje też	3	-	dogball-anim-base.vert.cg	dogball-anim-base.frag.cg
 program	XULM/Dogball - animated 0.1b pod eksplozje też	4	-	unlit-tex-vcolor.vert.cg	dogball-anim.frag.cg
 program	XULM/Dogball - forever 0.1	1	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	XULM/Dogball - forever 0.1	2	-	unlit-tex-vcolor.vert.cg	dogball-forever.frag.cg
@@ -98,7 +98,7 @@ program	XULM/Dogball - simple 0.1	0	-	unlit-tex-vcolor.vert.cg	dogball-simple.fr
 program	XULM/Dogball - simple 0.1	1	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	XULM/Dogball - simple 0.1	2	-	prepass-base.vert.cg	prepass-base-cutout.frag.cg
 program	XULM/Dogball - simple 0.1	3	-	unlit-tex-vcolor.vert.cg	dogball-simple.frag.cg
-program	XULM/Dogball - tiny particle 0.1	0	-	unlit-tex-vcolor.vert.cg	dogball-simple.frag.cg
+program	XULM/Dogball - tiny particle 0.1	0	-	unlit-tex-vcolor.vert.cg	dogball-tiny.frag.cg
 
 # --- ProBuilder, SUPERHOT/Phong, Props, Standard & Legacy ---
 program	ProBuilder/Diffuse Vertex Color	0	-	forward-lit.vert.cg	probuilder-diffuse-fwd.frag.cg

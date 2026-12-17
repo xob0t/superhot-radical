@@ -162,6 +162,26 @@ class CgProgramsTests(unittest.TestCase):
                 self.assertNotIn("texCUBE", code, f"{name}:{lineno}: GXM does not support texCUBE")
             self.assertEqual(depth, 0, f"{name}: unclosed #if block (depth={depth})")
 
+    def test_particle_and_overlay_alpha_and_phase_contracts(self):
+        # XULM/Dogball - animated uses _Phase / _UseVertexColorPhase on _AnimTextureFadeIn.r,
+        # never raw tex.a (which leaves the idle muzzle flash quad opaque).
+        for name in ("dogball-anim.frag.cg", "dogball-anim-base.frag.cg"):
+            text = (CG_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("_Phase", text, f"{name} must evaluate _Phase")
+            self.assertIn("_UseVertexColorPhase", text, f"{name} must evaluate _UseVertexColorPhase")
+            self.assertIn("_Cutoff", text, f"{name} must clip against _Cutoff")
+            self.assertNotIn("tex.a", text, f"{name} must not clip on _AnimTextureFadeIn alpha")
+        # Pass 3 vertex shader must forward vertex colour for _UseVertexColorPhase=1 explosions.
+        base_vs = (CG_DIR / "dogball-anim-base.vert.cg").read_text(encoding="utf-8")
+        self.assertIn(": COLOR0", base_vs)
+        # SUPERHOT/Overlay/Multiply uses Blend Zero SrcColor and must lerp toward 1.0 when alpha is 0.
+        mul_fs = (CG_DIR / "overlay-multiply.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("lerp(half4(1.0", mul_fs)
+        # XULM/Dogball - simple must preserve _MainTex.a (not multiply by _Color.a) and include _SpecularColor.
+        simple_fs = (CG_DIR / "dogball-simple.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("_SpecularColor", simple_fs)
+        self.assertIn("half4(rgb, tex.a)", simple_fs)
+
     def test_pack_py_validates_manifest_and_digest(self):
         pack = _find_radical_pack_module()
         if pack is None:

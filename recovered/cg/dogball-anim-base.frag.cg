@@ -1,14 +1,27 @@
-// Cleanroom PrePassBase cutout fragment program for XULM/Dogball - animated (samples _AnimTextureFadeIn).
+// Cleanroom PrePassBase cutout fragment program for XULM/Dogball - animated (phase ring from _AnimTextureFadeIn.r).
 uniform sampler2D _AnimTextureFadeIn;
+#ifdef HAS__Phase
+uniform float _Phase;
+#else
+#define _Phase 0.0
+#endif
+#ifdef HAS__UseVertexColorPhase
+uniform float _UseVertexColorPhase;
+#else
+#define _UseVertexColorPhase 0.0
+#endif
 #ifdef HAS__Cutoff
 uniform float _Cutoff;
 #else
 #define _Cutoff 0.5
 #endif
 
-float4 main(float3 wnormal : TEXCOORD0, float2 uv : TEXCOORD1) : COLOR {
-    float a = tex2D(_AnimTextureFadeIn, uv).a;
-    clip(a - _Cutoff);
+float4 main(float3 wnormal : TEXCOORD0, float2 uv : TEXCOORD1, float4 color : COLOR0) : COLOR {
+    float phase = lerp(_Phase, 1.0 - color.r, _UseVertexColorPhase);
+    float fade_out = phase * 2.0 - 0.5;
+    float r = tex2D(_AnimTextureFadeIn, uv).r;
+    float mask = (r < phase ? 1.0 : 0.0) * (r < fade_out ? 0.0 : 1.0);
+    clip(mask - _Cutoff);
     float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
-    return float4(n * 0.5 + 0.5, 0.35);
+    return float4(n * 0.5 + 0.5, 0.0);
 }

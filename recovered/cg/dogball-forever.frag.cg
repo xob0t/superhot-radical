@@ -1,13 +1,23 @@
 // Cleanroom XULM/Dogball - forever 0.1 fragment program for PS Vita GXM (no GrabPass required).
+// Emulates the phase flash (max(1 - 4 * _Phase, 0)) and subtle translucent highlight without
+// rendering an opaque white block when _ExtraPower is 0 or _Phase is settled.
 uniform sampler2D _AlphaMap;
 #ifdef HAS__ExtraPower
 uniform float _ExtraPower;
 #else
-#define _ExtraPower 1.0
+#define _ExtraPower 0.6
+#endif
+#ifdef HAS__Phase
+uniform float _Phase;
+#else
+#define _Phase 0.0
 #endif
 
 half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
-    half a = (half)tex2D(_AlphaMap, uv).r * color.a;
-    half3 rgb = color.rgb * max((half)_ExtraPower, half(0.5));
-    return half4(rgb, saturate(a));
+    half flash = (half)max(1.0 - _Phase * 4.0, 0.0);
+    half extra = (half)(_ExtraPower * 0.2);
+    half mask = (half)tex2D(_AlphaMap, uv).r;
+    half a = saturate(flash + extra * mask + half(0.12) * mask) * color.a;
+    half3 rgb = color.rgb * saturate(half(0.75) + flash + extra);
+    return half4(rgb, a);
 }
