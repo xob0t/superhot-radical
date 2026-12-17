@@ -1,6 +1,6 @@
-// Cleanroom Legacy Deferred PrePassFinal vertex program for PS Vita GXM.
-// Computes clip position, ComputeScreenPos for _LightBuffer sampling, main + lightmap UVs,
-// world normal, world position, vertex colour, and SH ambient.
+// Cleanroom single-pass PrePassFinal vertex program for PS Vita GXM.
+// Computes clip position, main + lightmap UVs, unit world normal, world position,
+// SH ambient, and vertex colour (no screen-space G-buffer UVs).
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
@@ -9,9 +9,6 @@ uniform float4 unity_MatrixVP[4];
 #endif
 #ifdef HAS_unity_WorldToObject
 uniform float4 unity_WorldToObject[4];
-#endif
-#ifdef HAS__ProjectionParams
-uniform float4 _ProjectionParams;
 #endif
 #ifdef HAS__MainTex_ST
 uniform float4 _MainTex_ST;
@@ -38,9 +35,9 @@ uniform float4 unity_SHC;
 
 void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR,
           float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOORD1,
-          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0, out float4 o_screen : TEXCOORD1,
-          out float3 o_wnormal : TEXCOORD2, out float3 o_wpos : TEXCOORD3,
-          out float3 o_sh : TEXCOORD4, out float4 o_color : COLOR0) {
+          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0,
+          out float3 o_wnormal : TEXCOORD1, out float3 o_wpos : TEXCOORD2,
+          out float3 o_sh : TEXCOORD3, out float4 o_color : COLOR0) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
@@ -57,15 +54,6 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
     c = unity_MatrixVP[3] * w.w + c;
 #endif
     o_position = c;
-
-#ifdef HAS__ProjectionParams
-    float py = _ProjectionParams.x;
-#else
-    float py = -1.0;
-#endif
-    o_screen = float4(c.x * 0.5 + c.w * 0.5,
-                      c.y * (0.5 * py) + c.w * 0.5,
-                      c.z, c.w);
 
 #ifdef HAS__MainTex_ST
     float2 main_uv = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;

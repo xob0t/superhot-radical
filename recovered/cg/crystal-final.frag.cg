@@ -1,15 +1,16 @@
-// Cleanroom XULM/Generic Crystal 0.8 postbeta & fovindepepndent PrePassFinal fragment program for PS Vita GXM.
-// Renders SUPERHOT's iconic faceted red crystal enemies and glossy black weapons/objects using
-// _Color, _EmissionColor, _LightBuffer, specular highlights, Fresnel rim, procedural studio reflections
-// (no samplerCUBE required on GXM), and scene distance + ground fog.
+// Cleanroom XULM/Generic Crystal 0.8 postbeta & fovindepepndent single-pass FP16 fragment program.
+// Zero deferred light/normal buffer dependencies (1 tex2D tap): renders SUPERHOT's iconic
+// crimson faceted crystal enemies and glossy obsidian weapons with directional Lambert, Blinn-Phong
+// specular, Fresnel rim, procedural studio reflections, and pure-ALU smoothstep distance fog.
 uniform sampler2D _MainTex;
-uniform sampler2D _LightBuffer;
-uniform sampler2D _GlobalFogGradientTexture;
 
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
 #define _Color float4(0.85, 0.08, 0.08, 1.0)
+#endif
+#ifdef HAS__GlobalRedColor
+uniform float4 _GlobalRedColor;
 #endif
 #ifdef HAS__EmissionColor
 uniform float4 _EmissionColor;
@@ -35,11 +36,6 @@ uniform float4 _SpecColor;
 uniform float _SpecularPower;
 #else
 #define _SpecularPower 0.6
-#endif
-#ifdef HAS__SuperSpecColor
-uniform float4 _SuperSpecColor;
-#else
-#define _SuperSpecColor float4(1.0, 1.0, 1.0, 1.0)
 #endif
 #ifdef HAS__SuperSpecularPower
 uniform float _SuperSpecularPower;
@@ -74,13 +70,16 @@ uniform float _FinalValueClamp;
 #ifdef HAS__GlobalScale
 uniform float _GlobalScale;
 #endif
+#ifdef HAS__WorldSpaceLightPos0
+uniform float4 _WorldSpaceLightPos0;
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#endif
 #ifdef HAS__WorldSpaceCameraPos
 uniform float3 _WorldSpaceCameraPos;
 #else
 #define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
-#endif
-#ifdef HAS__GlobalIsScreenshot
-uniform float _GlobalIsScreenshot;
 #endif
 #ifdef HAS__LocalShowFog
 uniform float _LocalShowFog;
@@ -94,98 +93,77 @@ uniform float _LocalFogScale;
 #ifdef HAS__LocalFogPower
 uniform float _LocalFogPower;
 #endif
-#ifdef HAS__LocalShowGroundFog
-uniform float _LocalShowGroundFog;
-#endif
-#ifdef HAS__LocalGroundFogColor
-uniform float4 _LocalGroundFogColor;
-#endif
-#ifdef HAS__LocalGroundFogZero
-uniform float _LocalGroundFogZero;
-#endif
-#ifdef HAS__LocalGroundFogScale
-uniform float _LocalGroundFogScale;
-#endif
 
-half4 main(float4 uv : TEXCOORD0, float4 screen_pos : TEXCOORD1, float3 wnormal : TEXCOORD2,
-           float3 wpos : TEXCOORD3, float3 sh : TEXCOORD4, half4 color : COLOR0) : COLOR {
-    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
+half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXCOORD2,
+           float3 sh : TEXCOORD3, half4 color : COLOR0) : COLOR {
+    half3 n = (half3)wnormal;
     float3 to_eye = _WorldSpaceCameraPos - wpos;
-    float3 v = to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-12));
-    float ndotv = saturate(dot(n, v));
+    float dist2 = max(dot(to_eye, to_eye), 1e-6);
+    float inv_dist = rsqrt(dist2);
+    half3 v = (half3)(to_eye * inv_dist);
+    half ndv = saturate(dot(n, v));
 
-    float2 screen_uv = screen_pos.xy / max(screen_pos.w, 1e-5);
-    half4 lb = (half4)tex2D(_LightBuffer, screen_uv);
-#ifndef UNITY_HDR_ON
-    lb = -log2(max(lb, half4(1e-4, 1e-4, 1e-4, 1e-4)));
+#ifdef HAS__WorldSpaceLightPos0
+    half3 ldir = normalize((half3)_WorldSpaceLightPos0.xyz);
+#else
+    const half3 ldir = half3(0.45, 0.78, 0.43);
 #endif
+#ifdef HAS__LightColor0
+    half3 lcol = (half3)_LightColor0.rgb;
+#else
+    const half3 lcol = half3(0.95, 0.95, 0.95);
+#endif
+    half ndl = saturate(dot(n, ldir));
 
-    // Procedural faceted studio reflection (overhead skylight + sharp horizon glint) without cubemap lookup.
-    float3 r = reflect(-v, n);
-    half sky_band = (half)saturate(r.y * 0.65 + 0.45);
-    half glint = (half)pow(max(saturate(r.y * 0.8 + abs(r.x) * 0.35), 1e-4), 5.0);
-    half env = half(0.18) + half(0.45) * sky_band + half(0.65) * glint;
+    half3 hv = normalize(ldir + v);
+    half ndh = saturate(dot(n, hv));
+    half s2 = ndh * ndh;
+    half s4 = s2 * s2;
+    half spec_s = s4 * s4;
 
-    half3 tex_rgb = (half3)tex2D(_MainTex, uv.xy).rgb;
-    half3 base_col = (half3)_Color.rgb * tex_rgb;
-    half albedo_scale = max((half)_AlbedoPower, half(0.15));
-    half light_scale = max((half)_ReceivedLightPower, half(0.25));
+    half ry = half(2.0) * ndv * n.y - v.y;
+    half sky = saturate(ry * half(0.65) + half(0.45));
+    half sky2 = sky * sky;
+    half env = half(0.18) + half(0.44) * sky + half(0.62) * (sky2 * sky2);
 
-    // Faceted key shading so low-poly crystal planes stay crisp even under flat lighting.
-    half facet_key = half(0.26) + half(0.24) * (half)saturate(dot(n, float3(0.35, 0.82, 0.45))) +
-                     half(0.10) * (half)ndotv;
-    half3 diff = base_col * albedo_scale * (lb.rgb * light_scale + half3(facet_key, facet_key, facet_key));
+    half3 base_col = (half3)_Color.rgb * (half3)tex2D(_MainTex, uv.xy).rgb;
+#ifdef HAS__GlobalRedColor
+    base_col *= (half3)_GlobalRedColor.rgb;
+#endif
+    half facet = half(0.32) + half(0.62) * ndl + half(0.16) * ndv;
+    half diff_gain = max((half)_AlbedoPower, half(0.15)) * max((half)_ReceivedLightPower, half(0.35));
+    half3 col = base_col * (lcol * (facet * diff_gain)) + (half3)_EmissionColor.rgb;
 
-    half spec_s = lb.a;
-    half super_s = (half)pow(max((float)spec_s, 1e-4), 3.0);
-    half3 spec = (half3)_SpecColor.rgb * spec_s * (half)max(_SpecularPower, 0.0) +
-                 (half3)_SuperSpecColor.rgb * super_s * (half)max(_SuperSpecularPower, 0.0);
+    half spec_gain = max((half)_SpecularPower, half(0.0)) + spec_s * max((half)_SuperSpecularPower, half(0.0));
+    col += (half3)_SpecColor.rgb * (spec_s * spec_gain);
 
-    half rim = (half)pow(max(1.0 - ndotv, 1e-4), 2.5);
-    half3 rim_col = (half3)_PrimaryRimColor.rgb * rim * (half)saturate(_RimPower);
-
-    half3 refl_tint = lerp(base_col, half3(0.95, 0.96, 1.0), half(0.55));
-    half3 refl = refl_tint * env * (half)saturate(_ReflectionPower) * half(0.65);
-
-    half3 focus_add = half3(0.22, 0.22, 0.22) * (half)saturate(_Focus);
-    float3 col = (float3)(diff + (half3)_EmissionColor.rgb + spec + refl + rim_col + focus_add);
+    half f1 = half(1.0) - ndv;
+    col += (half3)_PrimaryRimColor.rgb * (f1 * f1 * f1 * saturate((half)_RimPower));
+    col += lerp(base_col, half3(0.95, 0.96, 1.0), half(0.55)) * (env * saturate((half)_ReflectionPower) * half(0.65));
+    col += half3(0.22, 0.22, 0.22) * saturate((half)_Focus);
 
 #ifdef HAS__GlobalScale
-    col *= _GlobalScale;
+    col *= (half)_GlobalScale;
 #endif
+    half clamp_val = (half)_FinalValueClamp;
+    col = (clamp_val > half(0.01)) ? min(col, half3(clamp_val, clamp_val, clamp_val)) : col;
 
-    if (_FinalValueClamp > 0.01) {
-        col = min(col, float3(_FinalValueClamp, _FinalValueClamp, _FinalValueClamp));
-    }
-
-#if defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor) && defined(HAS__WorldSpaceCameraPos)
-    float show_fog = (abs(_LocalShowFog) > 0.0) ? 1.0 : 0.0;
-#ifdef HAS__GlobalIsScreenshot
-    if (abs(_GlobalIsScreenshot) > 0.0) {
-        show_fog = 1.0;
-    }
-#endif
-    float dist = length(wpos - _WorldSpaceCameraPos);
+#if defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor)
+    half show_fog = saturate(abs((half)_LocalShowFog) * half(1000.0));
 #ifdef HAS__LocalFogScale
-    float fscale = max(_LocalFogScale, 1e-4);
+    float fscale = max(_LocalFogScale, 1e-3);
 #else
     float fscale = 100.0;
 #endif
 #ifdef HAS__LocalFogPower
-    float fpow = _LocalFogPower;
+    half fpow = (half)_LocalFogPower;
 #else
-    float fpow = 1.0;
+    half fpow = half(1.0);
 #endif
-    float fog_u = saturate(dist / fscale);
-    float fog_w = (float)tex2D(_GlobalFogGradientTexture, float2(fog_u, 0.5)).r * fpow * show_fog;
-    col = lerp(col, _LocalFogColor.rgb, fog_w);
+    half fog_t = (half)saturate((dist2 * inv_dist) / fscale);
+    half fog_w = saturate((fog_t * fog_t * (half(3.0) - half(2.0) * fog_t)) * fpow * show_fog);
+    col = lerp(col, (half3)_LocalFogColor.rgb, fog_w);
+#endif
 
-#if defined(HAS__LocalShowGroundFog) && defined(HAS__LocalGroundFogColor) && defined(HAS__LocalGroundFogZero) && defined(HAS__LocalGroundFogScale)
-    float gf = abs(_LocalGroundFogZero - wpos.y) / max(_LocalGroundFogScale, 1e-4);
-    float gfw = (1.0 - saturate(gf * gf * gf)) * show_fog * _LocalShowGroundFog;
-    float3 gf_col = _LocalGroundFogColor.rgb * (gfw * gfw * _LocalGroundFogColor.a * 5.0 + 1.0);
-    col = lerp(col, gf_col, gfw);
-#endif
-#endif
-    return half4((half3)col, half(1.0));
+    return half4(col, half(1.0));
 }

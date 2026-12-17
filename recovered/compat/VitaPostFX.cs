@@ -19,7 +19,8 @@
 //     or kaszeta letterbox is active (override: SUPERHOT_VITA_SKIP_EMPTY_UI=0).
 //   - Sizes GlobalShaderValueControl's UICamera MenuTexture to 960x544 (Vita native) instead of
 //     1920x1080 (~5.9 MiB CDRAM and 4x fill-rate savings) while keeping CanvasScaler layout scale.
-//   - Tunes QualitySettings shadow budget on Vita (defaults: 1 cascade, Medium resolution;
+//   - Tunes QualitySettings shadow budget on Vita (defaults: shadows disabled since rooms use baked
+//     lightmaps; set SUPERHOT_VITA_SHADOWS=1 to re-enable with 1 cascade / Medium resolution;
 //     overrides: SUPERHOT_VITA_SHADOWS, SUPERHOT_VITA_SHADOW_CASCADES,
 //     SUPERHOT_VITA_SHADOW_RESOLUTION, SUPERHOT_VITA_SHADOW_DISTANCE, SUPERHOT_VITA_PIXEL_LIGHTS).
 using System;
@@ -40,9 +41,10 @@ namespace SHCompat
         static bool s_Enabled;
         static bool s_SkipEmptyUI = true;
 
-        // Shadow budget config (parsed once when VitaPostFX is enabled; defaults match SUPERHOT LowEnd).
+        // Shadow budget config (parsed once when VitaPostFX is enabled; defaults to disabled on Vita
+        // because rooms ship baked lightmaps, overridable via SUPERHOT_VITA_SHADOWS=1).
         static bool s_ShadowConfigParsed;
-        static bool s_ShadowsEnabled = true;
+        static bool s_ShadowsEnabled = false;
         static int s_ShadowCascades = 1;
         static ShadowResolution s_ShadowResolution = ShadowResolution.Medium;
         static float s_MaxShadowDistance = -1f;
