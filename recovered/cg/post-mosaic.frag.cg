@@ -1,0 +1,33 @@
+// Cleanroom XULM/postprocess/mosaic fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__GlobalScreenWidth
+uniform float _GlobalScreenWidth;
+#else
+#define _GlobalScreenWidth 960.0
+#endif
+#ifdef HAS__GlobalScreenHeight
+uniform float _GlobalScreenHeight;
+#else
+#define _GlobalScreenHeight 544.0
+#endif
+#ifdef HAS__FactorX
+uniform float _FactorX;
+#else
+#define _FactorX 1.0
+#endif
+#ifdef HAS__FactorY
+uniform float _FactorY;
+#else
+#define _FactorY 1.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float2 sample_uv = uv;
+    if (_FactorX > 1.0 || _FactorY > 1.0) {
+        float2 steps = max(float2(_GlobalScreenWidth / max(_FactorX, 1.0),
+                                  _GlobalScreenHeight / max(_FactorY, 1.0)),
+                           float2(1.0, 1.0));
+        sample_uv = (floor(uv * steps) + 0.5) / steps;
+    }
+    return (half4)tex2D(_MainTex, sample_uv);
+}

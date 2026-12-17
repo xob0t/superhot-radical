@@ -1,0 +1,30 @@
+// Cleanroom XULM/postprocess/Gradient Color Correction fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+uniform sampler2D _GradientMap;
+uniform sampler2D _DarknessTexture;
+#ifdef HAS__Power
+uniform float _Power;
+#else
+#define _Power 0.0
+#endif
+#ifdef HAS__DarknessTexturePower
+uniform float _DarknessTexturePower;
+#else
+#define _DarknessTexturePower 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 col = (half4)tex2D(_MainTex, uv);
+    half p = (half)saturate(_Power);
+    if (p > half(0.001)) {
+        half lum = saturate(dot(col.rgb, half3(0.299, 0.587, 0.114)));
+        half3 grad = (half3)tex2D(_GradientMap, float2(float(lum), 0.5)).rgb;
+        col.rgb = lerp(col.rgb, grad, p);
+    }
+    half dp = (half)saturate(_DarknessTexturePower);
+    if (dp > half(0.001)) {
+        half dark = (half)tex2D(_DarknessTexture, uv).r;
+        col.rgb *= lerp(half(1.0), dark, dp);
+    }
+    return col;
+}

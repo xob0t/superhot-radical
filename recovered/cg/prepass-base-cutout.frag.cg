@@ -1,0 +1,19 @@
+// Cleanroom Legacy Deferred PrePassBase alpha-cutout fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__Cutoff
+uniform float _Cutoff;
+#else
+#define _Cutoff 0.5
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+
+float4 main(float3 wnormal : TEXCOORD0, float2 uv : TEXCOORD1) : COLOR {
+    float a = tex2D(_MainTex, uv).a * _Color.a;
+    clip(a - _Cutoff);
+    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
+    return float4(n * 0.5 + 0.5, 0.25);
+}

@@ -1,0 +1,76 @@
+// Cleanroom FOV-independent Legacy Deferred PrePassFinal vertex program for PS Vita GXM.
+uniform float4 unity_ObjectToWorld[4];
+#if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
+uniform float4 unity_MatrixV[4];
+uniform float4 _CustomProjectionMatrix[4];
+#elif defined(HAS_unity_MatrixVP)
+uniform float4 unity_MatrixVP[4];
+#endif
+#ifdef HAS_unity_WorldToObject
+uniform float4 unity_WorldToObject[4];
+#endif
+#ifdef HAS__ProjectionParams
+uniform float4 _ProjectionParams;
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#endif
+
+void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR,
+          float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOORD1,
+          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0, out float4 o_screen : TEXCOORD1,
+          out float3 o_wnormal : TEXCOORD2, out float3 o_wpos : TEXCOORD3,
+          out float3 o_sh : TEXCOORD4, out float4 o_color : COLOR0) {
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+#if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
+    float4 v = unity_MatrixV[0] * w.x;
+    v = unity_MatrixV[1] * w.y + v;
+    v = unity_MatrixV[2] * w.z + v;
+    v = unity_MatrixV[3] * w.w + v;
+    float4 c = _CustomProjectionMatrix[0] * v.x;
+    c = _CustomProjectionMatrix[1] * v.y + c;
+    c = _CustomProjectionMatrix[2] * v.z + c;
+    c = _CustomProjectionMatrix[3] * v.w + c;
+#elif defined(HAS_unity_MatrixVP)
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+#else
+    float4 c = w;
+#endif
+    o_position = c;
+
+#ifdef HAS__ProjectionParams
+    float py = _ProjectionParams.x;
+#else
+    float py = -1.0;
+#endif
+    o_screen = float4(c.x * 0.5 + c.w * 0.5,
+                      c.y * (0.5 * py) + c.w * 0.5,
+                      c.z, c.w);
+
+#ifdef HAS__MainTex_ST
+    float2 main_uv = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
+#else
+    float2 main_uv = uv0;
+#endif
+    o_uv = float4(main_uv, uv1);
+
+#ifdef HAS_unity_WorldToObject
+    float3 wn = float3(dot(normal, unity_WorldToObject[0].xyz),
+                       dot(normal, unity_WorldToObject[1].xyz),
+                       dot(normal, unity_WorldToObject[2].xyz));
+#else
+    float3 wn = unity_ObjectToWorld[0].xyz * normal.x +
+                unity_ObjectToWorld[1].xyz * normal.y +
+                unity_ObjectToWorld[2].xyz * normal.z;
+#endif
+    o_wnormal = wn * rsqrt(max(dot(wn, wn), 1e-12));
+    o_wpos = w.xyz;
+    o_sh = float3(0.0, 0.0, 0.0);
+    o_color = color;
+}

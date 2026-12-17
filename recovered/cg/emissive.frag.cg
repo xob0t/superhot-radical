@@ -1,0 +1,24 @@
+// Cleanroom XULM/Emissive, Fallback Emission & Police beacon fragment program for PS Vita GXM.
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__HDRscale
+uniform float _HDRscale;
+#else
+#define _HDRscale 1.0
+#endif
+#ifdef HAS__Time
+uniform float4 _Time;
+#endif
+
+half4 main() : COLOR {
+    half scale = max((half)_HDRscale, half(1.0));
+#if defined(HAS__Time) && !defined(HAS__HDRscale)
+    half pulse = (half)(0.75 + 0.25 * sin(_Time.y * 8.0));
+    return half4((half3)_Color.rgb * pulse, (half)_Color.a);
+#else
+    return half4((half3)_Color.rgb * scale, (half)_Color.a);
+#endif
+}

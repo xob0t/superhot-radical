@@ -1,0 +1,78 @@
+// Cleanroom XULM/postprocess/ascii fragment program for PS Vita GXM.
+// Renders SUPERHOT's ASCII terminal grid from _CoordsTexture, _FontTexture,
+// _ForegroundColorTexture and _BackgroundColorTexture over _MainTex.
+uniform sampler2D _MainTex;
+uniform sampler2D _FontTexture;
+uniform sampler2D _CoordsTexture;
+uniform sampler2D _ForegroundColorTexture;
+uniform sampler2D _BackgroundColorTexture;
+
+#ifdef HAS__GlobalScreenWidth
+uniform float _GlobalScreenWidth;
+#else
+#define _GlobalScreenWidth 960.0
+#endif
+#ifdef HAS__GlobalScreenHeight
+uniform float _GlobalScreenHeight;
+#else
+#define _GlobalScreenHeight 544.0
+#endif
+#ifdef HAS__CharWidthOnScreen
+uniform float _CharWidthOnScreen;
+#else
+#define _CharWidthOnScreen 12.0
+#endif
+#ifdef HAS__CharHeightOnScreen
+uniform float _CharHeightOnScreen;
+#else
+#define _CharHeightOnScreen 20.0
+#endif
+#ifdef HAS__CharWidth
+uniform float _CharWidth;
+#else
+#define _CharWidth 16.0
+#endif
+#ifdef HAS__CharHeight
+uniform float _CharHeight;
+#else
+#define _CharHeight 16.0
+#endif
+#ifdef HAS__FontTexWidth
+uniform float _FontTexWidth;
+#else
+#define _FontTexWidth 256.0
+#endif
+#ifdef HAS__FontTexHeight
+uniform float _FontTexHeight;
+#else
+#define _FontTexHeight 256.0
+#endif
+#ifdef HAS__OverlayMode
+uniform float _OverlayMode;
+#else
+#define _OverlayMode 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float2 screen_px = uv * max(float2(_GlobalScreenWidth, _GlobalScreenHeight), float2(1.0, 1.0));
+    float2 cell_px = max(float2(_CharWidthOnScreen, _CharHeightOnScreen), float2(1.0, 1.0));
+    float2 cell_frac = frac(screen_px / cell_px);
+
+    float4 coord = tex2D(_CoordsTexture, uv);
+    float2 font_size = max(float2(_FontTexWidth, _FontTexHeight), float2(1.0, 1.0));
+    float2 glyph_uv = coord.rg + cell_frac * (float2(_CharWidth, _CharHeight) / font_size);
+
+    half4 glyph = (half4)tex2D(_FontTexture, glyph_uv);
+    half4 fg = (half4)tex2D(_ForegroundColorTexture, uv);
+    half4 bg = (half4)tex2D(_BackgroundColorTexture, uv);
+    half4 scene = (half4)tex2D(_MainTex, uv);
+
+    half mask = glyph.r * glyph.a;
+    if (_OverlayMode > 0.5) {
+        half3 col = lerp(scene.rgb, bg.rgb, bg.a);
+        col = lerp(col, fg.rgb, mask * fg.a);
+        return half4(col, saturate(bg.a + mask * fg.a));
+    }
+    half3 col = lerp(bg.rgb, fg.rgb, mask * fg.a);
+    return half4(col, half(1.0));
+}

@@ -1,0 +1,17 @@
+// Cleanroom XULM/postprocess/Fade fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__Power
+uniform float _Power;
+#else
+#define _Power 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 col = (half4)tex2D(_MainTex, uv);
+    return half4(lerp(col.rgb, (half3)_Color.rgb, (half)saturate(_Power)), col.a);
+}

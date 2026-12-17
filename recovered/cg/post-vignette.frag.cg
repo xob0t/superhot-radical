@@ -1,0 +1,18 @@
+// Cleanroom XULM/postprocess/Vignette from mask fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+uniform sampler2D _VignetteMask;
+#ifdef HAS__Power
+uniform float _Power;
+#else
+#define _Power 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 col = (half4)tex2D(_MainTex, uv);
+    half p = (half)saturate(_Power);
+    if (p > half(0.001)) {
+        half mask = (half)tex2D(_VignetteMask, uv).r;
+        col.rgb = lerp(col.rgb, col.rgb * mask, p);
+    }
+    return col;
+}

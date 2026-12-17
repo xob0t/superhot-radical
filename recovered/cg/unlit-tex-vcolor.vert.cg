@@ -1,0 +1,52 @@
+// Cleanroom unlit textured + vertex-colored vertex program for PS Vita GXM.
+#ifdef HAS_glstate_matrix_mvp
+uniform float4 glstate_matrix_mvp[4];
+#else
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#endif
+#ifdef HAS__AnimTextureFadeIn_ST
+uniform float4 _AnimTextureFadeIn_ST;
+#endif
+#ifdef HAS__AlphaMap_ST
+uniform float4 _AlphaMap_ST;
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#endif
+
+void main(float3 position : POSITION, float4 color : COLOR, float2 texcoord : TEXCOORD0,
+          out float4 o_position : POSITION, out float4 o_color : COLOR0, out float2 o_uv : TEXCOORD0) {
+#ifdef HAS_glstate_matrix_mvp
+    float4 c = glstate_matrix_mvp[0] * position.x;
+    c = glstate_matrix_mvp[1] * position.y + c;
+    c = glstate_matrix_mvp[2] * position.z + c;
+    o_position = c + glstate_matrix_mvp[3];
+#else
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    o_position = unity_MatrixVP[3] * w.w + c;
+#endif
+#ifdef HAS__Color
+    o_color = color * _Color;
+#else
+    o_color = color;
+#endif
+#ifdef HAS__MainTex_ST
+    o_uv = texcoord * _MainTex_ST.xy + _MainTex_ST.zw;
+#elif defined(HAS__AnimTextureFadeIn_ST)
+    o_uv = texcoord * _AnimTextureFadeIn_ST.xy + _AnimTextureFadeIn_ST.zw;
+#elif defined(HAS__AlphaMap_ST)
+    o_uv = texcoord * _AlphaMap_ST.xy + _AlphaMap_ST.zw;
+#else
+    o_uv = texcoord;
+#endif
+}

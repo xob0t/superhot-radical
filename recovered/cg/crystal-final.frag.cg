@@ -1,0 +1,127 @@
+// Cleanroom XULM/Generic Crystal 0.8 postbeta & fovindepepndent PrePassFinal fragment program for PS Vita GXM.
+// Renders SUPERHOT's iconic faceted red crystal enemies and glossy black weapons/objects using
+// _Color, _EmissionColor, _LightBuffer, specular highlights, Fresnel rim, and procedural studio reflections
+// (no samplerCUBE required on GXM).
+uniform sampler2D _MainTex;
+uniform sampler2D _LightBuffer;
+
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(0.85, 0.08, 0.08, 1.0)
+#endif
+#ifdef HAS__EmissionColor
+uniform float4 _EmissionColor;
+#else
+#define _EmissionColor float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__AlbedoPower
+uniform float _AlbedoPower;
+#else
+#define _AlbedoPower 1.0
+#endif
+#ifdef HAS__ReceivedLightPower
+uniform float _ReceivedLightPower;
+#else
+#define _ReceivedLightPower 1.0
+#endif
+#ifdef HAS__SpecColor
+uniform float4 _SpecColor;
+#else
+#define _SpecColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__SpecularPower
+uniform float _SpecularPower;
+#else
+#define _SpecularPower 0.6
+#endif
+#ifdef HAS__SuperSpecColor
+uniform float4 _SuperSpecColor;
+#else
+#define _SuperSpecColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__SuperSpecularPower
+uniform float _SuperSpecularPower;
+#else
+#define _SuperSpecularPower 0.4
+#endif
+#ifdef HAS__PrimaryRimColor
+uniform float4 _PrimaryRimColor;
+#else
+#define _PrimaryRimColor float4(1.0, 0.35, 0.35, 1.0)
+#endif
+#ifdef HAS__RimPower
+uniform float _RimPower;
+#else
+#define _RimPower 0.4
+#endif
+#ifdef HAS__ReflectionPower
+uniform float _ReflectionPower;
+#else
+#define _ReflectionPower 0.35
+#endif
+#ifdef HAS__Focus
+uniform float _Focus;
+#else
+#define _Focus 0.0
+#endif
+#ifdef HAS__FinalValueClamp
+uniform float _FinalValueClamp;
+#else
+#define _FinalValueClamp 0.0
+#endif
+#ifdef HAS__WorldSpaceCameraPos
+uniform float3 _WorldSpaceCameraPos;
+#else
+#define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
+#endif
+
+half4 main(float4 uv : TEXCOORD0, float4 screen_pos : TEXCOORD1, float3 wnormal : TEXCOORD2,
+           float3 wpos : TEXCOORD3, float3 sh : TEXCOORD4, half4 color : COLOR0) : COLOR {
+    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
+    float3 to_eye = _WorldSpaceCameraPos - wpos;
+    float3 v = to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-12));
+    float ndotv = saturate(dot(n, v));
+
+    float2 screen_uv = screen_pos.xy / max(screen_pos.w, 1e-5);
+    half4 lb = (half4)tex2D(_LightBuffer, screen_uv);
+#ifndef UNITY_HDR_ON
+    lb = -log2(max(lb, half4(1e-4, 1e-4, 1e-4, 1e-4)));
+#endif
+
+    // Procedural faceted studio reflection (overhead skylight + sharp horizon glint) without cubemap lookup.
+    float3 r = reflect(-v, n);
+    half sky_band = (half)saturate(r.y * 0.65 + 0.45);
+    half glint = (half)pow(max(saturate(r.y * 0.8 + abs(r.x) * 0.35), 1e-4), 5.0);
+    half env = half(0.18) + half(0.45) * sky_band + half(0.65) * glint;
+
+    half3 tex_rgb = (half3)tex2D(_MainTex, uv.xy).rgb;
+    half3 base_col = (half3)_Color.rgb * tex_rgb;
+    half albedo_scale = max((half)_AlbedoPower, half(0.15));
+    half light_scale = max((half)_ReceivedLightPower, half(0.25));
+
+    // Faceted key shading so low-poly crystal planes stay crisp even under flat lighting.
+    half facet_key = half(0.26) + half(0.24) * (half)saturate(dot(n, float3(0.35, 0.82, 0.45))) +
+                     half(0.10) * (half)ndotv;
+    half3 diff = base_col * albedo_scale * (lb.rgb * light_scale + half3(facet_key, facet_key, facet_key));
+
+    half spec_s = lb.a;
+    half super_s = (half)pow(max((float)spec_s, 1e-4), 3.0);
+    half3 spec = (half3)_SpecColor.rgb * spec_s * (half)max(_SpecularPower, 0.0) +
+                 (half3)_SuperSpecColor.rgb * super_s * (half)max(_SuperSpecularPower, 0.0);
+
+    half rim = (half)pow(max(1.0 - ndotv, 1e-4), 2.5);
+    half3 rim_col = (half3)_PrimaryRimColor.rgb * rim * (half)saturate(_RimPower);
+
+    half3 refl_tint = lerp(base_col, half3(0.95, 0.96, 1.0), half(0.55));
+    half3 refl = refl_tint * env * (half)saturate(_ReflectionPower) * half(0.65);
+
+    half3 focus_add = half3(0.22, 0.22, 0.22) * (half)saturate(_Focus);
+    half3 col = diff + (half3)_EmissionColor.rgb + spec + refl + rim_col + focus_add;
+
+    if (_FinalValueClamp > 0.01) {
+        half lim = (half)_FinalValueClamp;
+        col = min(col, half3(lim, lim, lim));
+    }
+    return half4(col, half(1.0));
+}

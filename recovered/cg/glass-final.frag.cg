@@ -1,0 +1,44 @@
+// Cleanroom XULM/FINAL Glass XULM 2.5 PrePassFinal fragment program for PS Vita GXM.
+#ifdef HAS__ReflectionPower
+uniform float _ReflectionPower;
+#else
+#define _ReflectionPower 0.5
+#endif
+#ifdef HAS__DefaultReflectionPower
+uniform float _DefaultReflectionPower;
+#else
+#define _DefaultReflectionPower 0.2
+#endif
+#ifdef HAS__RimPower
+uniform float _RimPower;
+#else
+#define _RimPower 0.4
+#endif
+#ifdef HAS__BlikPower
+uniform float _BlikPower;
+#else
+#define _BlikPower 0.5
+#endif
+#ifdef HAS__WorldSpaceCameraPos
+uniform float3 _WorldSpaceCameraPos;
+#else
+#define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
+#endif
+
+half4 main(float4 uv : TEXCOORD0, float4 screen_pos : TEXCOORD1, float3 wnormal : TEXCOORD2,
+           float3 wpos : TEXCOORD3, float3 sh : TEXCOORD4, half4 color : COLOR0) : COLOR {
+    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
+    float3 to_eye = _WorldSpaceCameraPos - wpos;
+    float3 v = to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-12));
+    float ndotv = abs(dot(n, v));
+
+    float3 r = reflect(-v, n);
+    half fresnel = (half)pow(max(1.0 - ndotv, 1e-4), 2.5);
+    half streak = (half)pow(max(saturate(abs(r.x * 0.6 + r.y * 0.8)), 1e-4), 8.0);
+
+    half refl = (half)saturate(_DefaultReflectionPower) * half(0.18) +
+                fresnel * (half)saturate(max(_ReflectionPower, _RimPower)) * half(0.45) +
+                streak * (half)saturate(_BlikPower) * half(0.55);
+    half3 col = half3(0.88, 0.94, 1.0) * refl;
+    return half4(col, saturate(refl));
+}

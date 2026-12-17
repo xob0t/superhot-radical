@@ -1,0 +1,82 @@
+// Cleanroom Typogenic/Unlit Font SDF fragment program for PS Vita GXM.
+// Supports smooth SDF alpha threshold, optional outline (OUTLINED_ON),
+// glow (GLOW_ON), and global colour multiplier (GLOBAL_MULTIPLIER_ON).
+uniform sampler2D _MainTex;
+
+#ifdef HAS__Smoothness
+uniform float _Smoothness;
+#else
+#define _Smoothness 0.08
+#endif
+#ifdef HAS__Thickness
+uniform float _Thickness;
+#else
+#define _Thickness 0.5
+#endif
+#ifdef OUTLINED_ON
+#ifdef HAS__OutlineColor
+uniform float4 _OutlineColor;
+#else
+#define _OutlineColor float4(0.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__OutlineThickness
+uniform float _OutlineThickness;
+#else
+#define _OutlineThickness 0.1
+#endif
+#endif
+#ifdef GLOW_ON
+#ifdef HAS__GlowColor
+uniform float4 _GlowColor;
+#else
+#define _GlowColor float4(1.0, 1.0, 1.0, 0.5)
+#endif
+#ifdef HAS__GlowStart
+uniform float _GlowStart;
+#else
+#define _GlowStart 0.5
+#endif
+#ifdef HAS__GlowEnd
+uniform float _GlowEnd;
+#else
+#define _GlowEnd 0.1
+#endif
+#endif
+#ifdef GLOBAL_MULTIPLIER_ON
+#ifdef HAS__GlobalMultiplierColor
+uniform float4 _GlobalMultiplierColor;
+#else
+#define _GlobalMultiplierColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    float dist = tex2D(_MainTex, uv).a;
+    float sm = max(_Smoothness, 0.001);
+    float edge = 1.0 - _Thickness;
+    float face_a = smoothstep(edge - sm, edge + sm, dist);
+
+    half4 col = half4(color.rgb, color.a * (half)face_a);
+
+#ifdef OUTLINED_ON
+    float out_edge = edge - _OutlineThickness;
+    float out_a = smoothstep(out_edge - sm, out_edge + sm, dist);
+    half3 out_rgb = (half3)_OutlineColor.rgb;
+    col.rgb = lerp(out_rgb, color.rgb, (half)face_a);
+    col.a = max(col.a, color.a * (half)(out_a * _OutlineColor.a));
+#endif
+
+#ifdef GLOW_ON
+    float glow_lo = min(_GlowEnd, _GlowStart);
+    float glow_hi = max(_GlowEnd, _GlowStart) + 1e-4;
+    float glow = smoothstep(glow_lo, glow_hi, dist) * (1.0 - face_a);
+    half ga = (half)(glow * _GlowColor.a);
+    col.rgb = lerp(col.rgb, (half3)_GlowColor.rgb, ga);
+    col.a = max(col.a, color.a * ga);
+#endif
+
+#ifdef GLOBAL_MULTIPLIER_ON
+    col *= (half4)_GlobalMultiplierColor;
+#endif
+    return col;
+}

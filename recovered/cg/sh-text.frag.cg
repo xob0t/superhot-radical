@@ -1,0 +1,7 @@
+// Cleanroom SH/Text Shader fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half a = (half)tex2D(_MainTex, uv).a;
+    return half4(color.rgb, color.a * a);
+}

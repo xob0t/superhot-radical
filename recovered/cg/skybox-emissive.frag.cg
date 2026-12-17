@@ -1,0 +1,31 @@
+// Cleanroom XULM/Skybox (emission) fragment program for PS Vita GXM.
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(0.92, 0.93, 0.95, 1.0)
+#endif
+#ifdef HAS__EmissionPower
+uniform float _EmissionPower;
+#else
+#define _EmissionPower 1.0
+#endif
+#ifdef HAS__GlobalOverrideSkybox
+uniform float _GlobalOverrideSkybox;
+#else
+#define _GlobalOverrideSkybox 0.0
+#endif
+#ifdef HAS__GlobalOverrideSkyboxColor
+uniform float4 _GlobalOverrideSkyboxColor;
+#else
+#define _GlobalOverrideSkyboxColor float4(0.92, 0.93, 0.95, 1.0)
+#endif
+
+half4 main(float3 dir : TEXCOORD0) : COLOR {
+    float3 d = dir * rsqrt(max(dot(dir, dir), 1e-12));
+    half3 sky = (half3)_Color.rgb * max((half)_EmissionPower, half(1.0));
+    if (_GlobalOverrideSkybox > 0.5) {
+        sky = (half3)_GlobalOverrideSkyboxColor.rgb;
+    }
+    half grad = lerp(half(0.92), half(1.04), (half)saturate(d.y * 0.5 + 0.5));
+    return half4(saturate(sky * grad), half(1.0));
+}

@@ -1,0 +1,116 @@
+// Cleanroom Legacy Deferred PrePassFinal vertex program for PS Vita GXM.
+// Computes clip position, ComputeScreenPos for _LightBuffer sampling, main + lightmap UVs,
+// world normal, world position, vertex colour, and SH ambient.
+uniform float4 unity_ObjectToWorld[4];
+#ifdef HAS_glstate_matrix_mvp
+uniform float4 glstate_matrix_mvp[4];
+#else
+uniform float4 unity_MatrixVP[4];
+#endif
+#ifdef HAS_unity_WorldToObject
+uniform float4 unity_WorldToObject[4];
+#endif
+#ifdef HAS__ProjectionParams
+uniform float4 _ProjectionParams;
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#endif
+#ifdef HAS__AnimTextureFadeIn_ST
+uniform float4 _AnimTextureFadeIn_ST;
+#endif
+#ifdef HAS_unity_LightmapST
+uniform float4 unity_LightmapST;
+#endif
+#ifdef HAS_unity_SHAr
+uniform float4 unity_SHAr;
+uniform float4 unity_SHAg;
+uniform float4 unity_SHAb;
+#endif
+#ifdef HAS_unity_SHBr
+uniform float4 unity_SHBr;
+uniform float4 unity_SHBg;
+uniform float4 unity_SHBb;
+#endif
+#ifdef HAS_unity_SHC
+uniform float4 unity_SHC;
+#endif
+
+void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR,
+          float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOORD1,
+          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0, out float4 o_screen : TEXCOORD1,
+          out float3 o_wnormal : TEXCOORD2, out float3 o_wpos : TEXCOORD3,
+          out float3 o_sh : TEXCOORD4, out float4 o_color : COLOR0) {
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+#ifdef HAS_glstate_matrix_mvp
+    float4 c = glstate_matrix_mvp[0] * position.x;
+    c = glstate_matrix_mvp[1] * position.y + c;
+    c = glstate_matrix_mvp[2] * position.z + c;
+    c = c + glstate_matrix_mvp[3];
+#else
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+#endif
+    o_position = c;
+
+#ifdef HAS__ProjectionParams
+    float py = _ProjectionParams.x;
+#else
+    float py = -1.0;
+#endif
+    o_screen = float4(c.x * 0.5 + c.w * 0.5,
+                      c.y * (0.5 * py) + c.w * 0.5,
+                      c.z, c.w);
+
+#ifdef HAS__MainTex_ST
+    float2 main_uv = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
+#elif defined(HAS__AnimTextureFadeIn_ST)
+    float2 main_uv = uv0 * _AnimTextureFadeIn_ST.xy + _AnimTextureFadeIn_ST.zw;
+#else
+    float2 main_uv = uv0;
+#endif
+#ifdef HAS_unity_LightmapST
+    float2 lm_uv = uv1 * unity_LightmapST.xy + unity_LightmapST.zw;
+#else
+    float2 lm_uv = uv1;
+#endif
+    o_uv = float4(main_uv, lm_uv);
+
+#ifdef HAS_unity_WorldToObject
+    float3 wn = float3(dot(normal, unity_WorldToObject[0].xyz),
+                       dot(normal, unity_WorldToObject[1].xyz),
+                       dot(normal, unity_WorldToObject[2].xyz));
+#else
+    float3 wn = unity_ObjectToWorld[0].xyz * normal.x +
+                unity_ObjectToWorld[1].xyz * normal.y +
+                unity_ObjectToWorld[2].xyz * normal.z;
+#endif
+    wn *= rsqrt(max(dot(wn, wn), 1e-12));
+    o_wnormal = wn;
+    o_wpos = w.xyz;
+    o_color = color;
+
+    float3 sh = float3(0.0, 0.0, 0.0);
+#if defined(HAS_unity_SHAr) || defined(HAS_unity_SHBr) || defined(HAS_unity_SHC)
+    float3 sh_sum = float3(0.0, 0.0, 0.0);
+    float4 n4 = float4(wn, 1.0);
+#ifdef HAS_unity_SHAr
+    sh_sum += float3(dot(unity_SHAr, n4), dot(unity_SHAg, n4), dot(unity_SHAb, n4));
+#endif
+#ifdef HAS_unity_SHBr
+    float4 vB = n4.xyzz * n4.yzzx;
+    sh_sum += float3(dot(unity_SHBr, vB), dot(unity_SHBg, vB), dot(unity_SHBb, vB));
+#endif
+#ifdef HAS_unity_SHC
+    sh_sum += unity_SHC.rgb * (wn.x * wn.x - wn.y * wn.y);
+#endif
+    float3 sh_lin = max(sh_sum, float3(1e-6, 1e-6, 1e-6));
+    sh = max(1.055 * pow(sh_lin, float3(0.416666667, 0.416666667, 0.416666667)) - 0.055, float3(0.0, 0.0, 0.0));
+#endif
+    o_sh = sh;
+}

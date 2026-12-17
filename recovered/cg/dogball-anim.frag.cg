@@ -1,0 +1,19 @@
+// Cleanroom XULM/Dogball - animated 0.1b pod eksplozje też fragment program for PS Vita GXM.
+uniform sampler2D _AnimTextureFadeIn;
+#ifdef HAS__Cutoff
+uniform float _Cutoff;
+#else
+#define _Cutoff 0.5
+#endif
+#ifdef HAS__HDRScale
+uniform float _HDRScale;
+#else
+#define _HDRScale 1.0
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half4 tex = (half4)tex2D(_AnimTextureFadeIn, uv);
+    clip(tex.a - (half)_Cutoff);
+    half scale = max((half)_HDRScale, half(1.0));
+    return half4(tex.rgb * color.rgb * scale, half(1.0));
+}

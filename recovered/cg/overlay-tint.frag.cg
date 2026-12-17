@@ -1,0 +1,11 @@
+// Cleanroom SUPERHOT/Overlay/* tinted texture fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__MainColor
+uniform float4 _MainColor;
+#else
+#define _MainColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    return (half4)tex2D(_MainTex, uv) * (half4)_MainColor * color;
+}
