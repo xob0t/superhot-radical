@@ -33,8 +33,8 @@ half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
     float total = nx * ny;
     float raw_frame = floor(max((_GlobalUnscaledTime + _TimeOffset) * _PlaybackSpeed, 0.0));
     float frame = floor(frac(raw_frame / total) * total + 0.001);
-    float col = floor(frac(frame / nx) * nx + 0.001);
-    float row = floor(frame / nx);
-    float2 cell_uv = (uv + float2(col, ny - 1.0 - row)) / float2(nx, ny);
+    float cell_col = floor(frac(frame / nx) * nx + 0.001);
+    float cell_row = floor(frame / nx);
+    float2 cell_uv = (uv + float2(cell_col, ny - 1.0 - cell_row)) / float2(nx, ny);
     return (half4)tex2D(_MainTex, cell_uv) * color;
 }
