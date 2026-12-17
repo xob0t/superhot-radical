@@ -1,7 +1,11 @@
 // Cleanroom XULM/Concrete AlphaBlend 0.2 ForwardBase fragment program for PS Vita GXM.
 uniform sampler2D _GlobalConcretePoreAlbedoTexture;
+uniform sampler2D _GlobalFogGradientTexture;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
+#ifdef DIRLIGHTMAP_COMBINED
+uniform sampler2D unity_LightmapInd;
+#endif
 #ifdef HAS_unity_Lightmap_HDR
 uniform float4 unity_Lightmap_HDR;
 #endif
@@ -16,24 +20,96 @@ uniform float4 _LightColor0;
 #else
 #define _LightColor0 float4(0.8, 0.8, 0.8, 1.0)
 #endif
+#ifdef HAS__GlobalConcreteAlbedo
+uniform float4 _GlobalConcreteAlbedo;
+#endif
+#ifdef HAS__LightLocalAmbient
+uniform float4 _LightLocalAmbient;
+#endif
+#ifdef HAS__LightLocalAmbientExtra
+uniform float4 _LightLocalAmbientExtra;
+#endif
+#ifdef HAS__LightLocalMinusAmbient
+uniform float4 _LightLocalMinusAmbient;
+#endif
+#ifdef HAS__WorldSpaceCameraPos
+uniform float3 _WorldSpaceCameraPos;
+#endif
+#ifdef HAS__GlobalIsScreenshot
+uniform float _GlobalIsScreenshot;
+#endif
+#ifdef HAS__LocalShowFog
+uniform float _LocalShowFog;
+#endif
+#ifdef HAS__LocalFogColor
+uniform float4 _LocalFogColor;
+#endif
+#ifdef HAS__LocalFogScale
+uniform float _LocalFogScale;
+#endif
+#ifdef HAS__LocalFogPower
+uniform float _LocalFogPower;
+#endif
 
 half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXCOORD2,
            float3 sh : TEXCOORD3, half4 color : COLOR0) : COLOR {
     half4 tex = (half4)tex2D(_GlobalConcretePoreAlbedoTexture, uv.xy);
     float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
-    half hemi = (half)(n.y * 0.5 + 0.5);
 #ifdef LIGHTMAP_ON
-    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv.zw);
+    float4 lm_raw = tex2D(unity_Lightmap, uv.zw);
 #ifdef HAS_unity_Lightmap_HDR
-    half3 lit = ((half)unity_Lightmap_HDR.x * lm_raw.a) * lm_raw.rgb + half3(0.10, 0.10, 0.11);
+    float3 lit = lm_raw.rgb * (lm_raw.a * unity_Lightmap_HDR.x);
 #else
-    half3 lit = (half(5.0) * lm_raw.a) * lm_raw.rgb + half3(0.10, 0.10, 0.11);
+    float3 lit = lm_raw.rgb * (lm_raw.a * 5.0);
+#endif
+#ifdef DIRLIGHTMAP_COMBINED
+    float4 lm_dir = tex2D(unity_LightmapInd, uv.zw);
+    lit = lit * (dot(n, lm_dir.xyz - float3(0.5, 0.5, 0.5)) + 0.5) / max(lm_dir.w, 1e-4);
 #endif
 #else
     float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
-    half ndl = (half)saturate(dot(n, ldir));
-    half3 amb = lerp(half3(0.55, 0.56, 0.58), half3(0.85, 0.86, 0.88), hemi);
-    half3 lit = (half3)_LightColor0.rgb * ndl + max((half3)sh, amb);
+    float ndl = saturate(dot(n, ldir));
+    float3 lit = _LightColor0.rgb * ndl + sh;
 #endif
-    return half4(saturate(tex.rgb * color.rgb * lit), color.a * tex.a);
+
+#ifdef HAS__LightLocalAmbient
+    lit += _LightLocalAmbient.rgb * (_LightLocalAmbient.a * 3.0);
+#endif
+#ifdef HAS__LightLocalAmbientExtra
+    lit += _LightLocalAmbientExtra.rgb * (_LightLocalAmbientExtra.a * 5.0);
+#endif
+#ifdef HAS__LightLocalMinusAmbient
+    lit -= _LightLocalMinusAmbient.rgb * (_LightLocalMinusAmbient.a * 3.0);
+#endif
+
+#ifdef HAS__GlobalConcreteAlbedo
+    half3 base_alb = (half3)_GlobalConcreteAlbedo.rgb;
+#else
+    half3 base_alb = half3(1.0, 1.0, 1.0);
+#endif
+    float3 col = (float3)(tex.rgb * color.rgb * base_alb) * lit;
+
+#if defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor) && defined(HAS__WorldSpaceCameraPos)
+    float show_fog = (abs(_LocalShowFog) > 0.0) ? 1.0 : 0.0;
+#ifdef HAS__GlobalIsScreenshot
+    if (abs(_GlobalIsScreenshot) > 0.0) {
+        show_fog = 1.0;
+    }
+#endif
+    float dist = length(wpos - _WorldSpaceCameraPos);
+#ifdef HAS__LocalFogScale
+    float fscale = max(_LocalFogScale, 1e-4);
+#else
+    float fscale = 100.0;
+#endif
+#ifdef HAS__LocalFogPower
+    float fpow = _LocalFogPower;
+#else
+    float fpow = 1.0;
+#endif
+    float fog_u = saturate(dist / fscale);
+    float fog_w = (float)tex2D(_GlobalFogGradientTexture, float2(fog_u, 0.5)).r * fpow * show_fog;
+    col = lerp(col, _LocalFogColor.rgb, fog_w);
+#endif
+    return half4((half3)col, color.a * tex.a);
 }

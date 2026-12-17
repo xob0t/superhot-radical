@@ -1,4 +1,29 @@
 // Cleanroom XULM/Skybox (emission) fragment program for PS Vita GXM.
+#ifdef HAS__GlobalUnscaledTime
+uniform float _GlobalUnscaledTime;
+#else
+#define _GlobalUnscaledTime 0.0
+#endif
+#ifdef HAS__GlobalIsEditor
+uniform float _GlobalIsEditor;
+#else
+#define _GlobalIsEditor 0.0
+#endif
+#ifdef HAS__GlobalIsScreenshot
+uniform float _GlobalIsScreenshot;
+#else
+#define _GlobalIsScreenshot 0.0
+#endif
+#ifdef HAS__GlobalRegularPassPower
+uniform float _GlobalRegularPassPower;
+#else
+#define _GlobalRegularPassPower 1.0
+#endif
+#ifdef HAS__GlobalPrototypePassPower
+uniform float _GlobalPrototypePassPower;
+#else
+#define _GlobalPrototypePassPower 0.0
+#endif
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
@@ -21,11 +46,10 @@ uniform float4 _GlobalOverrideSkyboxColor;
 #endif
 
 half4 main(float3 dir : TEXCOORD0) : COLOR {
-    float3 d = dir * rsqrt(max(dot(dir, dir), 1e-12));
-    half3 sky = (half3)_Color.rgb * max((half)_EmissionPower, half(1.0));
-    if (_GlobalOverrideSkybox > 0.5) {
-        sky = (half3)_GlobalOverrideSkyboxColor.rgb;
-    }
-    half grad = lerp(half(0.92), half(1.04), (half)saturate(d.y * 0.5 + 0.5));
-    return half4(saturate(sky * grad), half(1.0));
+    float pulse = sin(_GlobalUnscaledTime) * 0.05 + 1.0;
+    float3 sky = (_Color.rgb * _EmissionPower * pulse) * _GlobalRegularPassPower +
+                 float3(_GlobalPrototypePassPower * 0.3, _GlobalPrototypePassPower * 0.3, _GlobalPrototypePassPower * 0.3);
+    sky = lerp(sky, _GlobalOverrideSkyboxColor.rgb, _GlobalOverrideSkybox);
+    float active = (abs(1.0 - _GlobalIsEditor) > 0.0 || abs(_GlobalIsScreenshot) > 0.0) ? 1.0 : 0.0;
+    return half4((half3)(sky * active), half(0.0));
 }
