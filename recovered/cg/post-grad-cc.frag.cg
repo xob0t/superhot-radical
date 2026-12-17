@@ -12,19 +12,29 @@ uniform float _DarknessTexturePower;
 #else
 #define _DarknessTexturePower 0.0
 #endif
+#ifdef HAS__FullScreenPower
+uniform float _FullScreenPower;
+#else
+#define _FullScreenPower 0.0
+#endif
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
-    half4 col = (half4)tex2D(_MainTex, uv);
+    half4 orig = (half4)tex2D(_MainTex, uv);
+    half3 sat_orig = saturate(orig.rgb);
+    half avg = (sat_orig.r + sat_orig.g + sat_orig.b) * half(0.333333);
+    half3 grad = (half3)tex2D(_GradientMap, float2(float(avg), 0.5)).rgb;
+
+    half fsp = (half)_FullScreenPower;
+    half fsp_sat = saturate(fsp);
+    half3 col = sat_orig * (half(1.0) - fsp_sat) + (grad * fsp) * fsp_sat;
+
+    half3 dark = (half3)tex2D(_DarknessTexture, uv).rgb;
+    half dp = (half)saturate(_DarknessTexturePower * 1.5);
+    col = col * (half(1.0) - dp) + saturate(col * dark) * dp;
+
+    half hdr_keep = half(1.0) - (half)saturate(_DarknessTexturePower * 1.5 + _FullScreenPower);
+    col = col + max(orig.rgb - half3(1.0, 1.0, 1.0), half3(0.0, 0.0, 0.0)) * hdr_keep;
+
     half p = (half)saturate(_Power);
-    if (p > half(0.001)) {
-        half lum = saturate(dot(col.rgb, half3(0.299, 0.587, 0.114)));
-        half3 grad = (half3)tex2D(_GradientMap, float2(float(lum), 0.5)).rgb;
-        col.rgb = lerp(col.rgb, grad, p);
-    }
-    half dp = (half)saturate(_DarknessTexturePower);
-    if (dp > half(0.001)) {
-        half dark = (half)tex2D(_DarknessTexture, uv).r;
-        col.rgb *= lerp(half(1.0), dark, dp);
-    }
-    return col;
+    return half4(lerp(orig.rgb, col, p), orig.a);
 }

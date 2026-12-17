@@ -161,6 +161,7 @@
         "StringCompat",
         "VitaTunnelsLazy",
         "VitaInput",
+        "VitaPostFX",
         "ReflectionPreserve"
       ],
       "forbid": [
@@ -179,6 +180,7 @@
       "passes": [
         "Platform",
         "JsonAot",
+        "VitaPostFX",
         "ReflectionPreserve"
       ],
       "forbid_native": [

@@ -1,6 +1,7 @@
 // Cleanroom XULM/postprocess/ascii fragment program for PS Vita GXM.
-// Renders SUPERHOT's ASCII terminal grid from _CoordsTexture, _FontTexture,
-// _ForegroundColorTexture and _BackgroundColorTexture over _MainTex.
+// Renders SUPERHOT's ASCII terminal grid from _CoordsTexture (FG in .rg, BG in .ba),
+// _FontTexture (alpha glyph mask, top-down V), _ForegroundColorTexture and
+// _BackgroundColorTexture over _MainTex, preserving transparent alpha when empty.
 uniform sampler2D _MainTex;
 uniform sampler2D _FontTexture;
 uniform sampler2D _CoordsTexture;
@@ -25,7 +26,7 @@ uniform float _CharWidthOnScreen;
 #ifdef HAS__CharHeightOnScreen
 uniform float _CharHeightOnScreen;
 #else
-#define _CharHeightOnScreen 20.0
+#define _CharHeightOnScreen 22.666667
 #endif
 #ifdef HAS__CharWidth
 uniform float _CharWidth;
@@ -54,25 +55,44 @@ uniform float _OverlayMode;
 #endif
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
-    float2 screen_px = uv * max(float2(_GlobalScreenWidth, _GlobalScreenHeight), float2(1.0, 1.0));
-    float2 cell_px = max(float2(_CharWidthOnScreen, _CharHeightOnScreen), float2(1.0, 1.0));
-    float2 cell_frac = frac(screen_px / cell_px);
+    float2 ascii_uv = (uv - float2(0.5, 0.5)) * float2(1.574999, 1.184210) + float2(0.5, 0.5);
 
-    float4 coord = tex2D(_CoordsTexture, uv);
-    float2 font_size = max(float2(_FontTexWidth, _FontTexHeight), float2(1.0, 1.0));
-    float2 glyph_uv = coord.rg + cell_frac * (float2(_CharWidth, _CharHeight) / font_size);
+    float2 screen_sz = max(float2(_GlobalScreenWidth, _GlobalScreenHeight), float2(1.0, 1.0));
+    float2 char_scr = max(float2(_CharWidthOnScreen, _CharHeightOnScreen), float2(1.0, 1.0));
+    float2 font_sz = max(float2(_FontTexWidth, _FontTexHeight), float2(1.0, 1.0));
 
-    half4 glyph = (half4)tex2D(_FontTexture, glyph_uv);
-    half4 fg = (half4)tex2D(_ForegroundColorTexture, uv);
-    half4 bg = (half4)tex2D(_BackgroundColorTexture, uv);
+    float2 grid_in = float2(ascii_uv.x, 1.0 - ascii_uv.y);
+    float2 cells = screen_sz / char_scr;
+    float2 cell_pos = grid_in * cells;
+    float2 cell_idx = floor(cell_pos);
+    float2 cell_frac = cell_pos - cell_idx;
+
+    float2 grid_uv = (cell_idx * char_scr) / screen_sz;
+    float2 glyph_off = (cell_frac * float2(_CharWidth, _CharHeight)) / font_sz;
+
+    float4 coords = tex2D(_CoordsTexture, grid_uv);
+    float2 fg_uv = coords.rg + glyph_off;
+    float2 bg_uv = coords.ba + glyph_off;
+    fg_uv.y = 1.0 - fg_uv.y;
+    bg_uv.y = 1.0 - bg_uv.y;
+
+    half fg_mask = (half)tex2D(_FontTexture, fg_uv).a;
+    half bg_mask = (half)tex2D(_FontTexture, bg_uv).a;
+    half4 fg_col = (half4)tex2D(_ForegroundColorTexture, grid_uv);
+    half4 bg_col = (half4)tex2D(_BackgroundColorTexture, grid_uv);
+
+    half3 glyph_rgb = (bg_mask * bg_col.rgb) * (half(1.0) - fg_mask) + fg_col.rgb * fg_mask;
+    half glyph_cov = fg_mask + bg_mask;
+    half fg_alpha = fg_col.a;
+
+    half inside = (half)(step(0.0, ascii_uv.x) * step(ascii_uv.x, 1.0) *
+                         step(0.0, ascii_uv.y) * step(ascii_uv.y, 1.0));
+    glyph_rgb = glyph_rgb * inside;
+    glyph_cov = glyph_cov * inside;
+    fg_alpha = lerp(half(1.0), fg_alpha, inside);
+
     half4 scene = (half4)tex2D(_MainTex, uv);
-
-    half mask = glyph.r * glyph.a;
-    if (_OverlayMode > 0.5) {
-        half3 col = lerp(scene.rgb, bg.rgb, bg.a);
-        col = lerp(col, fg.rgb, mask * fg.a);
-        return half4(col, saturate(bg.a + mask * fg.a));
-    }
-    half3 col = lerp(bg.rgb, fg.rgb, mask * fg.a);
-    return half4(col, half(1.0));
+    half ov = (half)step(0.5, _OverlayMode);
+    half out_alpha = lerp(glyph_cov * fg_alpha + scene.a, fg_alpha, ov);
+    return half4(glyph_rgb * out_alpha + scene.rgb, out_alpha);
 }
