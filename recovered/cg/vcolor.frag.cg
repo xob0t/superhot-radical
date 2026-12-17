@@ -1,0 +1,4 @@
+// Cleanroom vertex-colour fragment program (ProBuilder/UnlitVertexColor) for PS Vita GXM.
+half4 main(half4 color : COLOR0) : COLOR {
+    return color;
+}

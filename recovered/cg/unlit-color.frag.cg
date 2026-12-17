@@ -1,0 +1,10 @@
+// Cleanroom solid unlit colour fragment program (XULM/Unlit 2-sided) for PS Vita GXM.
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+
+half4 main() : COLOR {
+    return (half4)_Color;
+}

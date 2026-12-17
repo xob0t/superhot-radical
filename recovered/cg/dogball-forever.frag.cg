@@ -1,0 +1,13 @@
+// Cleanroom XULM/Dogball - forever 0.1 fragment program for PS Vita GXM (no GrabPass required).
+uniform sampler2D _AlphaMap;
+#ifdef HAS__ExtraPower
+uniform float _ExtraPower;
+#else
+#define _ExtraPower 1.0
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half a = (half)tex2D(_AlphaMap, uv).r * color.a;
+    half3 rgb = color.rgb * max((half)_ExtraPower, half(0.5));
+    return half4(rgb, saturate(a));
+}

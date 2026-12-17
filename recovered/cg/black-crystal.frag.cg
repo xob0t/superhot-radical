@@ -1,0 +1,46 @@
+// Cleanroom XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT fragment program.
+// Renders SUPERHOT's iconic matte-black faceted player hands and held weapons with crisp studio
+// reflections and Fresnel rim highlights (no samplerCUBE required on GXM).
+#ifdef HAS__WorldSpaceCameraPos
+uniform float3 _WorldSpaceCameraPos;
+#else
+#define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
+#endif
+#ifdef HAS__WorldSpaceLightPos0
+uniform float4 _WorldSpaceLightPos0;
+#else
+#define _WorldSpaceLightPos0 float4(0.3, 0.85, 0.4, 0.0)
+#endif
+#ifdef HAS__Focus
+uniform float _Focus;
+#else
+#define _Focus 0.0
+#endif
+
+half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXCOORD2,
+           float3 sh : TEXCOORD3, half4 color : COLOR0) : COLOR {
+    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
+    float3 to_eye = _WorldSpaceCameraPos - wpos;
+    float3 v = to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-12));
+    float ndotv = saturate(dot(n, v));
+
+    float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
+    float3 hvec = ldir + v;
+    float3 hv = hvec * rsqrt(max(dot(hvec, hvec), 1e-12));
+
+    half ndl = (half)saturate(dot(n, ldir));
+    half spec = (half)pow(max(saturate(dot(n, hv)), 1e-4), 24.0);
+    half rim = (half)pow(max(1.0 - ndotv, 1e-4), 3.0);
+
+    float3 r = reflect(-v, n);
+    half facet = (half)saturate(r.y * 0.55 + 0.35);
+
+    // Deep obsidian black body with razor-sharp cool-grey facet and edge definition.
+    half3 col = half3(0.025, 0.025, 0.03) +
+                half3(0.06, 0.065, 0.075) * ndl +
+                half3(0.11, 0.115, 0.13) * facet +
+                half3(0.28, 0.30, 0.34) * rim +
+                half3(0.45, 0.47, 0.50) * spec +
+                half3(0.18, 0.18, 0.20) * (half)saturate(_Focus);
+    return half4(saturate(col), half(1.0));
+}

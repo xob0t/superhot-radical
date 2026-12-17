@@ -1,0 +1,19 @@
+// Cleanroom Legacy Deferred PrePassBase fragment program for PS Vita GXM.
+// Encodes world-space normal in RGB * 0.5 + 0.5 and specular power in A (scaled by 128 in prepass lighting).
+#ifdef HAS__Shininess
+uniform float _Shininess;
+#elif defined(HAS__GlossValue)
+uniform float _GlossValue;
+#endif
+
+float4 main(float3 wnormal : TEXCOORD0, float2 uv : TEXCOORD1) : COLOR {
+    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
+#ifdef HAS__Shininess
+    float spec = saturate(_Shininess);
+#elif defined(HAS__GlossValue)
+    float spec = saturate(_GlossValue);
+#else
+    float spec = 0.25;
+#endif
+    return float4(n * 0.5 + 0.5, max(spec, 0.02));
+}

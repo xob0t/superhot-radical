@@ -1,0 +1,48 @@
+// Cleanroom Custom/BlitSHGUI fragment program for PS Vita GXM.
+// Composites _MenuTex over _MainTex with optional scale, offset and red override.
+uniform sampler2D _MainTex;
+uniform sampler2D _MenuTex;
+
+#ifdef HAS__ScaleFactor
+uniform float _ScaleFactor;
+#else
+#define _ScaleFactor 1.0
+#endif
+#ifdef HAS__GuiXOffset
+uniform float _GuiXOffset;
+#else
+#define _GuiXOffset 0.0
+#endif
+#ifdef HAS__GuiYOffset
+uniform float _GuiYOffset;
+#else
+#define _GuiYOffset 0.0
+#endif
+#ifdef HAS__OverrideWithRed
+uniform float _OverrideWithRed;
+#else
+#define _OverrideWithRed 0.0
+#endif
+#ifdef HAS__OverlayMode
+uniform float _OverlayMode;
+#else
+#define _OverlayMode 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 main_col = (half4)tex2D(_MainTex, uv);
+    float scale = (_ScaleFactor > 0.001) ? _ScaleFactor : 1.0;
+    float2 gui_uv = (uv - 0.5) / scale + 0.5 + float2(_GuiXOffset, _GuiYOffset);
+    float inside = step(0.0, gui_uv.x) * step(gui_uv.x, 1.0) *
+                   step(0.0, gui_uv.y) * step(gui_uv.y, 1.0);
+    half4 menu_col = (half4)tex2D(_MenuTex, saturate(gui_uv)) * (half)inside;
+
+    if (_OverrideWithRed > 0.001) {
+        half peak = max(menu_col.r, max(menu_col.g, menu_col.b));
+        menu_col.rgb = lerp(menu_col.rgb, half3(peak, half(0.0), half(0.0)), (half)saturate(_OverrideWithRed));
+    }
+    if (_OverlayMode > 0.5) {
+        return half4(lerp(main_col.rgb, menu_col.rgb, menu_col.a), half(1.0));
+    }
+    return half4(lerp(main_col.rgb, menu_col.rgb, menu_col.a), half(1.0));
+}

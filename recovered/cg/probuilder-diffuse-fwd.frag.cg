@@ -1,0 +1,39 @@
+// Cleanroom ProBuilder/Diffuse Vertex Color ForwardBase fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef LIGHTMAP_ON
+uniform sampler2D unity_Lightmap;
+#ifdef HAS_unity_Lightmap_HDR
+uniform float4 unity_Lightmap_HDR;
+#endif
+#endif
+#ifdef HAS__WorldSpaceLightPos0
+uniform float4 _WorldSpaceLightPos0;
+#else
+#define _WorldSpaceLightPos0 float4(0.3, 0.8, 0.4, 0.0)
+#endif
+#ifdef HAS__LightColor0
+uniform float4 _LightColor0;
+#else
+#define _LightColor0 float4(0.8, 0.8, 0.8, 1.0)
+#endif
+
+half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXCOORD2,
+           float3 sh : TEXCOORD3, half4 color : COLOR0) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv.xy);
+    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
+    half hemi = (half)(n.y * 0.5 + 0.5);
+#ifdef LIGHTMAP_ON
+    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv.zw);
+#ifdef HAS_unity_Lightmap_HDR
+    half3 lit = ((half)unity_Lightmap_HDR.x * lm_raw.a) * lm_raw.rgb + half3(0.08, 0.08, 0.09);
+#else
+    half3 lit = (half(5.0) * lm_raw.a) * lm_raw.rgb + half3(0.08, 0.08, 0.09);
+#endif
+#else
+    float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
+    half ndl = (half)saturate(dot(n, ldir));
+    half3 amb = lerp(half3(0.45, 0.46, 0.48), half3(0.78, 0.79, 0.82), hemi);
+    half3 lit = (half3)_LightColor0.rgb * ndl + max((half3)sh, amb);
+#endif
+    return half4(saturate(tex.rgb * color.rgb * lit), half(1.0));
+}

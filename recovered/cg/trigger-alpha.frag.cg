@@ -1,0 +1,6 @@
+// Cleanroom XULM/Trigger AlphaBlend 0.2 fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    return (half4)tex2D(_MainTex, uv) * color;
+}

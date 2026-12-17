@@ -1,0 +1,6 @@
+// Cleanroom passthrough texture copy fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    return (half4)tex2D(_MainTex, uv);
+}

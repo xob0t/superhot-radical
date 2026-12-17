@@ -1,0 +1,24 @@
+// Cleanroom XULM/postprocess/Static & mosaic Static fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__Power
+uniform float _Power;
+#else
+#define _Power 0.0
+#endif
+#ifdef HAS__GlobalUnscaledTime
+uniform float _GlobalUnscaledTime;
+#else
+#define _GlobalUnscaledTime 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 col = (half4)tex2D(_MainTex, uv);
+    half p = (half)saturate(_Power);
+    if (p > half(0.001)) {
+        float h = frac(sin(dot(floor(uv * float2(240.0, 136.0)) + _GlobalUnscaledTime * 17.0,
+                               float2(12.9898, 78.233))) * 43758.5453);
+        half grain = (half)(h * 0.35 - 0.175);
+        col.rgb = saturate(col.rgb + grain * p);
+    }
+    return col;
+}

@@ -1,0 +1,13 @@
+// Cleanroom SUPERHOT/Transparency/Katana Trail fragment program for PS Vita GXM (no GrabPass).
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 0.2, 0.2, 0.45)
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half edge = (half)saturate(1.0 - abs(uv.y * 2.0 - 1.0));
+    half4 col = (half4)_Color * color;
+    col.a *= edge * half(0.65);
+    return col;
+}

@@ -1,0 +1,41 @@
+// Cleanroom XULM/postprocess/menuImage fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+uniform sampler2D _ImageTex;
+#ifdef HAS__StartX
+uniform float _StartX;
+#else
+#define _StartX 0.0
+#endif
+#ifdef HAS__StartY
+uniform float _StartY;
+#else
+#define _StartY 0.0
+#endif
+#ifdef HAS__EndX
+uniform float _EndX;
+#else
+#define _EndX 1.0
+#endif
+#ifdef HAS__EndY
+uniform float _EndY;
+#else
+#define _EndY 1.0
+#endif
+#ifdef HAS__Power
+uniform float _Power;
+#else
+#define _Power 1.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 base = (half4)tex2D(_MainTex, uv);
+    float2 span = max(float2(_EndX - _StartX, _EndY - _StartY), float2(1e-4, 1e-4));
+    float2 img_uv = (uv - float2(_StartX, _StartY)) / span;
+    float inside = step(0.0, img_uv.x) * step(img_uv.x, 1.0) *
+                   step(0.0, img_uv.y) * step(img_uv.y, 1.0);
+    if (inside > 0.5) {
+        half4 img = (half4)tex2D(_ImageTex, saturate(img_uv));
+        base.rgb = lerp(base.rgb, img.rgb, img.a * (half)saturate(_Power));
+    }
+    return base;
+}

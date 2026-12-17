@@ -1,0 +1,40 @@
+// Cleanroom XULM/Monitor screen (from custom texture) fragment program for PS Vita GXM.
+// Supports animated flipbook grid (_NumX x _NumY at _PlaybackSpeed).
+uniform sampler2D _MainTex;
+#ifdef HAS__NumX
+uniform float _NumX;
+#else
+#define _NumX 1.0
+#endif
+#ifdef HAS__NumY
+uniform float _NumY;
+#else
+#define _NumY 1.0
+#endif
+#ifdef HAS__PlaybackSpeed
+uniform float _PlaybackSpeed;
+#else
+#define _PlaybackSpeed 0.0
+#endif
+#ifdef HAS__TimeOffset
+uniform float _TimeOffset;
+#else
+#define _TimeOffset 0.0
+#endif
+#ifdef HAS__GlobalUnscaledTime
+uniform float _GlobalUnscaledTime;
+#else
+#define _GlobalUnscaledTime 0.0
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    float nx = max(floor(_NumX + 0.5), 1.0);
+    float ny = max(floor(_NumY + 0.5), 1.0);
+    float total = nx * ny;
+    float raw_frame = floor(max((_GlobalUnscaledTime + _TimeOffset) * _PlaybackSpeed, 0.0));
+    float frame = floor(frac(raw_frame / total) * total + 0.001);
+    float col = floor(frac(frame / nx) * nx + 0.001);
+    float row = floor(frame / nx);
+    float2 cell_uv = (uv + float2(col, ny - 1.0 - row)) / float2(nx, ny);
+    return (half4)tex2D(_MainTex, cell_uv) * color;
+}

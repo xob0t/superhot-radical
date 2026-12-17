@@ -1,0 +1,60 @@
+// Cleanroom XULM/EnemyBallsParticles 0.3 & XULM/DogBallsParticles 0.5 PrePassFinal fragment program.
+uniform sampler2D _MainTex;
+uniform sampler2D _LightBuffer;
+#ifdef LIGHTMAP_ON
+uniform sampler2D unity_Lightmap;
+#ifdef HAS_unity_Lightmap_HDR
+uniform float4 unity_Lightmap_HDR;
+#endif
+#endif
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(0.9, 0.1, 0.1, 1.0)
+#endif
+#ifdef HAS__SpecularColor
+uniform float4 _SpecularColor;
+#else
+#define _SpecularColor float4(1.0, 0.7, 0.7, 1.0)
+#endif
+#ifdef HAS__Cutoff
+uniform float _Cutoff;
+#else
+#define _Cutoff 0.5
+#endif
+#ifdef HAS__WorldSpaceCameraPos
+uniform float3 _WorldSpaceCameraPos;
+#else
+#define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
+#endif
+
+half4 main(float4 uv : TEXCOORD0, float4 screen_pos : TEXCOORD1, float3 wnormal : TEXCOORD2,
+           float3 wpos : TEXCOORD3, float3 sh : TEXCOORD4, half4 color : COLOR0) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv.xy);
+    clip(tex.a - (half)_Cutoff);
+
+    float2 screen_uv = screen_pos.xy / max(screen_pos.w, 1e-5);
+    half4 lb = (half4)tex2D(_LightBuffer, screen_uv);
+#ifndef UNITY_HDR_ON
+    lb = -log2(max(lb, half4(1e-4, 1e-4, 1e-4, 1e-4)));
+#endif
+
+    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
+    float3 to_eye = _WorldSpaceCameraPos - wpos;
+    float3 v = to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-12));
+    half rim = (half)pow(max(1.0 - saturate(dot(n, v)), 1e-4), 2.5);
+
+    half3 base = tex.rgb * (half3)_Color.rgb * color.rgb;
+#ifdef LIGHTMAP_ON
+    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv.zw);
+#ifdef HAS_unity_Lightmap_HDR
+    half3 amb = ((half)unity_Lightmap_HDR.x * lm_raw.a) * lm_raw.rgb + half3(0.25, 0.25, 0.25);
+#else
+    half3 amb = (half(5.0) * lm_raw.a) * lm_raw.rgb + half3(0.25, 0.25, 0.25);
+#endif
+#else
+    half3 amb = max((half3)sh, half3(0.38, 0.36, 0.36));
+#endif
+    half3 col = base * (lb.rgb + amb) + (half3)_SpecularColor.rgb * (lb.a + rim * half(0.45));
+    return half4(col, half(1.0));
+}

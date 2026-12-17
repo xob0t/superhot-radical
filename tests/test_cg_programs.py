@@ -1,0 +1,176 @@
+"""Validate recovered/cg/cg-programs.txt and its standalone PS Vita Cg shader sources."""
+
+import importlib.util
+import os
+from pathlib import Path
+import re
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+CG_DIR = ROOT / "recovered" / "cg"
+MANIFEST = CG_DIR / "cg-programs.txt"
+
+CG_HEADER = "radical-cg-programs 1"
+CG_FILE_NAME = re.compile(r"^[A-Za-z0-9_.\-]+(/[A-Za-z0-9_.\-]+)*$")
+CG_KEYWORD = re.compile(r"^[A-Za-z0-9_]{1,128}$")
+
+REQUIRED_ENTRIES = (
+    # Menu, ASCII terminal & UI
+    ("XULM/postprocess/ascii", 0),
+    ("Custom/BlitSHGUI", 0),
+    ("Typogenic/Unlit Font", 0),
+    ("SH/Text Shader", 0),
+    ("XULM/postprocess/Vignette from mask", 0),
+    ("XULM/postprocess/Gradient Color Correction", 0),
+    ("XULM/postprocess/Gradient Color Correction Subtitle", 0),
+    ("XULM/postprocess/Fade", 0),
+    ("XULM/postprocess/Gamma", 0),
+    ("XULM/postprocess/clampHDR", 0),
+    ("XULM/postprocess/menuImage", 0),
+    ("XULM/postprocess/mosaic", 0),
+    ("XULM/postprocess/mosaic Static", 0),
+    ("XULM/postprocess/Static", 0),
+    ("XULM/postprocess/redPunchEffect", 0),
+    ("XULM/postprocess/postReplayEffect", 0),
+    ("XULM/postprocess/show Alpha", 0),
+    ("XULM/postprocess/znaczek", 0),
+    # Core 3D Legacy Deferred & Forward
+    ("XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA", 0),
+    ("XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA", 1),
+    ("XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA", 0),
+    ("XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA", 1),
+    ("XULM/Concrete Cutout 0.2", 0),
+    ("XULM/Concrete Cutout 0.2", 1),
+    ("XULM/Concrete AlphaBlend 0.2", 0),
+    ("XULM/Concrete AlphaBlend 0.2", 1),
+    ("XULM/Generic Crystal 0.8 postbeta", 0),
+    ("XULM/Generic Crystal 0.8 postbeta", 1),
+    ("XULM/FINAL Glass XULM 2.5 (gradient map + minus)", 1),
+    ("XULM/FINAL Glass XULM 2.5 (gradient map + minus)", 2),
+    ("XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT", 0),
+    ("XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT", 1),
+    ("XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT", 2),
+    ("XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT", 3),
+    ("XULM/Emissive", 0),
+    ("XULM/Emissive", 2),
+    ("XULM/Emissive", 3),
+    ("XULM/Skybox (emission)", 0),
+    ("XULM/EnemyBallsParticles 0.3", 0),
+    ("XULM/EnemyBallsParticles 0.3", 1),
+    ("XULM/DogBallsParticles 0.5", 0),
+    ("XULM/DogBallsParticles 0.5", 1),
+    ("XULM/Dogball - animated 0.1b pod eksplozje też", 0),
+    ("XULM/Dogball - animated 0.1b pod eksplozje też", 1),
+    ("XULM/Dogball - animated 0.1b pod eksplozje też", 3),
+    ("XULM/Dogball - animated 0.1b pod eksplozje też", 4),
+    ("ProBuilder/Diffuse Vertex Color", 0),
+    ("ProBuilder/Diffuse Vertex Color", 2),
+    ("ProBuilder/Diffuse Vertex Color", 3),
+    ("ProBuilder/UnlitVertexColor", 0),
+    ("SUPERHOT/Phong", 0),
+    ("SUPERHOT/Phong", 2),
+    ("SUPERHOT/Phong", 3),
+)
+
+
+def _find_radical_pack_module():
+    override = os.environ.get("RADICAL_ROOT")
+    candidates = [Path(override)] if override else [
+        p / rel for p in ROOT.parents for rel in ("radical", "projects/radical")
+    ]
+    for root in candidates:
+        pack_py = root / "tools" / "recovered" / "pack.py"
+        if pack_py.is_file():
+            spec = importlib.util.spec_from_file_location("radical_pack", pack_py)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            return mod
+    return None
+
+
+def _parse_manifest(path):
+    raw = path.read_bytes()
+    text = raw.decode("utf-8")
+    seen = set()
+    entries = []
+    files = set()
+    header = False
+    for lineno, line in enumerate(text.replace("\r\n", "\n").split("\n"), 1):
+        if not line or line.startswith("#"):
+            continue
+        if not header:
+            if line != CG_HEADER:
+                raise AssertionError(f"line {lineno}: expected {CG_HEADER!r}, got {line!r}")
+            header = True
+            continue
+        parts = line.split("\t")
+        if len(parts) not in (6, 7) or parts[0] != "program":
+            raise AssertionError(f"line {lineno}: bad program entry")
+        shader, pass_str, kws_str, vs, fs = parts[1:6]
+        if not shader or len(shader) > 256 or shader != shader.strip(" "):
+            raise AssertionError(f"line {lineno}: bad shader name {shader!r}")
+        if not re.fullmatch(r"0|[1-9][0-9]{0,2}", pass_str) or int(pass_str) > 255:
+            raise AssertionError(f"line {lineno}: bad pass {pass_str!r}")
+        kws = () if kws_str == "-" else tuple(kws_str.split(" "))
+        if not all(CG_KEYWORD.fullmatch(k) for k in kws) or len(set(kws)) != len(kws):
+            raise AssertionError(f"line {lineno}: bad keywords {kws_str!r}")
+        key = (shader, int(pass_str), tuple(sorted(kws)))
+        if key in seen:
+            raise AssertionError(f"line {lineno}: duplicate program {key!r}")
+        seen.add(key)
+        for name in (vs, fs):
+            if not CG_FILE_NAME.fullmatch(name) or ".." in name.split("/") or name == "cg-programs.txt":
+                raise AssertionError(f"line {lineno}: bad file name {name!r}")
+            files.add(name)
+        entries.append((shader, int(pass_str), kws, vs, fs))
+    if not header:
+        raise AssertionError("missing header line")
+    return entries, files
+
+
+class CgProgramsTests(unittest.TestCase):
+    def test_manifest_parses_and_covers_core_shaders(self):
+        self.assertTrue(MANIFEST.is_file(), f"missing {MANIFEST}")
+        entries, files = _parse_manifest(MANIFEST)
+        self.assertGreaterEqual(len(entries), 100)
+        present = {(sh, pa) for sh, pa, _kws, _vs, _fs in entries}
+        for req in REQUIRED_ENTRIES:
+            self.assertIn(req, present, f"missing required shader pass {req!r}")
+        on_disk = {p.name for p in CG_DIR.glob("*.cg")}
+        self.assertEqual(files, on_disk, "unreferenced or missing .cg files in recovered/cg/")
+
+    def test_cg_sources_are_standalone_balanced_and_gxm_safe(self):
+        _entries, files = _parse_manifest(MANIFEST)
+        for name in sorted(files):
+            path = CG_DIR / name
+            data = path.read_bytes()
+            self.assertTrue(data.strip(), f"{name} is empty")
+            self.assertNotIn(b"\0", data, f"{name} contains NUL byte")
+            self.assertLessEqual(len(data), 256 << 10, f"{name} exceeds 256 KiB")
+            text = data.decode("utf-8")
+            self.assertIn("main(", text, f"{name} missing main entry point")
+            self.assertNotIn("UnityCG.cginc", text, f"{name} includes UnityCG.cginc")
+            depth = 0
+            for lineno, line in enumerate(text.splitlines(), 1):
+                code = line.split("//", 1)[0].strip()
+                if code.startswith("#if"):
+                    depth += 1
+                elif code.startswith("#endif"):
+                    depth -= 1
+                self.assertGreaterEqual(depth, 0, f"{name}:{lineno}: unmatched #endif")
+                self.assertNotIn("samplerCUBE", code, f"{name}:{lineno}: GXM does not support samplerCUBE")
+                self.assertNotIn("texCUBE", code, f"{name}:{lineno}: GXM does not support texCUBE")
+            self.assertEqual(depth, 0, f"{name}: unclosed #if block (depth={depth})")
+
+    def test_pack_py_validates_manifest_and_digest(self):
+        pack = _find_radical_pack_module()
+        if pack is None:
+            self.skipTest("Radical checkout not found for tools/recovered/pack.py validation")
+        files = pack.cg_program_files(MANIFEST)
+        digest = pack.cg_programs_digest(MANIFEST)
+        self.assertEqual(len(files), len(list(CG_DIR.glob("*.cg"))))
+        self.assertRegex(digest, r"^[0-9a-f]{64}$")
+
+
+if __name__ == "__main__":
+    unittest.main()

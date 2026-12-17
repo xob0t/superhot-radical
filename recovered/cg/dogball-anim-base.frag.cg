@@ -1,0 +1,14 @@
+// Cleanroom PrePassBase cutout fragment program for XULM/Dogball - animated (samples _AnimTextureFadeIn).
+uniform sampler2D _AnimTextureFadeIn;
+#ifdef HAS__Cutoff
+uniform float _Cutoff;
+#else
+#define _Cutoff 0.5
+#endif
+
+float4 main(float3 wnormal : TEXCOORD0, float2 uv : TEXCOORD1) : COLOR {
+    float a = tex2D(_AnimTextureFadeIn, uv).a;
+    clip(a - _Cutoff);
+    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
+    return float4(n * 0.5 + 0.5, 0.35);
+}

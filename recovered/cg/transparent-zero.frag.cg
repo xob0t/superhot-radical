@@ -1,0 +1,4 @@
+// Cleanroom zero-output fragment program for depth-only / unused additive passes on PS Vita GXM.
+half4 main() : COLOR {
+    return half4(0.0, 0.0, 0.0, 0.0);
+}

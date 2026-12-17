@@ -1,0 +1,18 @@
+// Cleanroom XULM/Dogball - simple & tiny particle fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Cutoff
+uniform float _Cutoff;
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv);
+#ifdef HAS__Cutoff
+    clip(tex.a - (half)_Cutoff);
+#endif
+    return tex * (half4)_Color * color;
+}

@@ -1,0 +1,17 @@
+// Cleanroom XULM/postprocess/Gamma fragment program for PS Vita GXM.
+uniform sampler2D _MainTex;
+#ifdef HAS__GlobalGammaValue
+uniform float _GlobalGammaValue;
+#else
+#define _GlobalGammaValue 1.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float4 col = tex2D(_MainTex, uv);
+    float g = (_GlobalGammaValue > 0.05) ? _GlobalGammaValue : 1.0;
+    if (abs(g - 1.0) > 0.005) {
+        float inv_g = 1.0 / g;
+        col.rgb = pow(max(col.rgb, float3(1e-4, 1e-4, 1e-4)), float3(inv_g, inv_g, inv_g));
+    }
+    return (half4)col;
+}
