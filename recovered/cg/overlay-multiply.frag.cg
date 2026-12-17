@@ -1,0 +1,13 @@
+// Cleanroom SUPERHOT/Overlay/Multiply fragment program for PS Vita GXM.
+// With Blend Zero SrcColor, transparent pixels must output 1.0 (multiply identity) rather than 0.0.
+uniform sampler2D _MainTex;
+#ifdef HAS__MainColor
+uniform float4 _MainColor;
+#else
+#define _MainColor float4(1.0, 1.0, 1.0, 0.5)
+#endif
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half4 col = (half4)tex2D(_MainTex, uv) * (half4)_MainColor * color;
+    return lerp(half4(1.0, 1.0, 1.0, 1.0), col, col.a);
+}
