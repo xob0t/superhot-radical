@@ -124,6 +124,7 @@
     "short_title": "SUPERHOT",
     "data": "ux0:radical-data/superhot/Data",
     "platform": "WindowsPlayer",
+    "cg_programs": "cg/cg-programs.txt",
     "physics3d": true,
     "navmesh": true,
     "gc_time_slice_ms": 3,
