@@ -32,8 +32,29 @@ class VitaPackAndPassTests(unittest.TestCase):
             self.assertNotIn(dropped, names)
 
         acs = next(a for a in doc["assemblies"] if a["name"] == "Assembly-CSharp")
-        for p in ("VitaTunnelsLazy", "VitaInput", "ReflectionPreserve"):
+        for p in ("VitaTunnelsLazy", "VitaInput", "VitaPostFX", "ReflectionPreserve"):
             self.assertIn(p, acs["passes"])
+        self.assertLess(acs["passes"].index("VitaPostFX"), acs["passes"].index("ReflectionPreserve"))
+
+        firstpass = next(a for a in doc["assemblies"] if a["name"] == "Assembly-CSharp-firstpass")
+        for p in ("VitaPostFX", "ReflectionPreserve"):
+            self.assertIn(p, firstpass["passes"])
+        self.assertLess(firstpass["passes"].index("VitaPostFX"), firstpass["passes"].index("ReflectionPreserve"))
+
+    def test_vita_postfx_sources_and_cg_invariants(self):
+        compat_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
+        pass_src = (REPO / "recovered" / "passes" / "VitaPostFX.cs").read_text(encoding="utf-8")
+
+        self.assertIn('Radical.Runtime.Target()', compat_src)
+        self.assertIn('"vita"', compat_src)
+        self.assertIn("VitaMenuRTWidth = 960", compat_src)
+        self.assertIn("VitaMenuRTHeight = 544", compat_src)
+
+        self.assertIn("CustomMaterialOnScreen", pass_src)
+        self.assertIn("UnityStandardAssets.ImageEffects.PostEffectsBase", pass_src)
+        self.assertIn("GlobalShaderValueControl", pass_src)
+        self.assertIn("GetMenuRTQuality", pass_src)
+        self.assertIn("get_ScaleFactor", pass_src)
 
     @unittest.skipUnless(IL.is_dir(), "requires a repair build")
     def test_repair_logs_record_vita_passes(self):
@@ -43,7 +64,39 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("VitaTunnelsLazy: guarded TunnelsManager.GetTexts(string)", acs_log)
         self.assertIn("VitaInput: added InControl.SHVitaInputDevice and wired InputManager.SetupInternal", acs_log)
         self.assertIn("VitaInput: guarded InControlManager.OnEnable customProfile AttachDevice", acs_log)
+        self.assertIn("VitaPostFX: guarded SMAA::OnRenderImage()", acs_log)
+        self.assertIn("VitaPostFX: guarded Filmic::OnRenderImage()", acs_log)
+        self.assertIn("VitaPostFX: guarded GlobalShaderValueControl.updateSometimes() AA/CA toggles", acs_log)
+        self.assertIn("VitaPostFX: guarded GlobalShaderValueControl.GetMenuRTQuality() for 960x544 Vita UI RT", acs_log)
+        self.assertIn("VitaPostFX: guarded SHQualitySettings.MenuRTQuality.get_ScaleFactor() for Vita UI scale", acs_log)
         self.assertIn("ReflectionPreserve: Assembly-CSharp: preserved", acs_log)
+        for kept in (
+            "AsciiText",
+            "VideoPlayer",
+            "BlitRenderTexture",
+            "CopyToScreenRT",
+            "ScreenCaptureToMonitorTexture",
+            "ReplayRecorder",
+        ):
+            self.assertNotIn(f"VitaPostFX: guarded {kept}", acs_log)
+
+        fp_log = (IL.parent / "repair-Assembly-CSharp-firstpass.log").read_text(encoding="utf-8")
+        self.assertIn("VitaPostFX: guarded PostEffectsBase.CheckSupport(bool)", fp_log)
+        for disabled in (
+            "UnityStandardAssets.ImageEffects.PostEffectsBase::OnEnable()",
+            "UnityStandardAssets.ImageEffects.Antialiasing::OnRenderImage()",
+            "UnityStandardAssets.ImageEffects.Bloom::OnRenderImage()",
+            "UnityStandardAssets.ImageEffects.BloomHotswitch::OnRenderImage()",
+            "UnityStandardAssets.ImageEffects.DepthOfField::OnEnable()",
+            "UnityStandardAssets.ImageEffects.DepthOfField::OnRenderImage()",
+            "UnityStandardAssets.ImageEffects.Fisheye::OnRenderImage()",
+            "UnityStandardAssets.ImageEffects.VignetteAndChromaticAberration::OnRenderImage()",
+            "GlowEffect::OnRenderImage()",
+            "MotionBlur::OnRenderImage()",
+            "SSAOEffect::OnRenderImage()",
+        ):
+            self.assertIn(f"VitaPostFX: guarded {disabled}", fp_log)
+        self.assertNotIn("CustomMaterialOnScreen", fp_log)
 
 
 if __name__ == "__main__":
