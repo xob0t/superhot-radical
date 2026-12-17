@@ -720,8 +720,11 @@ static class VitaPostFX
         FieldDefinition bgField = shgui.Fields.SingleOrDefault(f => f.Name == "background");
         FieldDefinition bgColorField = shgui.Fields.SingleOrDefault(f => f.Name == "backgroundColor");
         FieldDefinition hifiField = shgui.Fields.SingleOrDefault(f => f.Name == "hifiColors");
+        FieldDefinition sColorsField = shgui.Fields.SingleOrDefault(f => f.Name == "sColors");
+        FieldDefinition sColorsLimitField = shgui.Fields.SingleOrDefault(f => f.Name == "sColorsLimit");
         if (print == null || dirtyField == null || displayField == null || colorField == null ||
-            bgField == null || bgColorField == null || hifiField == null)
+            bgField == null || bgColorField == null || hifiField == null ||
+            sColorsField == null || sColorsLimitField == null)
         {
             errors.Add("VitaPostFX: missing SHGUI.Print() or buffer fields");
             return 0;
@@ -729,13 +732,15 @@ static class VitaPostFX
         if (HasCompatCall(print))
             return 0;
 
-        var shouldSkipRef = new MethodReference("ShouldSkipSHGUIPrint", module.TypeSystem.Boolean, compatType) { HasThis = false };
-        shouldSkipRef.Parameters.Add(new ParameterDefinition(shgui));
-        shouldSkipRef.Parameters.Add(new ParameterDefinition(displayField.FieldType));
-        shouldSkipRef.Parameters.Add(new ParameterDefinition(colorField.FieldType));
-        shouldSkipRef.Parameters.Add(new ParameterDefinition(bgField.FieldType));
-        shouldSkipRef.Parameters.Add(new ParameterDefinition(bgColorField.FieldType));
-        shouldSkipRef.Parameters.Add(new ParameterDefinition(hifiField.FieldType));
+        var syncOrSkipRef = new MethodReference("SyncOrSkipSHGUIPrint", module.TypeSystem.Boolean, compatType) { HasThis = false };
+        syncOrSkipRef.Parameters.Add(new ParameterDefinition(shgui));
+        syncOrSkipRef.Parameters.Add(new ParameterDefinition(displayField.FieldType));
+        syncOrSkipRef.Parameters.Add(new ParameterDefinition(colorField.FieldType));
+        syncOrSkipRef.Parameters.Add(new ParameterDefinition(bgField.FieldType));
+        syncOrSkipRef.Parameters.Add(new ParameterDefinition(bgColorField.FieldType));
+        syncOrSkipRef.Parameters.Add(new ParameterDefinition(hifiField.FieldType));
+        syncOrSkipRef.Parameters.Add(new ParameterDefinition(sColorsField.FieldType));
+        syncOrSkipRef.Parameters.Add(new ParameterDefinition(sColorsLimitField.FieldType));
 
         Repairs.Cleanup.LongBranches(print.Body);
         ILProcessor il = print.Body.GetILProcessor();
@@ -755,7 +760,9 @@ static class VitaPostFX
         il.InsertBefore(first, il.Create(OpCodes.Ldfld, bgColorField));
         il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
         il.InsertBefore(first, il.Create(OpCodes.Ldfld, hifiField));
-        il.InsertBefore(first, il.Create(OpCodes.Call, shouldSkipRef));
+        il.InsertBefore(first, il.Create(OpCodes.Ldsfld, sColorsField));
+        il.InsertBefore(first, il.Create(OpCodes.Ldsfld, sColorsLimitField));
+        il.InsertBefore(first, il.Create(OpCodes.Call, syncOrSkipRef));
         il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
         il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
         il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));

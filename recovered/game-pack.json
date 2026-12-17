@@ -147,6 +147,7 @@
           "System.dll",
           "System.Core.dll",
           "UnityEngine.CoreModule.dll",
+          "UnityEngine.AudioModule.dll",
           "UnityEngine.InputLegacyModule.dll",
           "UnityEngine.UIModule.dll",
           "UnityEngine.UI.dll",
@@ -165,6 +166,7 @@
         "VitaTunnelsLazy",
         "VitaInput",
         "VitaPostFX",
+        "VitaScriptOpt",
         "ReflectionPreserve"
       ],
       "forbid": [
@@ -184,6 +186,7 @@
         "Platform",
         "JsonAot",
         "VitaPostFX",
+        "VitaScriptOpt",
         "ReflectionPreserve"
       ],
       "forbid_native": [

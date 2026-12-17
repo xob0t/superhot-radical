@@ -33,14 +33,19 @@ class VitaPackAndPassTests(unittest.TestCase):
             self.assertNotIn(dropped, names)
 
         acs = next(a for a in doc["assemblies"] if a["name"] == "Assembly-CSharp")
-        for p in ("VitaTunnelsLazy", "VitaInput", "VitaPostFX", "ReflectionPreserve"):
+        for p in ("VitaTunnelsLazy", "VitaInput", "VitaPostFX", "VitaScriptOpt", "ReflectionPreserve"):
             self.assertIn(p, acs["passes"])
-        self.assertLess(acs["passes"].index("VitaPostFX"), acs["passes"].index("ReflectionPreserve"))
+        self.assertLess(acs["passes"].index("VitaPostFX"), acs["passes"].index("VitaScriptOpt"))
+        self.assertLess(acs["passes"].index("VitaScriptOpt"), acs["passes"].index("ReflectionPreserve"))
 
         firstpass = next(a for a in doc["assemblies"] if a["name"] == "Assembly-CSharp-firstpass")
-        for p in ("VitaPostFX", "ReflectionPreserve"):
+        for p in ("VitaPostFX", "VitaScriptOpt", "ReflectionPreserve"):
             self.assertIn(p, firstpass["passes"])
-        self.assertLess(firstpass["passes"].index("VitaPostFX"), firstpass["passes"].index("ReflectionPreserve"))
+        self.assertLess(firstpass["passes"].index("VitaPostFX"), firstpass["passes"].index("VitaScriptOpt"))
+        self.assertLess(firstpass["passes"].index("VitaScriptOpt"), firstpass["passes"].index("ReflectionPreserve"))
+
+        shcompat = next(a for a in doc["assemblies"] if a["name"] == "SHCompat")
+        self.assertIn("UnityEngine.AudioModule.dll", shcompat["replacement"]["references"])
 
     def test_vita_postfx_sources_and_cg_invariants(self):
         compat_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
@@ -55,6 +60,11 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("s_ShadowsEnabled = false;", compat_src)
         self.assertIn("ShouldDisableMonitorCapture", compat_src)
         self.assertIn("ShouldSkipSHGUIPrint", compat_src)
+        self.assertIn("SyncOrSkipSHGUIPrint", compat_src)
+        self.assertIn("TryFastClearSHGUI", compat_src)
+        self.assertIn("FillFrontRow", compat_src)
+        self.assertIn("s_DirtyRows", compat_src)
+        self.assertIn("MarkHifiUsed", compat_src)
         self.assertIn("OnLateUpdate", compat_src)
 
         self.assertIn("CustomMaterialOnScreen", pass_src)
@@ -66,6 +76,46 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("ScreenCaptureToMonitorTexture", pass_src)
         self.assertIn("MonitorScreenController", pass_src)
         self.assertIn("ApplyShadowSettings", pass_src)
+
+    def test_vita_script_opt_sources(self):
+        compat_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        pass_src = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+
+        for sym in (
+            "SetMixerFloat",
+            "FastRandom01",
+            "FastScrambleString",
+            "ShouldSkipGlobalShaderSometimes",
+            "EffectiveIKMaxIterations",
+            "EffectiveIKTolerance",
+            "SUPERHOT_VITA_IK_MAX_ITER",
+            "FastEasyLookAt",
+            "RegisterPendingPiotrStart",
+            "FlushPendingPiotrStarts",
+        ):
+            self.assertIn(sym, compat_src)
+
+        for sym in (
+            "__VitaShaderIds",
+            "TryFastClearSHGUI",
+            "FillFrontRow",
+            "s_DirtyRows",
+            "MarkHifiUsed",
+            "StringScrambler",
+            "FastScrambleString",
+            "FastRandom01",
+            "ShouldSkipGlobalShaderSometimes",
+            "SetMixerFloat",
+            "PejAiPoser",
+            "RootMotion.FinalIK.IKSolverAim",
+            "RootMotion.FinalIK.IKSolverCCD",
+            "Utilities.CameraEffects.CameraEffectsManager",
+            "AvailablePickupEffectFadeOut",
+            "EasyLookAtPlayer",
+            "PiotrThis",
+            "SHReplays.SHReplays",
+        ):
+            self.assertIn(sym, pass_src)
 
     @unittest.skipUnless(IL.is_dir(), "requires a repair build")
     def test_repair_logs_record_vita_passes(self):
@@ -91,6 +141,28 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("VitaPostFX: wired ApplyShadowSettings() in GlobalShaderValueControl::Awake()", acs_log)
         self.assertIn("VitaPostFX: wired ApplyShadowSettings() in SetShadowDistance::Start()", acs_log)
         self.assertIn("VitaPostFX: wired ApplyShadowSettings() in OverrideShadowDistance::Start()", acs_log)
+        for line in (
+            "VitaScriptOpt: Assembly-CSharp: cached",
+            "VitaScriptOpt: added fast Array.Copy/clean-skip path to SHGUI.Clear()",
+            "VitaScriptOpt: hooked SHGUI.SetHiFiColorFront() HiFi dirty tracker",
+            "VitaScriptOpt: inlined row-dirty bitmask tracking into 4 SHGUI pixel writers",
+            "VitaScriptOpt: replaced SHGUIScrambFadeRect.Redraw() per-pixel loop with VitaPostFX.FillFrontRow()",
+            "VitaScriptOpt: added Vita zero-icall fast path to StringScrambler.GetScrambledString()",
+            "VitaScriptOpt: added Vita full-fade bypass & FastRandom01 to SHGUI.DrawText()",
+            "VitaScriptOpt: added Vita full-fade bypass & FastRandom01 to SHGUI.DrawTextSkipSpaces()",
+            "VitaScriptOpt: added exact dirty-field skip to GlobalShaderValueControl.updateSometimes()",
+            "VitaScriptOpt: cached 11 AudioMixer.SetFloat call sites in AudioManager",
+            "VitaScriptOpt: added zero-weight early return to PejAiPoser.UpdateBones()",
+            "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverAim.OnUpdate() (minTol=0.5)",
+            "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverCCD.OnUpdate() (minTol=0.01)",
+            "VitaScriptOpt: optimized CameraEffectsManager.Update() (dedup set_enabled + skip stopped interpolators)",
+            "VitaScriptOpt: added zero-intensity early return to GunPickup.AvailablePickupEffectFadeOut()",
+            "VitaScriptOpt: eliminated duplicate Rigidbody.get_velocity() in GunPickup.Update()",
+            "VitaScriptOpt: added Vita fast path to EasyLookAtPlayer.Update()",
+            "VitaScriptOpt: added recordKey fast check to PiotrThis.LateUpdate()",
+            "VitaScriptOpt: centralized PiotrThis.Update() delayed starts into SHReplays.Update()",
+        ):
+            self.assertIn(line, acs_log)
         self.assertIn("ReflectionPreserve: Assembly-CSharp: preserved", acs_log)
         for kept in (
             "AsciiText",
@@ -118,6 +190,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             self.assertIn(f"VitaPostFX: guarded {disabled}", fp_log)
         self.assertIn("VitaPostFX: added Vita no-op culling to CustomMaterialOnScreen", fp_log)
         self.assertNotIn("VitaPostFX: guarded CustomMaterialOnScreen::OnRenderImage()", fp_log)
+        self.assertIn("VitaScriptOpt: Assembly-CSharp-firstpass: cached", fp_log)
 
 
 if __name__ == "__main__":
