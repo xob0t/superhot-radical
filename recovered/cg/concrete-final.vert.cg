@@ -1,6 +1,6 @@
-// Cleanroom XULM/Concrete (static, DYNAMIC & Cutout) PrePassFinal vertex program for PS Vita GXM.
-// Outputs clip position, main + detail UVs, ComputeScreenPos for _LightBuffer sampling,
-// world normal, world position, lightmap UV, optional SH ambient, and vertex colour.
+// Cleanroom XULM/Concrete (static, DYNAMIC & Cutout) single-pass vertex program for PS Vita GXM.
+// Outputs clip position, main + lightmap UVs packed in TEXCOORD0, unit world normal,
+// and camera distance + world Y for analytic distance/ground fog (9 varying floats total).
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
@@ -10,39 +10,20 @@ uniform float4 unity_MatrixVP[4];
 #ifdef HAS_unity_WorldToObject
 uniform float4 unity_WorldToObject[4];
 #endif
-#ifdef HAS__ProjectionParams
-uniform float4 _ProjectionParams;
-#endif
 #ifdef HAS__MainTex_ST
 uniform float4 _MainTex_ST;
-#endif
-#ifdef HAS__DetailTexStub_ST
-uniform float4 _DetailTexStub_ST;
-#elif defined(HAS__StubDetailTex_ST)
-uniform float4 _StubDetailTex_ST;
 #endif
 #ifdef HAS_unity_LightmapST
 uniform float4 unity_LightmapST;
 #endif
-#ifdef HAS_unity_SHAr
-uniform float4 unity_SHAr;
-uniform float4 unity_SHAg;
-uniform float4 unity_SHAb;
-#endif
-#ifdef HAS_unity_SHBr
-uniform float4 unity_SHBr;
-uniform float4 unity_SHBg;
-uniform float4 unity_SHBb;
-#endif
-#ifdef HAS_unity_SHC
-uniform float4 unity_SHC;
+#ifdef HAS__WorldSpaceCameraPos
+uniform float3 _WorldSpaceCameraPos;
 #endif
 
-void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR,
+void main(float3 position : POSITION, float3 normal : NORMAL,
           float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOORD1,
-          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0, out float4 o_screen : TEXCOORD1,
-          out float3 o_wnormal : TEXCOORD2, out float3 o_wpos : TEXCOORD3,
-          out float2 o_lm_uv : TEXCOORD4, out float3 o_sh : TEXCOORD5, out float4 o_color : COLOR0) {
+          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0,
+          out float3 o_wnormal : TEXCOORD1, out float2 o_fog : TEXCOORD2) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
@@ -60,34 +41,17 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
 #endif
     o_position = c;
 
-#ifdef HAS__ProjectionParams
-    float py = _ProjectionParams.x;
-#else
-    float py = -1.0;
-#endif
-    o_screen = float4(c.x * 0.5 + c.w * 0.5,
-                      c.y * (0.5 * py) + c.w * 0.5,
-                      c.z, c.w);
-
 #ifdef HAS__MainTex_ST
     float2 main_uv = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
 #else
     float2 main_uv = uv0;
 #endif
-#ifdef HAS__DetailTexStub_ST
-    float2 detail_uv = uv0 * _DetailTexStub_ST.xy + _DetailTexStub_ST.zw;
-#elif defined(HAS__StubDetailTex_ST)
-    float2 detail_uv = uv0 * _StubDetailTex_ST.xy + _StubDetailTex_ST.zw;
-#else
-    float2 detail_uv = uv0;
-#endif
-    o_uv = float4(main_uv, detail_uv);
-
 #ifdef HAS_unity_LightmapST
-    o_lm_uv = uv1 * unity_LightmapST.xy + unity_LightmapST.zw;
+    float2 lm_uv = uv1 * unity_LightmapST.xy + unity_LightmapST.zw;
 #else
-    o_lm_uv = uv1;
+    float2 lm_uv = uv1;
 #endif
+    o_uv = float4(main_uv, lm_uv);
 
 #ifdef HAS_unity_WorldToObject
     float3 wn = float3(dot(normal, unity_WorldToObject[0].xyz),
@@ -98,27 +62,12 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
                 unity_ObjectToWorld[1].xyz * normal.y +
                 unity_ObjectToWorld[2].xyz * normal.z;
 #endif
-    wn *= rsqrt(max(dot(wn, wn), 1e-12));
-    o_wnormal = wn;
-    o_wpos = w.xyz;
-    o_color = color;
+    o_wnormal = wn * rsqrt(max(dot(wn, wn), 1e-12));
 
-    float3 sh = float3(0.0, 0.0, 0.0);
-#if defined(HAS_unity_SHAr) || defined(HAS_unity_SHBr) || defined(HAS_unity_SHC)
-    float3 sh_sum = float3(0.0, 0.0, 0.0);
-    float4 n4 = float4(wn, 1.0);
-#ifdef HAS_unity_SHAr
-    sh_sum += float3(dot(unity_SHAr, n4), dot(unity_SHAg, n4), dot(unity_SHAb, n4));
+#ifdef HAS__WorldSpaceCameraPos
+    float cam_dist = length(w.xyz - _WorldSpaceCameraPos);
+#else
+    float cam_dist = max(c.w, 0.0);
 #endif
-#ifdef HAS_unity_SHBr
-    float4 vB = n4.xyzz * n4.yzzx;
-    sh_sum += float3(dot(unity_SHBr, vB), dot(unity_SHBg, vB), dot(unity_SHBb, vB));
-#endif
-#ifdef HAS_unity_SHC
-    sh_sum += unity_SHC.rgb * (wn.x * wn.x - wn.y * wn.y);
-#endif
-    float3 sh_lin = max(sh_sum, float3(1e-6, 1e-6, 1e-6));
-    sh = max(1.055 * pow(sh_lin, float3(0.416666667, 0.416666667, 0.416666667)) - 0.055, float3(0.0, 0.0, 0.0));
-#endif
-    o_sh = sh;
+    o_fog = float2(cam_dist, w.y);
 }

@@ -182,6 +182,20 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("_SpecularColor", simple_fs)
         self.assertIn("half4(rgb, tex.a)", simple_fs)
 
+    def test_single_pass_profile_has_no_deferred_buffer_fetches(self):
+        # Single-pass Vita profile: zero Cg shaders may declare or sample _LightBuffer or
+        # _CameraNormalsTexture so Radical's single-pass PrePassFinal bypass stays active
+        # across the entire game.
+        for path in sorted(CG_DIR.glob("*.cg")):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn("_LightBuffer", text, f"{path.name} must not reference _LightBuffer")
+            self.assertNotIn("_CameraNormalsTexture", text, f"{path.name} must not reference _CameraNormalsTexture")
+        # Single-pass cutout PrePassFinal shaders must still clip against _Cutoff for exact depth-writes.
+        for name in ("concrete-cutout-final.frag.cg", "legacy-cutout-final.frag.cg", "particle-crystal-final.frag.cg"):
+            text = (CG_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("clip(", text, f"{name} must clip alpha for single-pass cutout depth-writes")
+            self.assertIn("_Cutoff", text, f"{name} must clip against _Cutoff")
+
     def test_pack_py_validates_manifest_and_digest(self):
         pack = _find_radical_pack_module()
         if pack is None:

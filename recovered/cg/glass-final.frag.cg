@@ -1,4 +1,4 @@
-// Cleanroom XULM/FINAL Glass XULM 2.5 PrePassFinal fragment program for PS Vita GXM.
+// Cleanroom XULM/FINAL Glass XULM 2.5 single-pass FP16 fragment program for PS Vita GXM.
 #ifdef HAS__ReflectionPower
 uniform float _ReflectionPower;
 #else
@@ -25,20 +25,23 @@ uniform float3 _WorldSpaceCameraPos;
 #define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
 #endif
 
-half4 main(float4 uv : TEXCOORD0, float4 screen_pos : TEXCOORD1, float3 wnormal : TEXCOORD2,
-           float3 wpos : TEXCOORD3, float3 sh : TEXCOORD4, half4 color : COLOR0) : COLOR {
-    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
-    float3 to_eye = _WorldSpaceCameraPos - wpos;
-    float3 v = to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-12));
-    float ndotv = abs(dot(n, v));
+half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXCOORD2,
+           float3 sh : TEXCOORD3, half4 color : COLOR0) : COLOR {
+    half3 n = normalize((half3)wnormal);
+    half3 v = normalize((half3)(_WorldSpaceCameraPos - wpos));
+    half ndotv = abs(dot(n, v));
 
-    float3 r = reflect(-v, n);
-    half fresnel = (half)pow(max(1.0 - ndotv, 1e-4), 2.5);
-    half streak = (half)pow(max(saturate(abs(r.x * 0.6 + r.y * 0.8)), 1e-4), 8.0);
+    half3 r = reflect(-v, n);
+    half f1 = half(1.0) - ndotv;
+    half fresnel = f1 * f1 * f1;
+    half s = saturate(abs(r.x * half(0.6) + r.y * half(0.8)));
+    half s2 = s * s;
+    half s4 = s2 * s2;
+    half streak = s4 * s4;
 
-    half refl = (half)saturate(_DefaultReflectionPower) * half(0.18) +
-                fresnel * (half)saturate(max(_ReflectionPower, _RimPower)) * half(0.45) +
-                streak * (half)saturate(_BlikPower) * half(0.55);
+    half refl = saturate((half)_DefaultReflectionPower) * half(0.18) +
+                fresnel * saturate((half)max(_ReflectionPower, _RimPower)) * half(0.45) +
+                streak * saturate((half)_BlikPower) * half(0.55);
     half3 col = half3(0.88, 0.94, 1.0) * refl;
     return half4(col, saturate(refl));
 }

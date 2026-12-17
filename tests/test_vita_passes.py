@@ -25,6 +25,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertEqual(vita["env"]["RADICAL_AUDIO_PRELOAD"], "0")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_KEEP_COMPRESSED"], "1")
         self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "16")
+        self.assertEqual(vita["env"]["RADICAL_RENDER_SCALE"], "0.75")
 
         names = [a["name"] for a in doc["assemblies"]]
         self.assertIn("SHCompat", names)
@@ -51,6 +52,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("VitaMenuRTHeight = 544", compat_src)
         self.assertIn("SUPERHOT_VITA_SHADOW_CASCADES", compat_src)
         self.assertIn("SUPERHOT_VITA_SHADOWS", compat_src)
+        self.assertIn("s_ShadowsEnabled = false;", compat_src)
         self.assertIn("ShouldDisableMonitorCapture", compat_src)
         self.assertIn("ShouldSkipSHGUIPrint", compat_src)
         self.assertIn("OnLateUpdate", compat_src)

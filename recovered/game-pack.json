@@ -131,7 +131,8 @@
     "env": {
       "RADICAL_AUDIO_PRELOAD": "0",
       "RADICAL_AUDIO_KEEP_COMPRESSED": "1",
-      "RADICAL_VITA_GXM_PREWARM_LPDDR_MIB": "16"
+      "RADICAL_VITA_GXM_PREWARM_LPDDR_MIB": "16",
+      "RADICAL_RENDER_SCALE": "0.75"
     }
   },
   "assemblies": [

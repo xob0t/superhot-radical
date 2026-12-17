@@ -1,7 +1,7 @@
 # SUPERHOT cleanroom Cg programs for the PS Vita (Radical docs/vita-shaders.md, "The manifest").
 # Original standalone Cg (sce_vp_psp2 / sce_fp_psp2) written from ShaderLab reflection metadata
-# and visual behaviour for SGX543MP4+ (half-precision fragment colour math, Legacy Deferred LDR/HDR
-# _LightBuffer decode, and procedural studio reflections with no cubemap or GrabPass dependency).
+# and visual behaviour for SGX543MP4+ (single-pass FP16 fragment lighting with zero deferred
+# G-buffer or light-buffer sampling, and procedural studio reflections with no cubemap/GrabPass).
 #
 # program<TAB>shader<TAB>pass<TAB>keywords (- for any variant)<TAB>vertex file<TAB>fragment file
 radical-cg-programs 1
