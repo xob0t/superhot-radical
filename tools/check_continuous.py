@@ -53,7 +53,7 @@ def script():
     last = next(event for _, event in reversed(intro.ADVANCE_INPUT) if event.startswith("mouse "))
     x, y = map(int, last.split()[1:])
     lines = [intro.ADVANCE_KEYS]
-    for frame, event in resume.EVENTS[1:]:
+    for frame, event in resume.NAV_SOURCE_EVENTS[1:]:
         frame += ENTRY - 3225
         if frame >= FRAMES:
             break

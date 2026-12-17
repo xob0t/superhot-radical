@@ -12,18 +12,32 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_boot
 import check_intro
 
-FRAMES = 7951
+FRAMES = 6696
 THIRD = "madCorridor"
-HANDOVER = 7255
+HANDOVER = 6000
 # Absolute mouse positions start at zero in the new process. The first six
 # alley events match check_intro at the same scene ages, with the cursor reset.
-EVENTS = (
+# After Enemy #2 falls at 4255, aim directly at Enemy #3 (4605) and strafe left
+# to clear Enemy #4 over the car hood (4835), triggering the automatic replay.
+ALLEY_PREFIX = (
     (3000, "tap Return"),
     (3592, "mouse -75 -16"), (3602, "down W"), (3722, "up W"), (3730, "mouse -278 -236"),
     (3752, "mousedown 0"), (3760, "mouseup 0"), (3955, "mouse 247 58"), (4006, "mousedown 0"),
     (4014, "mouseup 0"), (4025, "down W"), (4145, "up W"), (4155, "mouse 413 60"),
     (4255, "mousedown 0"), (4263, "mouseup 0"), (4265, "down D"), (4365, "up D"),
-    (4405, "down W"), (4565, "up W"), (4585, "mouse 1526 14"), (4625, "mousedown 0"),
+    (4405, "down W"), (4565, "up W"),
+)
+EVENTS = ALLEY_PREFIX + (
+    (4585, "mouse 715 51"), (4605, "mousedown 0"), (4613, "mouseup 0"),
+    (4630, "mouse 200 55"), (4640, "down A"), (4800, "up A"),
+    (4815, "mouse 378 64"), (4835, "mousedown 0"), (4843, "mouseup 0"),
+    (4850, "down D"), (5000, "up D"),
+    (HANDOVER, "mousedown 0"), (HANDOVER + 8, "mouseup 0"),
+)
+# Earlier alley navigation script kept for Unity 2020 NAV_PLAYER / NAV_AGENTS
+# and check_continuous comparisons.
+NAV_SOURCE_EVENTS = ALLEY_PREFIX + (
+    (4585, "mouse 1526 14"), (4625, "mousedown 0"),
     (4633, "mouseup 0"), (4655, "down D"), (4745, "up D"), (4750, "down W"),
     (4880, "up W"), (4915, "mouse 472 58"), (4975, "mousedown 0"), (4983, "mouseup 0"),
     (5005, "down W"), (5095, "up W"), (5125, "mouse 57 51"), (5135, "down W"),
@@ -31,14 +45,13 @@ EVENTS = (
     (5285, "down A"), (5395, "up A"), (5405, "down W"), (5525, "up W"),
     (5555, "mouse 622 28"), (5625, "mousedown 0"), (5633, "mouseup 0"), (5645, "down A"),
     (5765, "up A"), (5805, "down W"), (5975, "up W"),
-    (HANDOVER, "mousedown 0"), (HANDOVER + 8, "mouseup 0"),
 )
 KEYS = "".join(f"frame {f} {event}\n" for f, event in EVENTS)
 
 
 # Scene ages from an isolated Unity 2020.3.24f1 capture. The first two
 # samples are stationary, followed by a half-second walk and a full stop.
-ENTRY = 7547
+ENTRY = 6292
 CORRIDOR_FRAMES = ENTRY + 1080
 CORRIDOR_EVENTS = ((ENTRY + 330, "down W"), (ENTRY + 390, "up W"))
 CORRIDOR_KEYS = KEYS + "".join(f"frame {f} {event}\n" for f, event in CORRIDOR_EVENTS)
@@ -91,7 +104,7 @@ NAV_AGENTS = (
 )
 NAV_SAMPLES = sorted(set(NAV_PLAYER).union(*NAV_AGENTS))
 NAV_FRAMES = NAV_SAMPLES[-1] + 1
-NAV_EVENTS = tuple((f, event) for f, event in EVENTS if f < NAV_FRAMES)
+NAV_EVENTS = tuple((f, event) for f, event in NAV_SOURCE_EVENTS if f < NAV_FRAMES)
 MENU_FRAME = EVENTS[0][0]
 
 
@@ -182,7 +195,7 @@ def route_spec(corridor, navigation, menu_frame=MENU_FRAME):
 
 def capture(game, source=None, corridor=False, navigation=False, menu_frame=MENU_FRAME):
     keys, frames = route_spec(corridor, navigation, menu_frame)
-    shots = "2999,3300,3642,3747,3817,4132,4615,4965,5265,5615,6405,7005,7605,7700,7800,7900,7950"
+    shots = "2999,3300,3642,3747,3817,4132,4600,4830,5265,5500,6000,6350,6500,6695"
     samples = ""
     if corridor:
         samples = ",".join(str(ENTRY + age) for age in CORRIDOR_POSITIONS)

@@ -27,8 +27,18 @@ class ResumeTest(unittest.TestCase):
             if f == resume.HANDOVER:
                 self.log += self.replay
             self.log += f"I input-script frame {f}: {event}\n"
-        self.log += f"I scene    LoadScene(5 '{resume.THIRD}', mode=Single) -> handle 4 [frame 7547]\n"
+        self.log += f"I scene    LoadScene(5 '{resume.THIRD}', mode=Single) -> handle 4 [frame {resume.ENTRY}]\n"
         self.log += "I progress " + self.end
+        self.nav_end = self.end.replace(resume.THIRD, resume.check_intro.ALLEY)
+        self.nav_log = (
+            "I scene    LoadScene(0 'PCFirst', mode=Single) -> handle 1 [before frame 0]\n"
+            "I scene    LoadScene(1 'SHMenu', mode=Single) -> handle 2 [frame 37]\n"
+            "I input-script frame 3000: tap Return\n"
+            "I input-script frame 3002: up Return (tap)\n"
+            f"I scene    LoadScene(4 '{resume.check_intro.ALLEY}', mode=Single) -> handle 3 [frame 3225]\n"
+            + "".join(f"I input-script frame {f}: {event}\n" for f, event in resume.NAV_EVENTS[1:])
+            + "I progress " + self.nav_end
+        )
 
     def test_escape_and_continue_preserve_the_scene_and_clock_sequence(self):
         scene = resume.check_intro.ALLEY
@@ -54,18 +64,19 @@ class ResumeTest(unittest.TestCase):
             resume.check_route(log, end, calls)
 
     def test_resume(self):
-        self.assertEqual(resume.check_route(self.log, self.end, self.callbacks), 7547)
+        self.assertEqual(resume.check_route(self.log, self.end, self.callbacks), resume.ENTRY)
         self.assertEqual([int(line.split()[1]) for line in resume.KEYS.splitlines()],
                          sorted(f for f, _ in resume.EVENTS))
 
-    def test_navigation_is_a_strict_prefix_and_cannot_pass_as_a_clear(self):
-        self.assertTrue(resume.KEYS.startswith(resume.route_spec(False, True)[0]))
+    def test_navigation_shares_alley_prefix_and_cannot_pass_as_a_clear(self):
+        prefix = "".join(f"frame {f} {event}\n" for f, event in resume.ALLEY_PREFIX)
+        self.assertTrue(resume.KEYS.startswith(prefix))
+        self.assertTrue(resume.route_spec(False, True)[0].startswith(prefix))
         self.assertEqual(resume.NAV_FRAMES, 5386)
         with self.assertRaises(ValueError):
             resume.route_spec(True, True)
-        log = self.log.split("I input-script frame 5395:")[0]
-        end = self.end.replace(resume.THIRD, resume.check_intro.ALLEY)
-        log += "I progress " + end
+        log = self.nav_log
+        end = self.nav_end
         name = f"{resume.check_intro.ALLEY}FlowControl.Update"
         callbacks = {**self.callbacks, name: (2161, 0)}
         resume.check_route(log, end, callbacks, navigation=True)
@@ -85,9 +96,9 @@ class ResumeTest(unittest.TestCase):
         for corridor, navigation, frame in ((True, False, 3001), (False, False, 3001), (False, True, 3002)):
             with self.assertRaises(ValueError):
                 resume.route_spec(corridor, navigation, frame)
-        end = self.end.replace(resume.THIRD, resume.check_intro.ALLEY)
+        end = self.nav_end
         callbacks = {**self.callbacks, f"{resume.check_intro.ALLEY}FlowControl.Update": (2161, 0)}
-        log = self.log.split("I input-script frame 5395:")[0] + "I progress " + end
+        log = self.nav_log
         for frame in reversed([3000, 3002, 3225, *(f for f, _ in resume.NAV_EVENTS[1:])]):
             log = log.replace(f"frame {frame}", f"frame {frame + 1}")
         resume.check_route(log, end, callbacks, navigation=True, menu_frame=3001)
@@ -148,7 +159,8 @@ class ResumeTest(unittest.TestCase):
                     resume.copy_sandbox(work, other, destination)
 
     def test_rejects_wrong_entry_replay_input_or_handover(self):
-        for old, new in (("3225", "3250"), ("7547", "7254"), ("7547", "7940"),
+        entry = str(resume.ENTRY)
+        for old, new in (("3225", "3250"), (entry, str(resume.HANDOVER - 1)), (entry, str(resume.FRAMES - 10)),
                          ("4 '", "3 '"), ("tap Return", "tap A"), ("3752: mousedown", "3752: mouseup"),
                          (self.replay, ""), ("active scene", "inactive scene")):
             with self.subTest(old=old), self.assertRaises(ValueError):
@@ -159,7 +171,7 @@ class ResumeTest(unittest.TestCase):
     def test_corridor_requires_walk_and_both_transforms(self):
         log = self.log + "".join(f"\nI input-script frame {f}: {event}" for f, event in resume.CORRIDOR_EVENTS)
         self.assertEqual(resume.check_route(log, self.end, self.callbacks, True), resume.ENTRY)
-        for bad in (self.log, log.replace("7547", "7548"), log.replace("down W", "down A")):
+        for bad in (self.log, log.replace(str(resume.ENTRY), str(resume.ENTRY + 1)), log.replace("down W", "down A")):
             with self.assertRaises(ValueError):
                 resume.check_route(bad, self.end, self.callbacks, True)
         rows = [f"DETAIL f={resume.ENTRY + age} s=- go id=1 px={x} py={y} pz={z} path={path}\n"
@@ -246,3 +258,24 @@ class ResumeTest(unittest.TestCase):
             for other in (work / "intro-first", work / "desktop", work.parent / source.name):
                 with self.assertRaises(ValueError):
                     resume.copy_sandbox(work, other, work / "other", second_clear=True)
+
+    def test_third_advance_requires_replay_handover_and_fourth_level_updates(self):
+        end = f"end of run: active scene '{third.FOURTH}', 1 loaded"
+        log = (self.log.split("I scene    LoadScene(4")[0]
+               + f"I scene    LoadScene(5 '{resume.THIRD}', mode=Single) -> handle 3 [frame 3225]\n")
+        for f, event in third.ADVANCE_INPUT:
+            if f == third.ADVANCE_HANDOVER:
+                log += self.replay
+            log += f"I input-script frame {f}: {event}\n"
+        log += f"I scene    LoadScene(6 '{third.FOURTH}', mode=Single) -> handle 4 [frame {third.ADVANCE_ENTRY}]\n"
+        log += "I progress " + end
+        callbacks = {f"{scene}FlowControl.{method}": (calls, 0)
+                     for scene in (resume.THIRD, third.FOURTH)
+                     for method, calls in (("Start", 1), ("Update", 300))}
+        self.assertEqual(third.check_route(log, end, callbacks, advance=True), third.ADVANCE_ENTRY)
+        for bad in (log.replace(self.replay, ""), log.replace(str(third.ADVANCE_ENTRY), str(third.ADVANCE_HANDOVER - 1)),
+                    log.replace("6 '", "5 '"), log.replace("active scene", "inactive scene")):
+            with self.assertRaises(ValueError):
+                third.check_route(bad, end, callbacks, advance=True)
+        with self.assertRaises(ValueError):
+            third.check_route(log, end, {**callbacks, f"{third.FOURTH}FlowControl.Update": (100, 0)}, advance=True)
