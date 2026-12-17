@@ -7,15 +7,41 @@ uniform float _Power;
 #else
 #define _Power 0.0
 #endif
+#ifdef HAS__UpPower
+uniform float _UpPower;
+#else
+#define _UpPower 0.0
+#endif
+#ifdef HAS__DownPower
+uniform float _DownPower;
+#else
+#define _DownPower 0.0
+#endif
+#ifdef HAS__UpRange
+uniform float _UpRange;
+#else
+#define _UpRange 1.0
+#endif
+#ifdef HAS__DownRange
+uniform float _DownRange;
+#else
+#define _DownRange 1.0
+#endif
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
-    half4 col = (half4)tex2D(_MainTex, uv);
-    half p = (half)saturate(_Power);
-    if (p > half(0.001)) {
-        half m = (half)tex2D(_MaskTex, uv).r * p;
-        half lum = saturate(dot(col.rgb, half3(0.299, 0.587, 0.114)));
-        half3 grad = (half3)tex2D(_GradientMap, float2(float(lum), 0.5)).rgb;
-        col.rgb = lerp(col.rgb, grad, m);
-    }
-    return col;
+    float up_w = saturate(1.0 - (1.0 - uv.y) / max(_UpRange, 1e-4)) * _UpPower;
+    float dn_w = saturate(1.0 - uv.y / max(_DownRange, 1e-4)) * _DownPower;
+    half w = (half)saturate((up_w + dn_w) * saturate(_Power));
+    half m = (half)tex2D(_MaskTex, uv).r;
+    half eff = w * m;
+    half inv = half(1.0) - eff;
+
+    half4 orig = (half4)tex2D(_MainTex, uv);
+    half3 sat_orig = saturate(orig.rgb);
+    half avg = (sat_orig.r + sat_orig.g + sat_orig.b) * half(0.333333);
+    half3 grad = (half3)tex2D(_GradientMap, float2(float(avg), 0.5)).rgb;
+
+    half3 col = orig.rgb * inv + grad * eff;
+    col = col + max(orig.rgb - half3(1.0, 1.0, 1.0), half3(0.0, 0.0, 0.0)) * saturate(inv);
+    return half4(col, orig.a);
 }

@@ -1,12 +1,59 @@
 // Cleanroom Custom/BlitSHGUI fragment program for PS Vita GXM.
-// Composites _MenuTex over _MainTex with optional scale, offset and red override.
+// Composites _MenuTex (UICamera RT) over _MainTex with aspect-ratio UV mapping,
+// optional mosaic, scale, CRT fisheye, red override, HDR bump, additive/alpha
+// overlay mode, and letterbox kaszeta masking.
 uniform sampler2D _MainTex;
 uniform sampler2D _MenuTex;
 
-#ifdef HAS__ScaleFactor
-uniform float _ScaleFactor;
+#ifdef HAS__GlobalScreenWidth
+uniform float _GlobalScreenWidth;
 #else
-#define _ScaleFactor 1.0
+#define _GlobalScreenWidth 960.0
+#endif
+#ifdef HAS__GlobalScreenHeight
+uniform float _GlobalScreenHeight;
+#else
+#define _GlobalScreenHeight 544.0
+#endif
+#ifdef HAS__CurrentScreenRatio
+uniform float _CurrentScreenRatio;
+#else
+#define _CurrentScreenRatio 1.7647059
+#endif
+#ifdef HAS__DefaultScreenRatio
+uniform float _DefaultScreenRatio;
+#else
+#define _DefaultScreenRatio 1.7777778
+#endif
+#ifdef HAS__DefaultScreenRatioToCurrentScreenRatioRatio
+uniform float _DefaultScreenRatioToCurrentScreenRatioRatio;
+#else
+#define _DefaultScreenRatioToCurrentScreenRatioRatio 1.0
+#endif
+#ifdef HAS__GlobalIsEditor
+uniform float _GlobalIsEditor;
+#else
+#define _GlobalIsEditor 0.0
+#endif
+#ifdef HAS__FishEyeIntensityX
+uniform float _FishEyeIntensityX;
+#else
+#define _FishEyeIntensityX 0.0
+#endif
+#ifdef HAS__FishEyeIntensityY
+uniform float _FishEyeIntensityY;
+#else
+#define _FishEyeIntensityY 0.0
+#endif
+#ifdef HAS__MosaicFactorX
+uniform float _MosaicFactorX;
+#else
+#define _MosaicFactorX 0.0
+#endif
+#ifdef HAS__MosaicFactorY
+uniform float _MosaicFactorY;
+#else
+#define _MosaicFactorY 0.0
 #endif
 #ifdef HAS__GuiXOffset
 uniform float _GuiXOffset;
@@ -23,6 +70,26 @@ uniform float _OverrideWithRed;
 #else
 #define _OverrideWithRed 0.0
 #endif
+#ifdef HAS__ScaleFactor
+uniform float _ScaleFactor;
+#else
+#define _ScaleFactor 0.0
+#endif
+#ifdef HAS__KaszetaRemovalX
+uniform float _KaszetaRemovalX;
+#else
+#define _KaszetaRemovalX 1.0
+#endif
+#ifdef HAS__KaszetaRemovalY
+uniform float _KaszetaRemovalY;
+#else
+#define _KaszetaRemovalY 1.0
+#endif
+#ifdef HAS__HDRBump
+uniform float _HDRBump;
+#else
+#define _HDRBump 0.0
+#endif
 #ifdef HAS__OverlayMode
 uniform float _OverlayMode;
 #else
@@ -30,19 +97,48 @@ uniform float _OverlayMode;
 #endif
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
-    half4 main_col = (half4)tex2D(_MainTex, uv);
-    float scale = (_ScaleFactor > 0.001) ? _ScaleFactor : 1.0;
-    float2 gui_uv = (uv - 0.5) / scale + 0.5 + float2(_GuiXOffset, _GuiYOffset);
-    float inside = step(0.0, gui_uv.x) * step(gui_uv.x, 1.0) *
-                   step(0.0, gui_uv.y) * step(gui_uv.y, 1.0);
-    half4 menu_col = (half4)tex2D(_MenuTex, saturate(gui_uv)) * (half)inside;
+    float def_ratio = max(_DefaultScreenRatio, 0.001);
+    float cur_ratio = max(_CurrentScreenRatio, 0.001);
+    float2 wide_uv = float2((uv.x / def_ratio) * cur_ratio - _GuiXOffset, uv.y);
+    float2 tall_uv = float2(uv.x, (uv.y / cur_ratio) * def_ratio - _GuiYOffset);
+    float use_wide = step(_DefaultScreenRatioToCurrentScreenRatioRatio, 1.0);
+    float2 gui_uv = lerp(tall_uv, wide_uv, use_wide);
 
-    if (_OverrideWithRed > 0.001) {
-        half peak = max(menu_col.r, max(menu_col.g, menu_col.b));
-        menu_col.rgb = lerp(menu_col.rgb, half3(peak, half(0.0), half(0.0)), (half)saturate(_OverrideWithRed));
-    }
-    if (_OverlayMode > 0.5) {
-        return half4(lerp(main_col.rgb, menu_col.rgb, menu_col.a), half(1.0));
-    }
-    return half4(lerp(main_col.rgb, menu_col.rgb, menu_col.a), half(1.0));
+    float2 msteps = max((float2(1.0, 1.0) - float2(_MosaicFactorX, _MosaicFactorY)) *
+                        float2(_GlobalScreenWidth, _GlobalScreenHeight),
+                        float2(1.0, 1.0));
+    gui_uv = floor(gui_uv * msteps) / msteps + float2(0.5, 0.5) / msteps;
+
+    gui_uv = (gui_uv - float2(0.5, 0.5)) * (1.0 - _ScaleFactor) + float2(0.5, 0.5);
+
+    float2 q = (uv - float2(0.5, 0.5)) * 2.0;
+    float aspect = _GlobalScreenWidth / max(_GlobalScreenHeight, 1.0);
+    float2 bend = (float2(1.0, 1.0) - q.yx * q.yx) *
+                  float2(_FishEyeIntensityY, _FishEyeIntensityX) * aspect * 0.15625;
+    gui_uv = gui_uv - bend * q;
+
+    half4 menu_col = (half4)tex2D(_MenuTex, gui_uv);
+    float2 centered = float2(0.5, 0.5) - gui_uv;
+
+    half3 red_mult = (half)_OverrideWithRed * half3(4.0, -1.0, -1.0) + half3(1.0, 1.0, 1.0);
+    half3 c = menu_col.rgb * red_mult;
+    half red_excess = c.r - half(0.5) * (c.g + c.b);
+    c.r = c.r - red_excess * half(0.7);
+    c.b = c.b + red_excess * half(0.1);
+
+    half3 hdr_mask = step(half3(0.95, 0.95, 0.95), c);
+    c = c + hdr_mask * (half)_HDRBump;
+
+    half4 main_col = (half4)tex2D(_MainTex, uv);
+    half3 alpha_blend = main_col.rgb * (half(1.0) - menu_col.a) + c * menu_col.a;
+    half3 add_blend = min(c + main_col.rgb, max(main_col.rgb, half3(2.0, 2.0, 2.0)));
+    half ov = (half)_OverlayMode;
+    half3 out_rgb = add_blend * (half(1.0) - ov) + alpha_blend * ov;
+
+    float lim_x = (_KaszetaRemovalX * cur_ratio + _GlobalIsEditor + 0.62) * 0.5;
+    float lim_y = (_KaszetaRemovalY * 1.2 + _GlobalIsEditor + 0.83) * 0.5;
+    float in_x = step(abs(centered.x), lim_x);
+    float in_y = step(abs(centered.y), lim_y);
+    half mask = (half)(in_x * in_y);
+    return half4(out_rgb * mask, mask);
 }

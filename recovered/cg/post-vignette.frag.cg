@@ -1,6 +1,7 @@
 // Cleanroom XULM/postprocess/Vignette from mask fragment program for PS Vita GXM.
 uniform sampler2D _MainTex;
 uniform sampler2D _VignetteMask;
+uniform sampler2D _GradientMap;
 #ifdef HAS__Power
 uniform float _Power;
 #else
@@ -8,11 +9,15 @@ uniform float _Power;
 #endif
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
-    half4 col = (half4)tex2D(_MainTex, uv);
-    half p = (half)saturate(_Power);
-    if (p > half(0.001)) {
-        half mask = (half)tex2D(_VignetteMask, uv).r;
-        col.rgb = lerp(col.rgb, col.rgb * mask, p);
-    }
-    return col;
+    half4 orig = (half4)tex2D(_MainTex, uv);
+    half3 sat_orig = saturate(orig.rgb);
+    half avg = (sat_orig.r + sat_orig.g + sat_orig.b) * half(0.333333);
+    half3 grad = (half3)tex2D(_GradientMap, float2(float(avg), 0.5)).rgb;
+
+    half mask = (half)tex2D(_VignetteMask, uv).r;
+    half w = mask * (half)_Power;
+    half3 col = sat_orig * (half(1.0) - w) + grad * w;
+    half hdr_keep = half(1.0) - saturate(w + half(0.2));
+    col = col + max(orig.rgb - half3(1.0, 1.0, 1.0), half3(0.0, 0.0, 0.0)) * hdr_keep;
+    return half4(col, orig.a);
 }

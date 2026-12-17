@@ -8,10 +8,9 @@ uniform float _GlobalGammaValue;
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
     float4 col = tex2D(_MainTex, uv);
-    float g = (_GlobalGammaValue > 0.05) ? _GlobalGammaValue : 1.0;
-    if (abs(g - 1.0) > 0.005) {
-        float inv_g = 1.0 / g;
-        col.rgb = pow(max(col.rgb, float3(1e-4, 1e-4, 1e-4)), float3(inv_g, inv_g, inv_g));
+    float exp_val = 2.0 - _GlobalGammaValue;
+    if (abs(exp_val - 1.0) > 0.005) {
+        col.rgb = pow(max(col.rgb, float3(1e-4, 1e-4, 1e-4)), float3(exp_val, exp_val, exp_val));
     }
     return (half4)col;
 }
