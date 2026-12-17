@@ -118,6 +118,21 @@
   "pass_sources": [
     "passes/*.cs"
   ],
+  "vita": {
+    "title_id": "SPHT00001",
+    "title": "SUPERHOT",
+    "short_title": "SUPERHOT",
+    "data": "ux0:radical-data/superhot/Data",
+    "platform": "WindowsPlayer",
+    "physics3d": true,
+    "navmesh": true,
+    "gc_time_slice_ms": 3,
+    "env": {
+      "RADICAL_AUDIO_PRELOAD": "0",
+      "RADICAL_AUDIO_KEEP_COMPRESSED": "1",
+      "RADICAL_VITA_GXM_PREWARM_LPDDR_MIB": "16"
+    }
+  },
   "assemblies": [
     {
       "name": "SHCompat",

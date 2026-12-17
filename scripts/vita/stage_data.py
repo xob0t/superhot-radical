@@ -1,0 +1,738 @@
+"""Stages SUPERHOT's Unity 2020.3 data and type-tree schemas to the Vita host (Vita3K) or a PS Vita console (--console HOST).
+
+Adapted from xob0t/mrb-radical and xob0t/rubinite-radical (MIT, (c) 2026 xob0t) scripts/vita/stage_data.py.
+
+    python -I scripts/vita/stage_data.py [--game <SUPERHOT folder>] [--schemas work/typetrees]
+        [--texture-pack work/textures/pack | --full]
+        [--audio-overlay work/audio-overlay/resources.assets | --no-audio-overlay]
+        [--console <host> [--probe]] [--local <dir>] [--dry-run] [--force] [--keep N]
+
+- Verifies build identity against recovered/game-pack.json before reading or sending any game file.
+- Stages SH_Data without Managed/, Plugins/, FFMPEGEncoding/ (desktop ffmpeg), and StreamingAssets/*.mp4
+  (unplayable desktop video clips) to ux0:radical-data/superhot/Data (from game-pack.json's vita.data),
+  and schemas 2020.3.24f1 + 2020.3.22f1 to ux0:radical-data/superhot/typetrees.
+- Audio overlay (default): swaps resources.assets for tools/stream_audio.py's verified streaming copy
+  (verified against stream_audio.OVERLAY_SHA), dropping resident audio from ~185 MiB to ~21 MiB.
+- Slim by default: includes radical-textures/ and radical-textures.required from tools/build_vita_textures.py
+  and omits every .resS stream file that only substituted textures read.
+- Publishes atomically on the Vita host under flock on stage-superhot.lock (writing stage.request,
+  updating symlinks, pruning old versions not held by running Vita3K sessions).
+"""
+
+import argparse
+import ftplib
+import functools
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import posixpath
+import re
+import secrets
+import shlex
+import shutil
+import stat
+import subprocess
+import sys
+import tarfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parents[1]
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(REPO / "tools"))
+import port  # noqa: E402
+import stream_audio  # noqa: E402
+
+RECORD = ".radical-stage"
+MANIFEST = ".radical-stage.json"
+SCHEMAS = ("2020.3.24f1", "2020.3.22f1")
+LEFT_OUT_DIRS = ("Managed", "Plugins", "FFMPEGEncoding")
+TEXTURE_PACK = REPO / "work" / "textures" / "pack"
+AUDIO_OVERLAY = stream_audio.OVERLAY / "resources.assets"
+KEEP = 2
+LOCK_NAME = "stage-superhot"
+CONSOLE_PORT_DEST = "ux0:radical-data/superhot"
+CONSOLE_MARGIN = 256 << 20
+CONSOLE_CLUSTER = 128 << 10
+CONSOLE_PARTS = ("data", "schemas")
+CONSOLE_OWNER = "superhot-radical scripts/vita/stage_data.py"
+LOCK_RECEIPTS = ("RADICAL_LOCKS", "RUB_LOCKS")
+
+_radical_cache = None
+
+
+def radical_root():
+    global _radical_cache
+    if _radical_cache is None:
+        locator = port.locate()
+        _radical_cache = locator.radical(
+            needs=("pipeline", "vita_target", "texture_subst"),
+            exe=False,
+        )
+    return _radical_cache
+
+
+def _load_radical(rel, mod_name):
+    p = radical_root() / rel
+    spec = importlib.util.spec_from_file_location(mod_name, p)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+@functools.lru_cache(maxsize=None)
+def local_config():
+    return _load_radical("tools/local_config.py", "radical_local_config")
+
+
+@functools.lru_cache(maxsize=None)
+def packs():
+    return _load_radical("tools/recovered/pack.py", "radical_pack")
+
+
+@functools.lru_cache(maxsize=None)
+def rec_build():
+    sys.path.insert(0, str(radical_root() / "tools" / "recovered"))
+    return _load_radical("tools/recovered/build.py", "radical_build")
+
+
+@functools.lru_cache(maxsize=None)
+def subst():
+    return _load_radical("tools/texture-subst/subst.py", "radical_subst")
+
+
+@functools.lru_cache(maxsize=None)
+def vita():
+    sys.path.insert(0, str(radical_root() / "tools" / "recovered"))
+    return _load_radical("tools/recovered/vita.py", "radical_vita")
+
+
+def vita_host():
+    lc = local_config()
+    try:
+        return lc.vita_ssh()
+    except lc.Missing as e:
+        sys.exit(f"stage_data.py: {e}")
+
+
+def ux0():
+    lc = local_config()
+    try:
+        return f"{lc.vita_root()}/data/Vita3K/ux0"
+    except lc.Missing as e:
+        sys.exit(f"stage_data.py: {e}")
+
+
+def dest():
+    return f"{ux0()}/radical-data"
+
+
+def port_dest():
+    return f"{dest()}/superhot"
+
+
+def request():
+    return f"{port_dest()}/stage.request"
+
+
+VERIFY_FN = r"""
+import hashlib, json, os, sys
+def verify(d):
+    try:
+        m = json.load(open(os.path.join(d, ".radical-stage.json")))
+    except (OSError, ValueError):
+        return "no readable manifest"
+    files = m.get("files") if isinstance(m, dict) else None
+    if (not isinstance(files, list) or not isinstance(m.get("digest"), str) or not m["digest"] or
+            not all(isinstance(f, dict) and isinstance(f.get("name"), str) and type(f.get("size")) is int and
+                    isinstance(f.get("sha256"), str) for f in files)):
+        return "a malformed manifest"
+    want = {f["name"]: f for f in files}
+    have = set()
+    for root, dirs, files in os.walk(d):
+        for n in files:
+            rel = os.path.relpath(os.path.join(root, n), d).replace(os.sep, "/")
+            if rel not in (".radical-stage.json", ".radical-stage"):
+                have.add(rel)
+    bad = sorted(have ^ set(want))
+    for name, f in want.items():
+        p = os.path.join(d, name)
+        if name in have and (os.path.islink(p) or os.path.getsize(p) != f["size"]):
+            bad.append(name)
+        elif name in have:
+            h = hashlib.sha256()
+            with open(p, "rb") as fh:
+                for chunk in iter(lambda: fh.read(1 << 20), b""):
+                    h.update(chunk)
+            if h.hexdigest() != f["sha256"]:
+                bad.append(name)
+    if bad:
+        return "staged copy differs from its manifest: " + ", ".join(bad[:10])
+    with open(os.path.join(d, ".radical-stage"), "w") as fh:
+        fh.write(m["digest"] + "\n")
+    return None
+"""
+
+VERIFY = VERIFY_FN + r"""
+why = verify(sys.argv[1])
+if why:
+    print(why)
+    sys.exit(1)
+"""
+
+PUBLISH = VERIFY_FN + r"""
+import fcntl, re, secrets, shutil, signal
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+a = json.loads(sys.argv[1])
+out = []
+
+def say(line):
+    out.append(line)
+
+def record(d):
+    try:
+        return open(os.path.join(d, ".radical-stage")).read().strip()
+    except OSError:
+        return ""
+
+def remove_free(path):
+    fd = os.open(path + ".hold", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            say("kept " + os.path.basename(path) + ": a run holds it")
+            return
+        shutil.rmtree(path)
+        os.unlink(path + ".hold")
+        say("removed " + os.path.basename(path))
+    finally:
+        os.close(fd)
+
+def requested():
+    names = {}
+    try:
+        for line in open(a["request"]):
+            k, _, v = line.strip().partition(" ")
+            if k in ("data", "schemas") and v.startswith(a["ux0"] + "/"):
+                names[k] = os.path.basename(v)
+    except OSError:
+        pass
+    return names
+
+def finish(code):
+    try:
+        print("\n".join(out), flush=True)
+    except OSError:
+        pass
+    sys.exit(code)
+
+current = requested()
+chosen = {}
+for e in a["entries"]:
+    dest, digest, tmp, key = e["dest"], e["digest"], e["tmp"], e["key"]
+    parent, base = os.path.dirname(dest), os.path.basename(dest)
+    os.makedirs(parent, exist_ok=True)
+    pat = re.compile(re.escape(base) + r"\.v-" + digest[:16] + r"(\.r[0-9a-f]{12})?$")
+    cands = sorted(n for n in os.listdir(parent) if pat.match(n) and os.path.isdir(os.path.join(parent, n))
+                   and not os.path.islink(os.path.join(parent, n)))
+    if current.get(key) in cands:
+        cands.remove(current[key])
+        cands.insert(0, current[key])
+    if tmp:
+        for c in cands:
+            why = verify(os.path.join(parent, c))
+            if why is None:
+                chosen[key] = c
+                break
+            say(c + " on the Vita host does not match its manifest (" + why + ")")
+            try:
+                os.unlink(os.path.join(parent, c, ".radical-stage"))
+            except OSError:
+                pass
+        if key in chosen:
+            shutil.rmtree(tmp)
+            say("verified the existing " + chosen[key])
+        else:
+            name = base + ".v-" + digest[:16]
+            if os.path.lexists(os.path.join(parent, name)):
+                name += ".r" + secrets.token_hex(6)
+            os.rename(tmp, os.path.join(parent, name))
+            chosen[key] = name
+            say("installed " + name)
+    else:
+        for c in cands:
+            if record(os.path.join(parent, c)) == digest:
+                chosen[key] = c
+                break
+        if key not in chosen:
+            say("no verified " + base + ".v-" + digest[:16] + " on the Vita host; send it again (--force)")
+            finish(3)
+
+req = a["request"]
+os.makedirs(os.path.dirname(req), exist_ok=True)
+tmp_req = req + ".tmp-" + str(os.getpid())
+with open(tmp_req, "w") as fh:
+    fh.write("# scripts/vita/stage_data.py (superhot-radical): the staged versions, read once by a run\n")
+    for e in a["entries"]:
+        fh.write(e["key"] + " " + a["ux0"] + "/" + os.path.relpath(os.path.join(os.path.dirname(e["dest"]),
+                                                                             chosen[e["key"]]), a["root"]) + "\n")
+    fh.flush()
+    os.fsync(fh.fileno())
+os.rename(tmp_req, req)
+dfd = os.open(os.path.dirname(req), os.O_RDONLY)
+os.fsync(dfd)
+os.close(dfd)
+say("requested " + ", ".join(e["key"] + " " + chosen[e["key"]] for e in a["entries"]))
+
+for e in a["entries"]:
+    dest = e["dest"]
+    new = dest + ".link-new"
+    if os.path.lexists(new):
+        os.unlink(new)
+    os.symlink(chosen[e["key"]], new)
+    if os.path.isdir(dest) and not os.path.islink(dest):
+        os.rename(dest, dest + ".v-old-" + str(os.getpid()))
+    os.rename(new, dest)
+
+for e in a["entries"]:
+    dest, key = e["dest"], e["key"]
+    parent, base = os.path.dirname(dest), os.path.basename(dest)
+    vers = [n for n in os.listdir(parent) if n.startswith(base + ".v-") and not n.endswith(".hold")
+            and ".tmp-" not in n and os.path.isdir(os.path.join(parent, n)) and not os.path.islink(os.path.join(parent, n))]
+    vers.sort(key=lambda n: os.path.getmtime(os.path.join(parent, n)), reverse=True)
+    others = [n for n in vers if n != chosen[key]]
+    unverified = [n for n in others if not record(os.path.join(parent, n))]
+    verified = [n for n in others if n not in unverified]
+    for n in unverified + verified[a["keep"] - 1:]:
+        remove_free(os.path.join(parent, n))
+finish(0)
+"""
+
+
+def is_under(p, root):
+    try:
+        Path(p).relative_to(root)
+        return True
+    except ValueError:
+        return False
+
+
+def data_files(root, data):
+    """Collect SH_Data files excluding Managed/, Plugins/, FFMPEGEncoding/, and desktop .mp4 videos."""
+    data = Path(data).resolve(strict=True)
+    root = Path(root).resolve(strict=True)
+    if not is_under(data, root):
+        sys.exit(f"{data} is outside the install {root}")
+    out = []
+    for dirpath, dirnames, filenames in os.walk(data):
+        d = Path(dirpath)
+        if d == data:
+            dirnames[:] = [n for n in dirnames if n not in LEFT_OUT_DIRS]
+        dirnames.sort()
+        for n in dirnames:
+            r = (d / n).resolve()
+            if not is_under(r, data):
+                sys.exit(f"{d / n} resolves to {r}, outside {data}")
+        for n in sorted(filenames):
+            rel = (d / n).relative_to(data).as_posix()
+            if rel.lower().startswith("streamingassets/") and rel.lower().endswith(".mp4"):
+                continue
+            f = d / n
+            r = f.resolve(strict=True)
+            if not is_under(r, data) or not stat.S_ISREG(os.stat(r).st_mode):
+                sys.exit(f"{f} resolves to {r}: not a regular file inside {data}")
+            out.append((r, rel))
+    return out
+
+
+def apply_audio_overlay(files, overlay_path: Path):
+    """Replace resources.assets with stream_audio.py's verified streaming overlay."""
+    overlay_path = Path(overlay_path).resolve(strict=True)
+    got = file_sha256(overlay_path)
+    if got != stream_audio.OVERLAY_SHA:
+        sys.exit(f"audio overlay {overlay_path} has SHA-256 {got}, expected {stream_audio.OVERLAY_SHA}: "
+                 "run tools/stream_audio.py again")
+    replaced = False
+    out = []
+    for f, name in files:
+        if name.lower() == "resources.assets":
+            out.append((overlay_path, name))
+            replaced = True
+        else:
+            out.append((f, name))
+    if not replaced:
+        sys.exit("SH_Data has no resources.assets to replace with the audio overlay")
+    return out
+
+
+def file_sha256(f):
+    h = hashlib.sha256()
+    with open(f, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def slim(files, pack_dir, build_name):
+    pack_dir = Path(pack_dir)
+    s = subst()
+    textures_dir = s.DEFAULT_FOLDER
+    try:
+        staging = json.loads((pack_dir / "staging.json").read_text(encoding="utf-8"))
+        m, digests = s.verify_pack(pack_dir / "manifest.bin")
+        required = (pack_dir / s.REQUIRED_NAME).read_text(encoding="ascii").strip()
+    except (OSError, ValueError, s.SubstError) as e:
+        sys.exit(f"the texture pack in {pack_dir} isn't usable ({e}): "
+                 "run tools/build_vita_textures.py, or stage --full")
+    if m.build != build_name or staging.get("build") != build_name:
+        sys.exit(f"the texture pack is for {m.build!r}, the install is {build_name!r}: build the pack again")
+    if staging.get("manifest_sha256") != digests["manifest.bin"] or required != digests["manifest.bin"]:
+        sys.exit("the texture pack's staging.json or required marker is from another pack: build the pack again")
+    recorded = staging["files"]
+    top = {name.lower(): f for f, name in files if "/" not in name}
+    other = sorted(set(top) ^ set(recorded))
+    if other:
+        sys.exit(f"the data's files aren't the ones the texture pack was built from ({', '.join(other[:5])}): "
+                 "build the pack again")
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        digests_now = dict(zip(top, pool.map(file_sha256, top.values())))
+    changed = sorted(k for k, f in top.items()
+                     if f.stat().st_size != recorded[k]["size"] or digests_now[k] != recorded[k]["sha256"])
+    if changed:
+        sys.exit(f"{', '.join(changed[:5])} changed since the texture pack was built: build the pack again")
+    leave = {k.lower() for k in staging.get("streams", [])}
+    out = [(f, name) for f, name in files if name.lower() not in leave]
+    left_out = sum(top[k].stat().st_size for k in leave if k in top)
+    if any(n.lower().startswith(textures_dir + "/") or n.lower() == s.REQUIRED_NAME for _, n in files):
+        sys.exit(f"the game's data already has a {textures_dir} folder or {s.REQUIRED_NAME}")
+    pack = [((pack_dir / n).resolve(strict=True), f"{textures_dir}/{n}") for n, _ in m.containers]
+    pack.append(((pack_dir / "manifest.bin").resolve(strict=True), f"{textures_dir}/manifest.bin"))
+    pack.append(((pack_dir / s.REQUIRED_NAME).resolve(strict=True), s.REQUIRED_NAME))
+    out += pack
+    total_of = lambda lst: sum(f.stat().st_size for f, _ in lst)  # noqa: E731
+    return out, {"before": total_of(files), "after": total_of(out), "left_out": left_out,
+                 "pack": total_of(pack), "textures": len(m.textures)}
+
+
+def schema_files(schemas_dir: Path):
+    schemas_dir = Path(schemas_dir).resolve(strict=True)
+    out = []
+    for ver in SCHEMAS:
+        f = schemas_dir / f"{ver}.bin"
+        if not f.is_file():
+            sys.exit(f"missing schema {f}: run tools/typetrees/gen_schema.py {' '.join(SCHEMAS)}")
+        out.append((f.resolve(strict=True), f.name))
+    return out
+
+
+def write_local(files, folder):
+    folder = Path(folder).resolve()
+    if not is_under(folder, (REPO / "work").resolve()) or folder.exists():
+        sys.exit(f"--local takes a new folder under {REPO / 'work'}: {folder}")
+    for f, name in files:
+        dst = folder / "SH_Data" / name
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(f, dst)
+    print(f"wrote {len(files)} files to {folder / 'SH_Data'}")
+
+
+def manifest(files):
+    entries = [{"name": name, "size": f.stat().st_size, "sha256": file_sha256(f)} for f, name in files]
+    h = hashlib.sha256()
+    for e in entries:
+        h.update(f"{e['name']}\0{e['size']}\0{e['sha256']}\n".encode("utf-8"))
+    return {"digest": h.hexdigest(), "files": entries}
+
+
+def checked_dest(remote):
+    norm = posixpath.normpath(remote)
+    if norm != remote or not re.fullmatch(r"/[A-Za-z0-9_./-]+", remote) or ".." in remote.split("/"):
+        sys.exit(f"refusing to stage to {remote!r}: not a plain path")
+    if not remote.startswith(port_dest() + "/"):
+        sys.exit(f"refusing to stage to {remote}: only {port_dest()}/... is this tool's")
+    return remote
+
+
+def remote_dir(vp):
+    if not packs().VITA_DIR.fullmatch(vp or "") or not vp.startswith("ux0:"):
+        sys.exit(f"the pack's vita.data {vp!r} is not a plain folder on ux0:")
+    return checked_dest(f"{ux0()}/{vp[len('ux0:'):]}")
+
+
+def pack_vita_data():
+    doc = json.loads((port.PACK / "game-pack.json").read_text(encoding="utf-8"))
+    v = doc.get("vita") or {}
+    if not v.get("data"):
+        sys.exit("recovered/game-pack.json has no vita.data")
+    return v["data"]
+
+
+def destinations(vita_data):
+    data_remote = remote_dir(vita_data)
+    if not data_remote.endswith("/Data"):
+        sys.exit(f"the pack's vita.data {vita_data} doesn't end in /Data: the schemas go beside it")
+    return data_remote, checked_dest(posixpath.dirname(data_remote) + "/typetrees")
+
+
+def console_destinations(vita_data):
+    data = vita_data or ""
+    if not packs().VITA_DIR.fullmatch(data) or not data.startswith(CONSOLE_PORT_DEST + "/") or ".." in data.split("/"):
+        sys.exit(f"the pack's vita.data {data!r} is not a plain folder in {CONSOLE_PORT_DEST}/")
+    if not data.endswith("/Data"):
+        sys.exit(f"the pack's vita.data {data} doesn't end in /Data: the schemas go beside it")
+    return data, posixpath.dirname(data) + "/typetrees"
+
+
+def ssh(command, stdin=None, check=True):
+    r = subprocess.run(["ssh", vita_host(), command], input=stdin, capture_output=True)
+    if check and r.returncode != 0:
+        sys.exit(f"ssh {vita_host()}: exit {r.returncode}: {(r.stdout + r.stderr).decode('utf-8', 'replace').strip()}")
+    return r.stdout.decode("utf-8", "replace")
+
+
+def vita_path(remote):
+    return "ux0:" + remote[len(ux0()) + 1:]
+
+
+def lock_path():
+    return f"{vita().remote_base()}/locks/{LOCK_NAME}.lock"
+
+
+def on_vita_host(remote, digest):
+    q = shlex.quote(f"{remote}.v-{digest[:16]}")
+    out = ssh(f"for d in {q} {q}.r????????????; do [ -d \"$d\" ] && [ ! -L \"$d\" ] && "
+              f"cat \"$d/{RECORD}\" 2>/dev/null; done; true")
+    return digest in out.split()
+
+
+def send(files, remote, key, dry_run, force=False):
+    remote = checked_dest(remote)
+    total = sum(f.stat().st_size for f, _ in files)
+    print(f"hashing {len(files)} files, {total / 2**20:.1f} MiB ...", flush=True)
+    m = manifest(files)
+    want = m["digest"]
+    entry = {"key": key, "dest": remote, "digest": want, "tmp": ""}
+    if not force and on_vita_host(remote, want):
+        print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {vita_host()}:{remote}.v-{want[:16]}")
+        return None if dry_run else entry
+    print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {vita_host()}:{remote} (sha256 {want[:16]})", flush=True)
+    if dry_run:
+        return None
+    version = f"{remote}.v-{want[:16]}"
+    tmp = f"{version}.tmp-{secrets.token_hex(6)}"
+    proc = subprocess.Popen(["ssh", vita_host(), f"mkdir -p {shlex.quote(tmp)} && tar xzf - -C {shlex.quote(tmp)}"],
+                            stdin=subprocess.PIPE)
+    with tarfile.open(fileobj=proc.stdin, mode="w|gz", compresslevel=1) as tar:
+        for f, name in files:
+            tar.add(str(f), arcname=name, recursive=False)
+        data = json.dumps(m).encode("utf-8")
+        info = tarfile.TarInfo(MANIFEST)
+        info.size = len(data)
+        tar.addfile(info, io.BytesIO(data))
+    proc.stdin.close()
+    if proc.wait() != 0:
+        ssh(f"rm -rf {shlex.quote(tmp)}", check=False)
+        sys.exit(f"ssh {vita_host()}: the copy failed (exit {proc.returncode})")
+    r = subprocess.run(["ssh", vita_host(), f"python3 -c {shlex.quote(VERIFY)} {shlex.quote(tmp)}"])
+    if r.returncode != 0:
+        ssh(f"rm -rf {shlex.quote(tmp)}", check=False)
+        sys.exit(f"the copy on {vita_host()} didn't verify; nothing was replaced")
+    entry["tmp"] = tmp
+    return entry
+
+
+def publish(entries, keep=KEEP):
+    args = json.dumps({"entries": entries, "keep": keep, "request": request(),
+                       "ux0": "ux0:radical-data", "root": dest()})
+    cmd = (f"mkdir -p {shlex.quote(vita().remote_base())}/locks && "
+           f"exec flock -w 1800 {shlex.quote(lock_path())} "
+           f"python3 -c {shlex.quote(PUBLISH)} {shlex.quote(args)}")
+    r = subprocess.run(["ssh", vita_host(), cmd], capture_output=True)
+    text = (r.stdout + r.stderr).decode("utf-8", "replace").strip()
+    if text:
+        print(text)
+    if r.returncode != 0:
+        tmps = " ".join(shlex.quote(e["tmp"]) for e in entries if e["tmp"])
+        if tmps:
+            cleanup = (f"mkdir -p {shlex.quote(vita().remote_base())}/locks && "
+                       f"exec flock -w 1800 {shlex.quote(lock_path())} rm -rf -- {tmps}")
+            ssh(cleanup, check=False)
+        sys.exit(f"ssh {vita_host()}: publish failed (exit {r.returncode})")
+
+
+@functools.lru_cache(maxsize=None)
+def console_device():
+    return _load_radical("tools/vita-console/device.py", "radical_vita_console_device")
+
+
+def inside_lock():
+    return any("vita-device" in (os.environ.get(v) or "").split(",") for v in LOCK_RECEIPTS)
+
+
+def console_stage(a, parts):
+    device = console_device()
+    c = None
+    if not a.dry_run or a.probe:
+        try:
+            c = device.Console(a.console)
+            if not a.dry_run:
+                device.reconcile(c)
+        except device.Failed as e:
+            sys.exit(f"{a.console}: {e}")
+    try:
+        for files, dest_dir in parts:
+            total = sum(f.stat().st_size for f, _ in files)
+            print(f"hashing {len(files)} files, {total / 2**20:.1f} MiB ...", flush=True)
+            m = manifest(files)
+            want = m["digest"]
+            if c is None:
+                print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {dest_dir} (version {want[:16]}); dry run")
+                continue
+            have = (c.get_or_none(f"{dest_dir}/{RECORD}") or b"").decode("utf-8", "replace").strip()
+            if have == want and not a.force:
+                print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {c.host}:{dest_dir} (sha256 {want[:16]})")
+                continue
+            sizes = {e["name"]: e["size"] for e in m["files"]}
+            need = total + CONSOLE_CLUSTER * len(files) + CONSOLE_MARGIN
+            if a.dry_run:
+                print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {c.host}:{dest_dir}; needs {need / 2**20:.0f} MiB (dry run)")
+                continue
+            mx, free, how = c.df("ux0:")
+            if free < need:
+                sys.exit(f"not enough room on {c.host}'s ux0: {free / 2**20:.0f} MiB free, {need / 2**20:.0f} MiB needed")
+            tmp = f"{dest_dir}.v-{want[:16]}.tmp-console"
+            c.mkdirs(tmp)
+            c.put_bytes(device.owner_marker(CONSOLE_OWNER, want), f"{tmp}/{device.OWNER_FILE}")
+            made, sent, t0, shown = set(), 0, time.time(), 0
+            for f, name in files:
+                parent = posixpath.dirname(name)
+                if parent not in made:
+                    c.mkdirs(f"{tmp}/{parent}" if parent else tmp)
+                    made.add(parent)
+                for attempt in (1, 2):
+                    try:
+                        c.put(f, f"{tmp}/{name}", blocksize=1 << 20)
+                        break
+                    except (OSError, EOFError, ftplib.Error) as e:
+                        if attempt == 2:
+                            sys.exit(f"sending {name} to {c.host} failed twice: {e}")
+                        c.close()
+                sent += sizes[name]
+                if sent - shown >= 64 << 20 or sent == total:
+                    shown = sent
+                    dt = max(time.time() - t0, 0.001)
+                    print(f"  {sent / 2**20:.0f} of {total / 2**20:.0f} MiB ({sent / 2**20 / dt:.2f} MiB/s)", flush=True)
+            meta = json.dumps(m).encode("utf-8")
+            c.put_bytes(meta, f"{tmp}/{MANIFEST}")
+            hashes, _, secs = c.hash(tmp, seconds=int(total / (2 << 20)) + 600)
+            want_map = {e["name"]: (e["size"], e["sha256"]) for e in m["files"]}
+            for own in (RECORD, MANIFEST, device.OWNER_FILE):
+                hashes.pop(own, None)
+            bad = sorted(n for n in set(want_map) ^ set(hashes) if True) + sorted(
+                n for n, v in want_map.items() if n in hashes and hashes[n] != v
+            )
+            print(f"  hashed on console: {len(hashes)} files in {secs:.1f} s; {len(bad)} differ")
+            if bad:
+                device.remove_tree(c, tmp)
+                sys.exit(f"copy on {c.host} failed verification ({', '.join(bad[:10])}); removed")
+            c.put_bytes((want + "\n").encode(), f"{tmp}/{RECORD}")
+            device.publish(c, dest_dir, tmp, want, RECORD, CONSOLE_OWNER, a.keep)
+    finally:
+        if c is not None:
+            c.close()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0], allow_abbrev=False)
+    ap.add_argument("--console", metavar="HOST", help="stage to a PS Vita console instead of the Vita host")
+    ap.add_argument("--only", choices=CONSOLE_PARTS, help=argparse.SUPPRESS)
+    ap.add_argument("--probe", action="store_true")
+    ap.add_argument("--game", type=Path, help="SUPERHOT install folder (defaults to SUPERHOT_GAME)")
+    ap.add_argument("--schemas", type=Path, default=port.SCHEMAS, help="type-tree schemas folder")
+    ap.add_argument("--texture-pack", type=Path, default=TEXTURE_PACK, help="texture-subst pack folder")
+    ap.add_argument("--full", action="store_true", help="stage full textures without texture-subst pack")
+    ap.add_argument("--audio-overlay", type=Path, default=AUDIO_OVERLAY,
+                    help="stream_audio.py resources.assets copy")
+    ap.add_argument("--no-audio-overlay", action="store_true", help="keep stock non-streaming resources.assets")
+    ap.add_argument("--local", type=Path, help="write staged data locally under work/")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--force", action="store_true")
+    ap.add_argument("--keep", type=int, default=KEEP)
+    a = ap.parse_args(argv)
+    if a.keep < 1:
+        sys.exit("--keep must be at least 1")
+    if a.console and a.local:
+        sys.exit("--local and --console don't go together")
+
+    if a.console and not inside_lock() and not (a.dry_run and not a.probe):
+        env = console_device().wrapper_env(a.console)
+        lock_py = radical_root() / "tools" / "vita-console" / "lock.py"
+        for part in ([a.only] if a.only else CONSOLE_PARTS):
+            cmd = [sys.executable, "-I", str(lock_py), "run", "vita-device",
+                   f"superhot-radical stage_data: {part} to {a.console}", "--wait", "3600", "--",
+                   sys.executable, "-I", str(Path(__file__).resolve()), *sys.argv[1:], "--only", part]
+            rc = subprocess.run(cmd, env=env).returncode
+            if rc != 0:
+                sys.exit(f"staging {part} to {a.console} failed (exit {rc})")
+        return 0
+
+    locator = port.locate()
+    game = (a.game or port.installed_game(locator)).resolve()
+    pack_obj = packs().load(port.PACK)
+    try:
+        checked = rec_build().check_game(game, pack_obj)
+    except rec_build().Refused as e:
+        sys.exit(str(e))
+    build_name = checked.build
+    print(f"build identity: {build_name} ({game})")
+
+    vita_data = pack_vita_data()
+    data_remote, schemas_remote = console_destinations(vita_data) if a.console else destinations(vita_data)
+
+    files = None if a.only == "schemas" else data_files(game, game / "SH_Data")
+    if files is not None:
+        if not a.full:
+            files, info = slim(files, a.texture_pack, build_name)
+            print(f"slim data: {info['before']/2**20:.1f} -> {info['after']/2**20:.1f} MiB "
+                  f"(omitted {info['left_out']/2**20:.1f} MiB .resS, added {info['pack']/2**20:.1f} MiB pack, "
+                  f"{info['textures']} textures)")
+        else:
+            print(f"full data (no texture pack): {sum(f.stat().st_size for f, _ in files)/2**20:.1f} MiB")
+        if not a.no_audio_overlay:
+            if not a.audio_overlay.is_file():
+                stream_audio.build(game)
+            files = apply_audio_overlay(files, a.audio_overlay)
+            print(f"audio overlay: {a.audio_overlay}")
+
+    if a.local:
+        write_local(files, a.local)
+        return 0
+
+    schemas = None if a.only == "data" else schema_files(a.schemas)
+    if a.console:
+        parts = []
+        if files is not None:
+            parts.append((files, data_remote))
+        if schemas is not None:
+            parts.append((schemas, schemas_remote))
+        console_stage(a, parts)
+        return 0
+
+    entries = []
+    e_data = send(files, data_remote, "data", a.dry_run, a.force)
+    e_schemas = send(schemas, schemas_remote, "schemas", a.dry_run, a.force)
+    if a.dry_run:
+        return 0
+    entries = [e for e in (e_data, e_schemas) if e is not None]
+    publish(entries, keep=a.keep)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
