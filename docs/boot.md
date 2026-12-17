@@ -162,15 +162,15 @@ was 0.262920 units. The 0.30 unit limit detects movement regressions while
 allowing the observed path and timing differences. Passing this check does
 not establish animation parity or level completion.
 
-The same check **fails** on [Radical #819](https://github.com/xob0t/radical/pull/819)
+The same check failed on [Radical #819](https://github.com/xob0t/radical/pull/819)
 and after [#822](https://github.com/xob0t/radical/pull/822) and
-[#821](https://github.com/xob0t/radical/pull/821). One agent falls behind
-on the descent between samples 9,611 and 9,731. Its largest error reaches
-1.016868 units. The other agent stays within 0.000894 units. The player
-and camera still pass at 0.000396 units. Keep the 0.30 limit when checking
-this route. The [continuous restart](#continuous-second-room-restart) and
-[resumed navigation](#resumed-alley-navigation) checks use different inputs
-and pass independently.
+[#821](https://github.com/xob0t/radical/pull/821) (reaching `1.016868` units
+because `NavMeshObstacleShape.Capsule` carving was unimplemented). With
+[Radical #846](https://github.com/xob0t/radical/pull/846) (`a1dd691e`, adding
+capsule carving, conforming carved triangulation and Unity 2020 wall-avoidance
+parity), the check **passes** with a maximum player/camera error of `0.000396`
+and maximum agent error of `0.068797` units (well within the unchanged `0.30`
+limit), with zero managed exceptions.
 
 ## First-room restart
 
@@ -594,11 +594,50 @@ edges, including particles whose positions varied between Unity runs.
 ### Current startup comparison
 
 After [Radical #822](https://github.com/xob0t/radical/pull/822), all 32
-default scenes passed the startup check. Across the same 64 aligned frames
-the mean RGB error was 0.2426, the share of pixels over 24 was 0.1529% and
-the outer eight pixels averaged 0.1888. In eight scenes both samples were
-flat in both players, so those comparisons tell us little about rendering.
-Scene 25 still had a mean RGB error of 2.733 at frame 599.
+default scenes passed the startup check with a 64-frame mean RGB MAE of
+`0.2426`, `0.1529%` pixels over 24 and outer 8-pixel edge MAE `0.1888`.
+
+With [Radical #841](https://github.com/xob0t/radical/pull/841) (world-unit
+Legacy Deferred shadow bias, caster-side `normalBias`, slope bias and
+negative-scale winding), [#842](https://github.com/xob0t/radical/pull/842)
+(non-zero default `NORMAL` and `TANGENT` attributes),
+[#843](https://github.com/xob0t/radical/pull/843) (child-first physics
+retirement, `PhysicsManager` defaults and `Rigidbody` mass properties),
+[#844](https://github.com/xob0t/radical/pull/844) (Legacy Deferred point-light
+shadow cubemap atlas), [#845](https://github.com/xob0t/radical/pull/845)
+(per-light `Light.shadowResolution`) and
+[#846](https://github.com/xob0t/radical/pull/846) (`a1dd691e`, capsule carving
+and conforming carved NavMesh steering), all 32 default scenes pass with zero
+managed exceptions and:
+
+- **64-frame mean RGB MAE**: `0.1495` (**-38.4%** vs `0.2426`)
+- **Pixels over 24**: `0.1297%`
+- **Outer 8-pixel edge MAE**: `0.0762` (**-59.6%** vs `0.1888`)
+
+Key per-scene improvements (`f395 / f599` RGB MAE): Scene 15 (`hallOfFame`)
+`0.380/0.381 -> 0.039/0.039`, Scene 29 (`TrainFight`) `0.425/0.430 ->
+0.053/0.053`, Scene 5 (`madCorridor`) `0.103/0.226 -> 0.025/0.060`, Scene 6
+(`CezarySurrenderOrDie_Van_P`) `0.489/0.973 -> 0.133/0.286`, Scene 11
+(`CageFight`) `1.082/1.091 -> 0.405/0.405`, Scene 3 (`CezaryAddictIntro_P`)
+`0.999/1.091 -> 0.698/0.773`, Scene 21 (`Cezary_dog_ballroom_P`) `0.305/0.322
+-> 0.216/0.215` (`0.00%` over 24). Remaining visual error is dominated by
+`autoRandomSeed = true` particle placement (Scene 25 `f599` `2.395`, Scene 3)
+and the 1-tick unscaled reference clock offset (Scene 12 `0.414`, Scene 8
+`0.330`).
+
+On the same `a1dd691e` build, `check_input`, `check_intro --navigation`
+(`0.0688`), `--advance`, `--alley`, `check_menu_return`, `check_progress`
+(7/7 Unity saves byte-identical), and `check_third` (`0.000184`, `--restart`
+exact `f4091`) all pass with zero managed exceptions and only 6–8 harmless
+profiler/debug/hint stubs. Three encounter-timing-sensitive routes shifted
+under the improved Unity-exact physics and navigation: `check_intro --restart`
+kept all 8 pre-restart positions within `0.000396` but stayed alive past
+`f11980` (matching Unity's repeat run); `check_resume --navigation` cut
+pre-death 4-agent error from `0.0385` to `0.0025` through `f4705` before a
+post-shatter RNG bullet hit reloaded the alley at `f5287`/`f5316` (matching
+Unity's documented `5312`); and `check_continuous` kept 4-agent error within
+`0.0537 <= 0.10` while shifting the restart by +1 frame (`14887` vs `14886`,
+`0.0503` player offset at `f14543` across the 1-frame death boundary).
 
 ## Offline JSON and Lua
 
