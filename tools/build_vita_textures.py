@@ -292,6 +292,8 @@ def main(argv=None):
     ap.add_argument("--no-lz4", action="store_true")
     ap.add_argument("--no-compact-streams", action="store_true",
                     help="skip .resS Cubemap compaction and .resource video-tail trimming")
+    ap.add_argument("--no-decimate-meshes", action="store_true",
+                    help="skip in-place static mesh index-buffer decimation")
     ap.add_argument("--audio-overlay", type=Path,
                     help="stream_audio.py resources.assets copy for compacted resources.assets")
     ap.add_argument("--no-audio-overlay", action="store_true",
@@ -360,6 +362,7 @@ def main(argv=None):
         "stripped": [],
         "trimmed": [],
         "compacted": [],
+        "decimated": [],
         "files": files,
     }, indent=1))
     compact_summary = None
@@ -374,6 +377,15 @@ def main(argv=None):
             use_audio_overlay=not a.no_audio_overlay,
             radical_root=radical,
         )
+    decimate_summary = None
+    if not a.no_decimate_meshes and not a.only and not errors:
+        import decimate_vita_meshes  # noqa: E402
+
+        decimate_summary = decimate_vita_meshes.decimate_pack(
+            game,
+            a.out,
+            radical_root=radical,
+        )
     by = {}
     for r in report:
         by[r["format"]] = by.get(r["format"], 0) + r["texel_bytes"]
@@ -386,6 +398,10 @@ def main(argv=None):
               f"(saved {compact_summary['ress_bytes_saved'] / 2**20:.1f} MiB), "
               f"trimmed {compact_summary['trimmed_streams']} .resource tail(s) "
               f"(saved {compact_summary['trimmed_bytes_saved'] / 2**20:.1f} MiB)")
+    if decimate_summary is not None:
+        print(f"meshes: decimated {decimate_summary['submeshes_decimated']} submeshes across "
+              f"{decimate_summary['files_patched']} files "
+              f"({decimate_summary['tris_before']:,} -> {decimate_summary['tris_after']:,} tris)")
     print(f"manifest SHA-256 {digests[manifest.name]}")
     return 1 if errors else 0
 

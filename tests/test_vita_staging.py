@@ -232,6 +232,84 @@ class VitaStagingTests(unittest.TestCase):
                 self.assertFalse(info["audio_overlay_applied"])
                 self.assertEqual(info["compacted_streams"], 1)
 
+    def test_slim_decimated_original_and_composed_over_compacted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ovl_sha = stage_data.stream_audio.OVERLAY_SHA
+            files, pack, staging, fake_subst = self._make_fake_slim_env(root, audio_overlay_sha=ovl_sha)
+
+            # Add level3 to SH_Data + staging["files"] and decimate both level3 (base=original)
+            # and resources.assets (base=compacted, preserving Cubemap + audio_overlay composition).
+            lvl3_orig = root / "game" / "SH_Data" / "level3"
+            lvl3_orig.write_bytes(b"ORIG_LEVEL3_MESH_DATA")
+            files.append((lvl3_orig.resolve(), "level3"))
+            staging["files"]["level3"] = {
+                "name": "level3",
+                "size": lvl3_orig.stat().st_size,
+                "sha256": stage_data.file_sha256(lvl3_orig),
+            }
+
+            (pack / "decimated").mkdir(parents=True)
+            dec_lvl3 = pack / "decimated" / "level3"
+            dec_lvl3.write_bytes(b"DECI_LEVEL3_MESH_DATA")
+            dec_res = pack / "decimated" / "resources.assets"
+            dec_res.write_bytes(b"DECI_RES_ASSETS_DATA")
+            comp_res_entry = [e for e in staging["compacted"] if e["name"] == "resources.assets"][0]
+
+            staging["decimated"] = [
+                {
+                    "name": "level3",
+                    "size": staging["files"]["level3"]["size"],
+                    "sha256": staging["files"]["level3"]["sha256"],
+                    "decimated_size": dec_lvl3.stat().st_size,
+                    "decimated_sha256": stage_data.file_sha256(dec_lvl3),
+                    "base": "original",
+                    "base_sha256": staging["files"]["level3"]["sha256"],
+                    "meshes": 9,
+                    "submeshes": 9,
+                    "tris_before": 344070,
+                    "tris_after": 23063,
+                },
+                {
+                    "name": "resources.assets",
+                    "size": staging["files"]["resources.assets"]["size"],
+                    "sha256": staging["files"]["resources.assets"]["sha256"],
+                    "decimated_size": dec_res.stat().st_size,
+                    "decimated_sha256": stage_data.file_sha256(dec_res),
+                    "base": "compacted",
+                    "base_sha256": comp_res_entry["compacted_sha256"],
+                    "streams": comp_res_entry["streams"],
+                    "audio_overlay_sha256": ovl_sha,
+                    "meshes": 1,
+                    "submeshes": 1,
+                    "tris_before": 5000,
+                    "tris_after": 2000,
+                },
+            ]
+            (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
+
+            with patch.object(stage_data, "subst", return_value=fake_subst):
+                out, info = stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+                by_name = {name: path for path, name in out}
+                self.assertEqual(by_name["level3"], dec_lvl3.resolve())
+                self.assertEqual(by_name["resources.assets"], dec_res.resolve())
+                self.assertTrue(info["audio_overlay_applied"])
+                self.assertEqual(info["decimated_files"], 2)
+                self.assertEqual(info["decimated_tris_before"], 349070)
+                self.assertEqual(info["decimated_tris_after"], 25063)
+
+                # Tampering with decimated file must fail SHA-256 check.
+                dec_lvl3.write_bytes(b"TAMPERED_LEVEL3_DATA!")
+                with self.assertRaises(SystemExit):
+                    stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+                dec_lvl3.write_bytes(b"DECI_LEVEL3_MESH_DATA")
+
+                # Stale base_sha256 (after compacted was rebuilt) must fail loudly.
+                staging["decimated"][1]["base_sha256"] = "0" * 64
+                (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+
 
 if __name__ == "__main__":
     unittest.main()
