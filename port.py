@@ -17,7 +17,7 @@ WORK = ROOT / "work"
 PACK = ROOT / "recovered"
 PACKAGE = WORK / "recovered-build" / "x64-dn2cpp"
 SCHEMAS = WORK / "typetrees"
-API = {"pipeline": 4, "port_helpers": 1, "run_harness": 3}
+API = {"pipeline": 4, "port_helpers": 1, "run_harness": 3, "vita_target": 10, "texture_subst": 3}
 CECIL_URL = "https://api.nuget.org/v3-flatcontainer/mono.cecil/0.10.0-beta6/mono.cecil.0.10.0-beta6.nupkg"
 CECIL_SHA = "61a263ba2fcb56cea081d8efce125ab55c42e08b169567d08bce5e58ecb1072d"
 

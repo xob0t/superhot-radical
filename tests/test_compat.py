@@ -48,8 +48,11 @@ class CompatibilityTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir=WORK) as path:
             refs = []
             for asm in ("KopiLua", "KopiLuaInterface", "KopiLuaDll", "Assembly-CSharp-firstpass",
-                        "UnityEngine.CoreModule", "UnityEngine", "Assembly-CSharp", "LineBreaker"):
+                        "UnityEngine.CoreModule", "UnityEngine", "Assembly-CSharp", "LineBreaker",
+                        "SHCompat"):
                 dll = asm + ".dll"
+                if not (IL / dll).is_file():
+                    continue
                 shutil.copyfile(IL / dll, Path(path) / dll)
                 refs.append("-r:" + dll)
             subprocess.run([compiler, "-nologo", "-langversion:5", "-out:Compat.exe", *refs,

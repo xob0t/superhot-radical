@@ -118,14 +118,50 @@
   "pass_sources": [
     "passes/*.cs"
   ],
+  "vita": {
+    "title_id": "SPHT00001",
+    "title": "SUPERHOT",
+    "short_title": "SUPERHOT",
+    "data": "ux0:radical-data/superhot/Data",
+    "platform": "WindowsPlayer",
+    "cg_programs": "cg/cg-programs.txt",
+    "physics3d": true,
+    "navmesh": true,
+    "gc_time_slice_ms": 3,
+    "env": {
+      "RADICAL_AUDIO_PRELOAD": "0",
+      "RADICAL_AUDIO_KEEP_COMPRESSED": "1",
+      "RADICAL_VITA_GXM_PREWARM_LPDDR_MIB": "16"
+    }
+  },
   "assemblies": [
+    {
+      "name": "SHCompat",
+      "replacement": {
+        "sources": [
+          "compat/*.cs"
+        ],
+        "references": [
+          "mscorlib.dll",
+          "System.dll",
+          "System.Core.dll",
+          "UnityEngine.CoreModule.dll",
+          "UnityEngine.InputLegacyModule.dll",
+          "Assembly-CSharp.dll"
+        ],
+        "new_assembly": true
+      }
+    },
     {
       "name": "Assembly-CSharp",
       "passes": [
         "Platform",
         "ReflectionCompat",
         "ProgressAot",
-        "StringCompat"
+        "StringCompat",
+        "VitaTunnelsLazy",
+        "VitaInput",
+        "ReflectionPreserve"
       ],
       "forbid": [
         "com.rlabrecque.steamworks.net"
@@ -142,7 +178,8 @@
       "name": "Assembly-CSharp-firstpass",
       "passes": [
         "Platform",
-        "JsonAot"
+        "JsonAot",
+        "ReflectionPreserve"
       ],
       "forbid_native": [
         "PS4NativeReplays",
@@ -154,15 +191,16 @@
       "name": "UnityEngine.UI"
     },
     {
-      "name": "Unity.Timeline"
-    },
-    {
-      "name": "HOTween"
+      "name": "HOTween",
+      "passes": [
+        "ReflectionPreserve"
+      ]
     },
     {
       "name": "KopiLua",
       "passes": [
-        "LuaAot"
+        "LuaAot",
+        "ReflectionPreserve"
       ]
     },
     {
@@ -197,12 +235,6 @@
       "passes": [
         "Platform"
       ]
-    },
-    {
-      "name": "UnityEngine.SpatialTracking"
-    },
-    {
-      "name": "UnityEngine.XR.LegacyInputHelpers"
     }
   ]
 }
