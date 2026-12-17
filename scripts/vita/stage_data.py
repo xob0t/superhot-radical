@@ -13,8 +13,13 @@ Adapted from xob0t/mrb-radical and xob0t/rubinite-radical (MIT, (c) 2026 xob0t) 
   and schemas 2020.3.24f1 + 2020.3.22f1 to ux0:radical-data/superhot/typetrees.
 - Audio overlay (default): swaps resources.assets for tools/stream_audio.py's verified streaming copy
   (verified against stream_audio.OVERLAY_SHA), dropping resident audio from ~185 MiB to ~21 MiB.
-- Slim by default: includes radical-textures/ and radical-textures.required from tools/build_vita_textures.py
-  and omits every .resS stream file that only substituted textures read.
+  When tools/compact_vita_streams.py has compacted resources.assets.resS, compacted/resources.assets
+  composes the Cubemap offset patch on top of that verified streaming copy and records
+  audio_overlay_sha256 in staging.json.
+- Slim by default: includes radical-textures/ and radical-textures.required from tools/build_vita_textures.py,
+  omits every .resS stream file that only substituted textures read, replaces Cubemap-compacted .resS
+  streams and their patched .assets files from <pack>/compacted/, and replaces video-tail-trimmed
+  .resource streams from <pack>/trimmed/, verifying every SHA-256 against staging.json.
 - Publishes atomically on the Vita host under flock on stage-superhot.lock (writing stage.request,
   updating symlinks, pruning old versions not held by running Vita3K sessions).
 """
@@ -379,7 +384,12 @@ def file_sha256(f):
     return h.hexdigest()
 
 
-def slim(files, pack_dir, build_name):
+def _plain_name(name):
+    return (isinstance(name, str) and bool(name) and name not in (".", "..")
+            and "/" not in name and "\\" not in name and ":" not in name)
+
+
+def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
     pack_dir = Path(pack_dir)
     s = subst()
     textures_dir = s.DEFAULT_FOLDER
@@ -407,8 +417,106 @@ def slim(files, pack_dir, build_name):
     if changed:
         sys.exit(f"{', '.join(changed[:5])} changed since the texture pack was built: build the pack again")
     leave = {k.lower() for k in staging.get("streams", [])}
-    out = [(f, name) for f, name in files if name.lower() not in leave]
-    left_out = sum(top[k].stat().st_size for k in leave if k in top)
+
+    replacements = {}
+    for folder, entries, size_key, sha_key in (
+        ("stripped", staging.get("stripped", ()), "stripped_size", "stripped_sha256"),
+        ("trimmed", staging.get("trimmed", ()), "stripped_size", "stripped_sha256"),
+        ("compacted", staging.get("compacted", ()), "compacted_size", "compacted_sha256"),
+    ):
+        for entry in entries:
+            name = entry.get("name")
+            if not _plain_name(name):
+                sys.exit(f"staging.json {folder} has an invalid file name: {name!r}")
+            key = name.lower()
+            if key in replacements:
+                sys.exit(f"{name}: listed more than once in staging.json: build the pack again")
+            if key in leave:
+                sys.exit(f"{name}: listed in both {folder} and streams in staging.json: build the pack again")
+            replacements[key] = (folder, entry, size_key, sha_key)
+
+    # Verify compacted .resS streams and their patched .assets files are strictly paired.
+    compacted_stream_keys = set()
+    referenced_stream_keys = set()
+    for key, (folder, entry, _, _) in replacements.items():
+        if folder != "compacted":
+            continue
+        kind = entry.get("kind")
+        if kind == "stream":
+            compacted_stream_keys.add(key)
+        elif kind == "assets":
+            streams_ref = entry.get("streams")
+            if not isinstance(streams_ref, list) or not streams_ref or not all(_plain_name(n) for n in streams_ref):
+                sys.exit(f"staging.json compacted assets {entry['name']} has invalid 'streams' list: run compact_vita_streams.py")
+            referenced_stream_keys.update(n.lower() for n in streams_ref)
+        else:
+            sys.exit(f"staging.json compacted entry {entry['name']} has invalid kind {kind!r}: run compact_vita_streams.py")
+    unpaired = sorted(compacted_stream_keys ^ referenced_stream_keys)
+    if unpaired:
+        sys.exit(f"staging.json compacted streams/assets mismatch ({', '.join(unpaired[:5])}): run compact_vita_streams.py")
+
+    # Verify resources.assets audio overlay composition when resources.assets is compacted.
+    audio_overlay_applied = False
+    if "resources.assets" in replacements and replacements["resources.assets"][0] == "compacted":
+        res_entry = replacements["resources.assets"][1]
+        ovl_sha = res_entry.get("audio_overlay_sha256")
+        if want_audio_overlay:
+            if ovl_sha != stream_audio.OVERLAY_SHA:
+                sys.exit(
+                    f"compacted resources.assets has audio_overlay_sha256={ovl_sha!r}, "
+                    f"expected {stream_audio.OVERLAY_SHA}: run tools/compact_vita_streams.py with audio overlay "
+                    "or pass --no-audio-overlay"
+                )
+            audio_overlay_applied = True
+        else:
+            if ovl_sha is not None:
+                sys.exit(
+                    "compacted resources.assets was built with the streaming audio overlay, "
+                    "which conflicts with --no-audio-overlay: run tools/compact_vita_streams.py --no-audio-overlay"
+                )
+
+    out = []
+    trimmed_saved, compacted_saved = 0, 0
+    trimmed_files, compacted_streams, compacted_assets = 0, 0, 0
+    for f, name in files:
+        key = name.lower()
+        if "/" not in name and key in leave:
+            continue
+        folder, entry, size_key, sha_key = (
+            replacements.pop(key, (None, None, None, None)) if "/" not in name else (None, None, None, None)
+        )
+        if entry is None:
+            out.append((f, name))
+            continue
+        if entry["size"] != recorded[key]["size"] or entry["sha256"] != recorded[key]["sha256"]:
+            sys.exit(f"{name}: staging.json replacement references a different source file than recorded: build the pack again")
+        folder_root = (pack_dir / folder).resolve()
+        copy = pack_dir / folder / entry["name"]
+        try:
+            copy_res = copy.resolve(strict=True)
+        except OSError:
+            copy_res = None
+        if (copy_res is None or not is_under(copy_res, folder_root) or not copy_res.is_file()
+                or copy_res.stat().st_size != entry[size_key] or file_sha256(copy_res) != entry[sha_key]):
+            sys.exit(f"{copy} does not match staging.json ({folder}): run tools/compact_vita_streams.py")
+        if folder == "compacted":
+            if entry["kind"] == "stream":
+                compacted_streams += 1
+                compacted_saved += entry["size"] - entry[size_key]
+            else:
+                compacted_assets += 1
+        else:
+            trimmed_files += 1
+            trimmed_saved += entry["size"] - entry[size_key]
+        out.append((copy_res, name))
+
+    if replacements:
+        sys.exit(f"the data has none of {sorted(replacements)[:3]}, which staging.json replaces")
+    missing_leave = sorted(k for k in leave if k not in top)
+    if missing_leave:
+        sys.exit(f"the data has none of {missing_leave[:3]}, which staging.json leaves out: build the pack again")
+
+    left_out = sum(top[k].stat().st_size for k in leave)
     if any(n.lower().startswith(textures_dir + "/") or n.lower() == s.REQUIRED_NAME for _, n in files):
         sys.exit(f"the game's data already has a {textures_dir} folder or {s.REQUIRED_NAME}")
     pack = [((pack_dir / n).resolve(strict=True), f"{textures_dir}/{n}") for n, _ in m.containers]
@@ -416,8 +524,19 @@ def slim(files, pack_dir, build_name):
     pack.append(((pack_dir / s.REQUIRED_NAME).resolve(strict=True), s.REQUIRED_NAME))
     out += pack
     total_of = lambda lst: sum(f.stat().st_size for f, _ in lst)  # noqa: E731
-    return out, {"before": total_of(files), "after": total_of(out), "left_out": left_out,
-                 "pack": total_of(pack), "textures": len(m.textures)}
+    return out, {
+        "before": total_of(files),
+        "after": total_of(out),
+        "left_out": left_out,
+        "trimmed_saved": trimmed_saved,
+        "trimmed_files": trimmed_files,
+        "compacted_saved": compacted_saved,
+        "compacted_streams": compacted_streams,
+        "compacted_assets": compacted_assets,
+        "pack": total_of(pack),
+        "textures": len(m.textures),
+        "audio_overlay_applied": audio_overlay_applied,
+    }
 
 
 def schema_files(schemas_dir: Path):
@@ -693,22 +812,40 @@ def main(argv=None):
     print(f"build identity: {build_name} ({game})")
 
     vita_data = pack_vita_data()
-    data_remote, schemas_remote = console_destinations(vita_data) if a.console else destinations(vita_data)
+    data_remote, schemas_remote = (None, None) if a.local else (
+        console_destinations(vita_data) if a.console else destinations(vita_data)
+    )
 
     files = None if a.only == "schemas" else data_files(game, game / "SH_Data")
     if files is not None:
+        audio_overlay_applied = False
         if not a.full:
-            files, info = slim(files, a.texture_pack, build_name)
+            files, info = slim(files, a.texture_pack, build_name, want_audio_overlay=not a.no_audio_overlay)
+            audio_overlay_applied = info["audio_overlay_applied"]
+            notes = [f"omitted {info['left_out']/2**20:.1f} MiB .resS"]
+            if info["compacted_streams"]:
+                notes.append(
+                    f"compacted {info['compacted_streams']} .resS / {info['compacted_assets']} .assets "
+                    f"(-{info['compacted_saved']/2**20:.1f} MiB)"
+                )
+            if info["trimmed_files"]:
+                notes.append(
+                    f"trimmed {info['trimmed_files']} stream(s) (-{info['trimmed_saved']/2**20:.1f} MiB)"
+                )
+            notes.append(f"added {info['pack']/2**20:.1f} MiB pack ({info['textures']} textures)")
             print(f"slim data: {info['before']/2**20:.1f} -> {info['after']/2**20:.1f} MiB "
-                  f"(omitted {info['left_out']/2**20:.1f} MiB .resS, added {info['pack']/2**20:.1f} MiB pack, "
-                  f"{info['textures']} textures)")
+                  f"({info['after']/2**30:.2f} GiB; {'; '.join(notes)})")
         else:
-            print(f"full data (no texture pack): {sum(f.stat().st_size for f, _ in files)/2**20:.1f} MiB")
+            total = sum(f.stat().st_size for f, _ in files)
+            print(f"full data (no texture pack): {total/2**20:.1f} MiB ({total/2**30:.2f} GiB)")
         if not a.no_audio_overlay:
-            if not a.audio_overlay.is_file():
-                stream_audio.build(game)
-            files = apply_audio_overlay(files, a.audio_overlay)
-            print(f"audio overlay: {a.audio_overlay}")
+            if audio_overlay_applied:
+                print(f"audio overlay: verified in compacted resources.assets (sha256 {stream_audio.OVERLAY_SHA[:16]})")
+            else:
+                if not a.audio_overlay.is_file():
+                    stream_audio.build(game)
+                files = apply_audio_overlay(files, a.audio_overlay)
+                print(f"audio overlay: {a.audio_overlay}")
 
     if a.local:
         write_local(files, a.local)

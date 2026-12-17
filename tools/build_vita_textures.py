@@ -290,6 +290,12 @@ def main(argv=None):
     ap.add_argument("--jobs", type=int, default=6)
     ap.add_argument("--only", help="regex filter on texture name (for tests)")
     ap.add_argument("--no-lz4", action="store_true")
+    ap.add_argument("--no-compact-streams", action="store_true",
+                    help="skip .resS Cubemap compaction and .resource video-tail trimming")
+    ap.add_argument("--audio-overlay", type=Path,
+                    help="stream_audio.py resources.assets copy for compacted resources.assets")
+    ap.add_argument("--no-audio-overlay", action="store_true",
+                    help="patch stock non-streaming resources.assets during stream compaction")
     a = ap.parse_args(argv)
 
     locator = port.locate()
@@ -353,8 +359,21 @@ def main(argv=None):
         "streams": skippable,
         "stripped": [],
         "trimmed": [],
+        "compacted": [],
         "files": files,
     }, indent=1))
+    compact_summary = None
+    if not a.no_compact_streams and not a.only and not errors:
+        import compact_vita_streams  # noqa: E402
+
+        compact_summary = compact_vita_streams.compact_pack(
+            game,
+            a.out,
+            inv=inv,
+            audio_overlay=a.audio_overlay,
+            use_audio_overlay=not a.no_audio_overlay,
+            radical_root=radical,
+        )
     by = {}
     for r in report:
         by[r["format"]] = by.get(r["format"], 0) + r["texel_bytes"]
@@ -362,6 +381,11 @@ def main(argv=None):
           f"{sum(r['texel_bytes'] for r in report) / 2**20:.1f} MiB texels "
           f"({', '.join(f'{k} {v / 2**20:.1f}' for k, v in sorted(by.items()))}); "
           f"{len(errors)} errors; {len(skippable)} skippable stream files; {time.time() - t0:.0f} s")
+    if compact_summary is not None:
+        print(f"streams: compacted {compact_summary['streams_compacted']} .resS "
+              f"(saved {compact_summary['ress_bytes_saved'] / 2**20:.1f} MiB), "
+              f"trimmed {compact_summary['trimmed_streams']} .resource tail(s) "
+              f"(saved {compact_summary['trimmed_bytes_saved'] / 2**20:.1f} MiB)")
     print(f"manifest SHA-256 {digests[manifest.name]}")
     return 1 if errors else 0
 
