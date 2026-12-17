@@ -120,12 +120,30 @@
   ],
   "assemblies": [
     {
+      "name": "SHCompat",
+      "replacement": {
+        "sources": [
+          "compat/*.cs"
+        ],
+        "references": [
+          "mscorlib.dll",
+          "System.dll",
+          "System.Core.dll",
+          "UnityEngine.CoreModule.dll",
+          "UnityEngine.InputLegacyModule.dll",
+          "Assembly-CSharp.dll"
+        ],
+        "new_assembly": true
+      }
+    },
+    {
       "name": "Assembly-CSharp",
       "passes": [
         "Platform",
         "ReflectionCompat",
         "ProgressAot",
         "StringCompat",
+        "VitaTunnelsLazy",
         "ReflectionPreserve"
       ],
       "forbid": [
