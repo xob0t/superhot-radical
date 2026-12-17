@@ -1,0 +1,1043 @@
+"""In-place build-time static mesh index-buffer decimator for PS Vita.
+
+Simplifies dense static non-collider submeshes (>= --min-tris triangles, default
+4,000) in SUPERHOT's serialized Unity assets WITHOUT modifying m_VertexData or
+any .resS stream file:
+- Every vertex keeps its exact original position, normal, tangent, UV0, and
+  baked lightmap UV1.
+- Each simplified submesh writes a shorter triangle index list referencing the
+  exact same vertex indices in-place into its original slice of m_IndexBuffer
+  (zero-padding trailing unused bytes) and updates only its 4-byte
+  m_SubMeshes[si].indexCount field. File byte sizes and object offsets remain
+  100% unchanged.
+- Safety exclusions (enforced across all SH_Data serialized files):
+  1. Never decimate any Mesh referenced by ANY MeshCollider (PhysX collisions
+     remain bit-identical to Unity).
+  2. Never decimate skinned meshes (m_BindPose non-empty or referenced by
+     SkinnedMeshRenderer), readable meshes (m_IsReadable == True), compressed
+     meshes (m_MeshCompression != 0), meshes with blendshapes or baked
+     collision data, or non-triangle submeshes (topology != 0).
+  3. Preserves open geometric borders, baked lightmap UV1 charts/seams, sharp
+     normal creases, and (on non-fragmented meshes) UV0 texture seams.
+- Composes cleanly with tools/compact_vita_streams.py and scripts/vita/stage_data.py:
+  if a file already has a compacted .assets overlay in <pack>/compacted/, mesh
+  decimation patches on top of that compacted copy and records its base SHA-256
+  in staging.json.
+
+    python -I tools/decimate_vita_meshes.py [--game <SUPERHOT folder>]
+        [--pack work/textures/pack] [--min-tris 4000] [--target-tris 2000]
+        [--min-ratio 0.0] [--max-error 0.02] [--lock-border]
+"""
+
+import argparse
+import hashlib
+import io
+import json
+import os
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+REPO = HERE.parent
+sys.path.insert(0, str(REPO))
+sys.path.insert(0, str(HERE))
+import port  # noqa: E402
+
+ALIGN_FLAG = 0x4000
+QEM_MAGIC = 0x4D455152
+QEM_VERSION = 1
+FLAG_HAS_NORMAL = 1 << 0
+FLAG_HAS_UV0 = 1 << 1
+FLAG_HAS_UV1 = 1 << 2
+FLAG_LOCK_BORDER = 1 << 3
+
+DEFAULT_MIN_TRIS = 4000
+DEFAULT_TARGET_TRIS = 2000
+DEFAULT_MIN_RATIO = 0.0
+DEFAULT_MAX_ERROR = 0.02
+
+QEM_SOURCE = HERE / "qem_decimate.cpp"
+
+# Unity 2019+ VertexAttributeFormat -> (numpy_dtype_str, bytes_per_component, norm_divisor_or_None)
+_ATTRIB_FORMATS = {
+    0: ("<f4", 4, None),      # Float32
+    1: ("<f2", 2, None),      # Float16
+    2: ("<u1", 1, 255.0),     # UNorm8
+    3: ("<i1", 1, 127.0),     # SNorm8
+    4: ("<u2", 2, 65535.0),   # UNorm16
+    5: ("<i2", 2, 32767.0),   # SNorm16
+    6: ("<u1", 1, None),      # UInt8
+    7: ("<i1", 1, None),      # SInt8
+    8: ("<u2", 2, None),      # UInt16
+    9: ("<i2", 2, None),      # SInt16
+    10: ("<u4", 4, None),     # UInt32
+    11: ("<i4", 4, None),     # SInt32
+}
+
+_SKIP_SUFFIXES = frozenset({
+    ".ress", ".resource", ".info", ".config", ".json", ".txt", ".dll", ".xml", ".dat", ".bin", ".pdb",
+})
+
+
+def file_sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _align4(pos: int) -> int:
+    return (pos + 3) & ~3
+
+
+def _align16(pos: int) -> int:
+    return (pos + 15) & ~15
+
+
+def _clear_dir(path: Path):
+    if path.exists():
+        for child in path.iterdir():
+            if child.is_file() or child.is_symlink():
+                child.unlink()
+
+
+def _typetree_node_for(obj):
+    st = getattr(obj, "serialized_type", None)
+    node = getattr(st, "node", None) if st is not None else None
+    if node is not None:
+        return node
+    from UnityPy.helpers import Tpk
+
+    return Tpk.get_typetree_node(obj.type.value, obj.version)
+
+
+def _walk_typetree_node(blob: bytes, node, pos: int, out: dict, path_prefix: str = "") -> int:
+    """Walk Unity serialized bytes following `node`, recording offsets for Mesh patch targets."""
+    children = getattr(node, "m_Children", None) or []
+    m_type = getattr(node, "m_Type", "")
+    m_name = getattr(node, "m_Name", "")
+    meta = getattr(node, "m_MetaFlag", 0)
+
+    if path_prefix == "" and m_name == "m_SubMeshes":
+        # vector -> Array -> (size, SubMesh data)
+        arr_node = children[0]
+        arr_children = getattr(arr_node, "m_Children", None) or []
+        if pos + 4 > len(blob):
+            raise ValueError(f"truncated m_SubMeshes length at {pos}")
+        count = struct.unpack_from("<i", blob, pos)[0]
+        if count < 0:
+            raise ValueError(f"negative m_SubMeshes count {count} at {pos}")
+        pos += 4
+        elem_node = arr_children[1]
+        submeshes = []
+        for _ in range(count):
+            sm_rec = {}
+            for sc in getattr(elem_node, "m_Children", None) or []:
+                sc_name = getattr(sc, "m_Name", "")
+                if sc_name in ("firstByte", "indexCount", "topology", "baseVertex", "firstVertex", "vertexCount"):
+                    sm_rec[sc_name + "_pos"] = pos
+                    fmt = "<i" if sc_name == "topology" else "<I"
+                    sm_rec[sc_name] = struct.unpack_from(fmt, blob, pos)[0]
+                pos = _walk_typetree_node(blob, sc, pos, out, "m_SubMeshes.")
+            if getattr(elem_node, "m_MetaFlag", 0) & ALIGN_FLAG:
+                pos = _align4(pos)
+            submeshes.append(sm_rec)
+        if getattr(arr_node, "m_MetaFlag", 0) & ALIGN_FLAG:
+            pos = _align4(pos)
+        if meta & ALIGN_FLAG:
+            pos = _align4(pos)
+        out["submeshes"] = submeshes
+        return pos
+
+    if path_prefix == "" and m_name == "m_IndexFormat":
+        if pos + 4 > len(blob):
+            raise ValueError(f"truncated m_IndexFormat at {pos}")
+        out["index_format_pos"] = pos
+        out["index_format"] = struct.unpack_from("<i", blob, pos)[0]
+        pos += 4
+        if meta & ALIGN_FLAG:
+            pos = _align4(pos)
+        return pos
+
+    if path_prefix == "" and m_name == "m_IndexBuffer":
+        arr_node = children[0]
+        if pos + 4 > len(blob):
+            raise ValueError(f"truncated m_IndexBuffer length at {pos}")
+        count = struct.unpack_from("<i", blob, pos)[0]
+        if count < 0 or pos + 4 + count > len(blob):
+            raise ValueError(f"invalid m_IndexBuffer count {count} at {pos} (blob {len(blob)})")
+        pos += 4
+        out["index_buf_pos"] = pos
+        out["index_buf_len"] = count
+        pos += count
+        if getattr(arr_node, "m_MetaFlag", 0) & ALIGN_FLAG:
+            pos = _align4(pos)
+        if meta & ALIGN_FLAG:
+            pos = _align4(pos)
+        return pos
+
+    if m_type in ("Array", "TypelessData") or (
+        len(children) == 2
+        and getattr(children[0], "m_Name", "") == "size"
+        and getattr(children[1], "m_Name", "") == "data"
+    ):
+        if pos + 4 > len(blob):
+            raise ValueError(f"truncated array length at {pos} for {m_type} {m_name}")
+        count = struct.unpack_from("<i", blob, pos)[0]
+        if count < 0:
+            raise ValueError(f"negative array count {count} at {pos} for {m_type} {m_name}")
+        pos += 4
+        elem = children[1]
+        elem_children = getattr(elem, "m_Children", None) or []
+        elem_size = getattr(elem, "m_ByteSize", -1)
+        if not elem_children and elem_size > 0:
+            pos += count * elem_size
+        else:
+            for _ in range(count):
+                pos = _walk_typetree_node(blob, elem, pos, out, path_prefix + m_name + ".")
+        if meta & ALIGN_FLAG:
+            pos = _align4(pos)
+        return pos
+
+    if not children:
+        bsize = getattr(node, "m_ByteSize", -1)
+        if bsize <= 0:
+            raise ValueError(f"leaf node {m_type} {m_name} has invalid byte size {bsize}")
+        pos += bsize
+        if meta & ALIGN_FLAG:
+            pos = _align4(pos)
+        return pos
+
+    child_prefix = "" if (path_prefix == "" and m_name == "Base") else (path_prefix + m_name + ".")
+    for child in children:
+        pos = _walk_typetree_node(blob, child, pos, out, child_prefix)
+        # Early exit once we've collected everything we need (m_IndexBuffer is after m_SubMeshes and m_IndexFormat).
+        if "index_buf_pos" in out and "submeshes" in out and path_prefix == "":
+            break
+    if meta & ALIGN_FLAG:
+        pos = _align4(pos)
+    return pos
+
+
+def find_mesh_patch_fields(blob: bytes, parsed: dict, node) -> dict:
+    """Locate and cross-check `m_SubMeshes[*].indexCount` and `m_IndexBuffer` inside a Mesh blob.
+
+    Returns `{submeshes: [{indexCount_pos, firstByte, indexCount, topology, baseVertex}],
+              index_format: int, index_buf_pos: int, index_buf_len: int}`.
+    """
+    out = {}
+    _walk_typetree_node(blob, node, 0, out, "")
+    if "submeshes" not in out or "index_buf_pos" not in out:
+        raise ValueError("Mesh typetree walk failed to locate m_SubMeshes and m_IndexBuffer")
+
+    want_sms = parsed.get("m_SubMeshes") or []
+    got_sms = out["submeshes"]
+    if len(got_sms) != len(want_sms):
+        raise ValueError(f"m_SubMeshes count mismatch: walked {len(got_sms)} != parsed {len(want_sms)}")
+    for si, (g, w) in enumerate(zip(got_sms, want_sms)):
+        if (g.get("firstByte") != int(w["firstByte"])
+                or g.get("indexCount") != int(w["indexCount"])
+                or g.get("topology") != int(w["topology"])):
+            raise ValueError(f"m_SubMeshes[{si}] mismatch: walked {g} != parsed {w}")
+
+    want_fmt = int(parsed.get("m_IndexFormat", 0))
+    got_fmt = int(out.get("index_format", 0))
+    if "index_format" in out and got_fmt != want_fmt:
+        raise ValueError(f"m_IndexFormat mismatch: walked {got_fmt} != parsed {want_fmt}")
+    out["index_format"] = want_fmt
+
+    want_ib = bytes(parsed.get("m_IndexBuffer") or b"")
+    if out["index_buf_len"] != len(want_ib):
+        raise ValueError(f"m_IndexBuffer length mismatch: walked {out['index_buf_len']} != parsed {len(want_ib)}")
+    ib_start = out["index_buf_pos"]
+    if blob[ib_start:ib_start + len(want_ib)] != want_ib:
+        raise ValueError("m_IndexBuffer bytes mismatch between typetree walk and parsed dict")
+    return out
+
+
+def compute_stream_layout(vertex_count: int, channels: list[dict], raw_size: int) -> dict[int, tuple[int, int]]:
+    """Compute `{stream_idx: (byte_offset, stride)}` matching Unity 2019+ / Radical mesh_decode.h."""
+    max_end = {}
+    for ch in channels:
+        dim = int(ch["dimension"]) & 0x0F
+        if dim == 0:
+            continue
+        fmt = int(ch["format"])
+        if fmt not in _ATTRIB_FORMATS:
+            raise ValueError(f"unsupported VertexAttributeFormat {fmt}")
+        _, bpc, _ = _ATTRIB_FORMATS[fmt]
+        stream = int(ch["stream"])
+        end = int(ch["offset"]) + dim * bpc
+        if end > max_end.get(stream, 0):
+            max_end[stream] = end
+
+    if not max_end:
+        raise ValueError("Mesh m_VertexData has no active channels")
+
+    layout = {}
+    offset = 0
+    for s in range(max(max_end) + 1):
+        stride = max_end.get(s, 0)
+        if stride == 0:
+            continue
+        offset = _align16(offset)
+        need = offset + stride * vertex_count
+        if need > raw_size:
+            raise ValueError(f"vertex stream {s} needs {need} bytes, only {raw_size} available")
+        layout[s] = (offset, stride)
+        offset = need
+    return layout
+
+
+def decode_channel(raw: bytes, vertex_count: int, layout: dict[int, tuple[int, int]],
+                   channel: dict, want_comps: int):
+    """Decode one vertex channel for all `vertex_count` vertices as float32 `(vertex_count, want_comps)`."""
+    import numpy as np
+
+    dim = int(channel["dimension"]) & 0x0F
+    if dim == 0:
+        return None
+    if dim < want_comps:
+        raise ValueError(f"channel dimension {dim} < required {want_comps}")
+    fmt = int(channel["format"])
+    dtype_str, bpc, norm = _ATTRIB_FORMATS[fmt]
+    stream_off, stride = layout[int(channel["stream"])]
+    ch_off = int(channel["offset"])
+    byte_len = dim * bpc
+    stream_bytes = memoryview(raw)[stream_off:stream_off + stride * vertex_count]
+    arr = np.frombuffer(stream_bytes, dtype=np.uint8).reshape(vertex_count, stride)
+    vals = np.ascontiguousarray(arr[:, ch_off:ch_off + byte_len]).view(dtype_str).reshape(vertex_count, dim)
+    out = vals[:, :want_comps].astype(np.float32, copy=False)
+    if norm is not None:
+        out = out / np.float32(norm)
+    return np.ascontiguousarray(out, dtype="<f4")
+
+
+def read_mesh_vertex_bytes(data_dir: Path, parsed: dict) -> bytes:
+    """Read raw vertex buffer bytes from `m_StreamData` (if streamed) or inline `m_VertexData.m_DataSize`."""
+    sd = parsed.get("m_StreamData")
+    if isinstance(sd, dict) and int(sd.get("size", 0)) > 0:
+        stream_rel = str(sd["path"]).replace("\\", "/").rsplit("/", 1)[-1]
+        stream_path = Path(data_dir) / stream_rel
+        off = int(sd["offset"])
+        sz = int(sd["size"])
+        with open(stream_path, "rb") as fh:
+            fh.seek(off)
+            raw = fh.read(sz)
+        if len(raw) != sz:
+            raise ValueError(f"{stream_path}: short read {len(raw)} != {sz} at {off}")
+        return raw
+    vd = parsed.get("m_VertexData") or {}
+    return bytes(vd.get("m_DataSize") or b"")
+
+
+def decode_vertex_attributes(data_dir: Path, parsed: dict):
+    """Return `(vertex_count, pos, nrm, uv0, uv1)` decoded from a Mesh parsed dict."""
+    vd = parsed.get("m_VertexData") or {}
+    vcount = int(vd.get("m_VertexCount", 0))
+    channels = vd.get("m_Channels") or []
+    raw = read_mesh_vertex_bytes(data_dir, parsed)
+    layout = compute_stream_layout(vcount, channels, len(raw))
+
+    def get_ch(idx: int, comps: int):
+        if idx >= len(channels):
+            return None
+        if (int(channels[idx]["dimension"]) & 0x0F) == 0:
+            return None
+        return decode_channel(raw, vcount, layout, channels[idx], comps)
+
+    pos = get_ch(0, 3)
+    if pos is None:
+        raise ValueError("Mesh has no Position (channel 0) vertex attribute")
+    nrm = get_ch(1, 3)
+    uv0 = get_ch(4, 2)
+    uv1 = get_ch(5, 2)
+    return vcount, pos, nrm, uv0, uv1
+
+
+def _resolve_pptr(assets_file, pptr: dict | None) -> tuple[str, int] | None:
+    if not isinstance(pptr, dict):
+        return None
+    pid = int(pptr.get("m_PathID", 0))
+    if pid == 0:
+        return None
+    fid = int(pptr.get("m_FileID", 0))
+    if fid == 0:
+        return (assets_file.name.lower(), pid)
+    externals = getattr(assets_file, "externals", None) or []
+    if fid - 1 >= len(externals):
+        return None
+    ext_name = externals[fid - 1].path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return (ext_name, pid)
+
+
+def iter_serialized_files(data_dir: Path) -> list[Path]:
+    """Return top-level Unity serialized asset files inside `SH_Data`."""
+    return [
+        p for p in sorted(Path(data_dir).iterdir(), key=lambda x: x.name.lower())
+        if p.is_file() and p.suffix.lower() not in _SKIP_SUFFIXES
+    ]
+
+
+def scan_excluded_meshes(data_dir: Path) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
+    """Scan all serialized files in `data_dir` for MeshCollider and SkinnedMeshRenderer Mesh refs.
+
+    Returns `(collider_meshes, skinned_meshes)` sets of `(filename_lower, path_id)`.
+    """
+    import UnityPy
+
+    collider_meshes: set[tuple[str, int]] = set()
+    skinned_meshes: set[tuple[str, int]] = set()
+    for p in iter_serialized_files(data_dir):
+        try:
+            env = UnityPy.load(str(p))
+        except Exception:  # noqa: BLE001
+            continue
+        af = getattr(env, "file", None)
+        if af is None or not hasattr(af, "objects"):
+            continue
+        for obj in af.objects.values():
+            tname = obj.type.name
+            if tname == "MeshCollider":
+                ref = _resolve_pptr(af, obj.parse_as_dict().get("m_Mesh"))
+                if ref is not None:
+                    collider_meshes.add(ref)
+            elif tname == "SkinnedMeshRenderer":
+                ref = _resolve_pptr(af, obj.parse_as_dict().get("m_Mesh"))
+                if ref is not None:
+                    skinned_meshes.add(ref)
+    return collider_meshes, skinned_meshes
+
+
+def is_mesh_eligible(file_name: str, path_id: int, parsed: dict,
+                     collider_meshes: set[tuple[str, int]],
+                     skinned_meshes: set[tuple[str, int]]) -> tuple[bool, str | None]:
+    """Enforce all safety exclusion rules for a Mesh object."""
+    key = (file_name.lower(), int(path_id))
+    if key in collider_meshes:
+        return False, "MeshCollider"
+    if key in skinned_meshes:
+        return False, "SkinnedMeshRenderer"
+    if parsed.get("m_IsReadable"):
+        return False, "IsReadable"
+    if parsed.get("m_BindPose"):
+        return False, "BindPose"
+    if int(parsed.get("m_MeshCompression", 0)) != 0:
+        return False, "Compressed"
+    shapes = parsed.get("m_Shapes") or {}
+    if shapes.get("shapes") or shapes.get("vertices"):
+        return False, "BlendShapes"
+    if parsed.get("m_BakedConvexCollisionMesh") or parsed.get("m_BakedTriangleCollisionMesh"):
+        return False, "BakedCollision"
+    return True, None
+
+
+def ensure_qem_helper(cache_dir: Path | None = None) -> Path:
+    """Compile tools/qem_decimate.cpp into a SHA-keyed cached native binary if needed."""
+    src_bytes = QEM_SOURCE.read_bytes()
+    src_sha = hashlib.sha256(src_bytes).hexdigest()[:12]
+    if cache_dir is None:
+        base = REPO / "work" / "cache"
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            cache_dir = base
+        except OSError:
+            cache_dir = Path(tempfile.gettempdir()) / "superhot-radical-cache"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+    else:
+        cache_dir = Path(cache_dir)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+
+    ext = ".exe" if os.name == "nt" else ""
+    exe = cache_dir / f"qem_decimate_{src_sha}{ext}"
+    if exe.is_file():
+        return exe
+
+    cxx = os.environ.get("CXX") or shutil.which("g++") or shutil.which("clang++")
+    if not cxx:
+        raise RuntimeError("C++ compiler (g++ or clang++) not found on PATH to compile tools/qem_decimate.cpp")
+
+    tmp_exe = cache_dir / f"qem_decimate_{src_sha}.{os.getpid()}{ext}"
+    cmd = [cxx, "-O3", "-std=c++17", "-Wall", "-Wextra", "-o", str(tmp_exe), str(QEM_SOURCE)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        try:
+            tmp_exe.unlink(missing_ok=True)
+        except OSError:
+            pass
+        raise RuntimeError(f"failed to compile {QEM_SOURCE}: {r.stderr.strip()}")
+    os.replace(tmp_exe, exe)
+    return exe
+
+
+class QemWorker:
+    """Persistent subprocess wrapper around qem_decimate for fast deterministic batching."""
+
+    def __init__(self, exe: Path):
+        self.exe = Path(exe)
+        self._proc = subprocess.Popen(
+            [str(self.exe)],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+    def decimate(self, pos, indices, target_tris: int, *,
+                 nrm=None, uv0=None, uv1=None,
+                 max_error: float = DEFAULT_MAX_ERROR,
+                 lock_border: bool = False):
+        """Simplify a triangle index list in-place (returns `(new_indices_orig, max_err_used)`)."""
+        import numpy as np
+
+        idx = np.asarray(indices, dtype=np.uint32)
+        if len(idx) == 0 or len(idx) % 3 != 0:
+            raise ValueError(f"invalid triangle index length {len(idx)}")
+        used, compact = np.unique(idx, return_inverse=True)
+        nv = len(used)
+        nt = len(compact) // 3
+        flags = 0
+        if nrm is not None:
+            flags |= FLAG_HAS_NORMAL
+        if uv0 is not None:
+            flags |= FLAG_HAS_UV0
+        if uv1 is not None:
+            flags |= FLAG_HAS_UV1
+        if lock_border:
+            flags |= FLAG_LOCK_BORDER
+
+        chunks = [
+            struct.pack("<6If", QEM_MAGIC, QEM_VERSION, nv, nt, int(target_tris), flags, float(max_error)),
+            np.ascontiguousarray(pos[used], dtype="<f4").tobytes(),
+        ]
+        if nrm is not None:
+            chunks.append(np.ascontiguousarray(nrm[used], dtype="<f4").tobytes())
+        if uv0 is not None:
+            chunks.append(np.ascontiguousarray(uv0[used], dtype="<f4").tobytes())
+        if uv1 is not None:
+            chunks.append(np.ascontiguousarray(uv1[used], dtype="<f4").tobytes())
+        chunks.append(np.ascontiguousarray(compact, dtype="<u4").tobytes())
+
+        self._proc.stdin.write(b"".join(chunks))
+        self._proc.stdin.flush()
+
+        ohdr = self._proc.stdout.read(12)
+        if len(ohdr) != 12:
+            err = self._proc.stderr.read().decode("utf-8", "replace").strip()
+            raise RuntimeError(f"qem_decimate unexpected EOF: {err}")
+        magic, out_tris, err_used = struct.unpack("<IIf", ohdr)
+        if magic != QEM_MAGIC:
+            raise RuntimeError(f"qem_decimate bad output magic 0x{magic:x}")
+        raw_out = self._proc.stdout.read(out_tris * 12)
+        if len(raw_out) != out_tris * 12:
+            raise RuntimeError(f"qem_decimate truncated output indices ({len(raw_out)} != {out_tris * 12})")
+        compact_out = np.frombuffer(raw_out, dtype="<u4")
+        return used[compact_out], float(err_used)
+
+    def close(self):
+        if self._proc is not None:
+            try:
+                if self._proc.stdin:
+                    self._proc.stdin.close()
+                self._proc.wait(timeout=10)
+            finally:
+                self._proc = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+
+
+def patch_assets_meshes(src_assets: Path, mesh_patches: dict[int, dict[int, bytes]],
+                        *, orig_assets: Path | None = None,
+                        verify_audio_overlay: bool = False) -> bytes:
+    """Apply in-place `m_SubMeshes[si].indexCount` + `m_IndexBuffer` submesh patches and verify thoroughly.
+
+    - `mesh_patches`: `{path_id: {submesh_idx: new_index_bytes}}` where `len(new_index_bytes)` is
+      strictly `<= orig_index_count * elem_size` and divisible by `3 * elem_size`.
+    - Verifies:
+      1. Exact file size preserved and ONLY the recorded `indexCount` (4 bytes) and `m_IndexBuffer`
+         submesh byte spans differ from `src_assets`.
+      2. Re-reading patched bytes with UnityPy confirms every `Texture2D`, `Cubemap`, `AudioClip`,
+         and untouched `Mesh` object is byte-for-byte identical to `src_assets`.
+      3. Every patched submesh has valid in-bounds indices `< m_VertexCount`, zero degenerate
+         triangles, exact new `indexCount`, and zeroed trailing bytes past `new_index_count`.
+      4. Every untouched submesh of a patched `Mesh` retains its exact original `indexCount` and bytes.
+      5. When `verify_audio_overlay` is True, every large `AudioClip` keeps `m_LoadType == 2`.
+    """
+    import numpy as np
+    import UnityPy
+
+    src_bytes = Path(src_assets).read_bytes()
+    out = bytearray(src_bytes)
+    patched_spans: list[tuple[int, int]] = []
+    expected_submeshes: dict[tuple[int, int], tuple[int, int, int, int, int, bytes]] = {}
+    untouched_submeshes: dict[tuple[int, int], tuple[int, bytes]] = {}
+
+    env = UnityPy.load(io.BytesIO(src_bytes))
+    if env.file.header.endian != "<":
+        raise ValueError(f"{src_assets}: expected little-endian serialized file, got {env.file.header.endian!r}")
+
+    found_pids = set()
+    for obj in env.file.objects.values():
+        if obj.path_id not in mesh_patches:
+            continue
+        if obj.type.name != "Mesh":
+            raise ValueError(f"{src_assets} pid={obj.path_id}: expected Mesh, got {obj.type.name}")
+        parsed = obj.parse_as_dict()
+        blob = src_bytes[obj.byte_start:obj.byte_start + obj.byte_size]
+        node = _typetree_node_for(obj)
+        fields = find_mesh_patch_fields(blob, parsed, node)
+
+        idx_fmt = fields["index_format"]
+        if idx_fmt not in (0, 1):
+            raise ValueError(f"{src_assets} pid={obj.path_id}: unsupported m_IndexFormat {idx_fmt}")
+        elem_size = 2 if idx_fmt == 0 else 4
+        ib_abs = obj.byte_start + fields["index_buf_pos"]
+        ib_len = fields["index_buf_len"]
+        vcount = int((parsed.get("m_VertexData") or {}).get("m_VertexCount", 0))
+
+        sub_map = mesh_patches[obj.path_id]
+        for si, sm in enumerate(fields["submeshes"]):
+            first_byte = int(sm["firstByte"])
+            orig_icount = int(sm["indexCount"])
+            orig_bytes = orig_icount * elem_size
+            if first_byte + orig_bytes > ib_len:
+                raise ValueError(f"{src_assets} pid={obj.path_id} sm={si}: slice exceeds m_IndexBuffer")
+            if si not in sub_map:
+                untouched_submeshes[(obj.path_id, si)] = (
+                    orig_icount,
+                    src_bytes[ib_abs + first_byte:ib_abs + first_byte + orig_bytes],
+                )
+                continue
+
+            if int(sm["topology"]) != 0:
+                raise ValueError(f"{src_assets} pid={obj.path_id} sm={si}: non-triangle topology {sm['topology']}")
+            new_idx_bytes = sub_map[si]
+            if len(new_idx_bytes) == 0 or len(new_idx_bytes) % (3 * elem_size) != 0:
+                raise ValueError(f"{src_assets} pid={obj.path_id} sm={si}: invalid patched index byte length {len(new_idx_bytes)}")
+            if len(new_idx_bytes) > orig_bytes:
+                raise ValueError(
+                    f"{src_assets} pid={obj.path_id} sm={si}: patched bytes {len(new_idx_bytes)} > original {orig_bytes}"
+                )
+            new_icount = len(new_idx_bytes) // elem_size
+
+            # Patch m_SubMeshes[si].indexCount (4 bytes).
+            ic_abs = obj.byte_start + int(sm["indexCount_pos"])
+            struct.pack_into("<I", out, ic_abs, new_icount)
+            patched_spans.append((ic_abs, ic_abs + 4))
+
+            # Patch m_IndexBuffer submesh slice in-place, zero-padding trailing unused bytes.
+            sl_start = ib_abs + first_byte
+            sl_end = sl_start + orig_bytes
+            out[sl_start:sl_start + len(new_idx_bytes)] = new_idx_bytes
+            if len(new_idx_bytes) < orig_bytes:
+                out[sl_start + len(new_idx_bytes):sl_end] = b"\0" * (orig_bytes - len(new_idx_bytes))
+            patched_spans.append((sl_start, sl_end))
+
+            expected_submeshes[(obj.path_id, si)] = (
+                first_byte, orig_icount, new_icount, int(sm.get("baseVertex", 0)), vcount, new_idx_bytes,
+            )
+
+        found_pids.add(obj.path_id)
+
+    missing = sorted(set(mesh_patches) - found_pids)
+    if missing:
+        raise ValueError(f"{src_assets}: planned Mesh path_ids not found: {missing}")
+
+    # Verification 1: exact file size unchanged and ONLY recorded spans differ from src_bytes.
+    if len(out) != len(src_bytes):
+        raise ValueError(f"{src_assets}: patched size changed ({len(out)} != {len(src_bytes)})")
+    patched_spans.sort()
+    cursor = 0
+    for start, end in patched_spans:
+        if start < cursor:
+            raise ValueError(f"{src_assets}: overlapping patch spans ({start} < {cursor})")
+        if out[cursor:start] != src_bytes[cursor:start]:
+            raise ValueError(f"{src_assets}: unexpected byte diff outside Mesh patch spans before {start}")
+        cursor = end
+    if out[cursor:] != src_bytes[cursor:]:
+        raise ValueError(f"{src_assets}: unexpected byte diff outside Mesh patch spans after {cursor}")
+
+    # Verification 2 & 3: re-read patched bytes with UnityPy; verify untouched objects and all decimated submeshes.
+    out_bytes = bytes(out)
+    env_check = UnityPy.load(io.BytesIO(out_bytes))
+    checked_pids = set()
+    for obj in env_check.file.objects.values():
+        tname = obj.type.name
+        s, e = obj.byte_start, obj.byte_start + obj.byte_size
+        if tname in ("Texture2D", "Cubemap", "AudioClip") or (tname == "Mesh" and obj.path_id not in mesh_patches):
+            if out_bytes[s:e] != src_bytes[s:e]:
+                raise ValueError(f"{src_assets} {tname} pid={obj.path_id}: bytes differ from base input")
+        elif tname == "Mesh" and obj.path_id in mesh_patches:
+            d = obj.parse_as_dict()
+            idx_fmt = int(d.get("m_IndexFormat", 0))
+            elem_size = 2 if idx_fmt == 0 else 4
+            dtype = "<u2" if idx_fmt == 0 else "<u4"
+            ib = bytes(d.get("m_IndexBuffer") or b"")
+            for si, sm in enumerate(d.get("m_SubMeshes") or []):
+                key = (obj.path_id, si)
+                if key in expected_submeshes:
+                    first_byte, orig_icount, new_icount, base_v, vcount, want_bytes = expected_submeshes[key]
+                    if int(sm["indexCount"]) != new_icount or int(sm["firstByte"]) != first_byte:
+                        raise ValueError(f"{src_assets} Mesh pid={obj.path_id} sm={si}: re-read {sm} != expected")
+                    got_bytes = ib[first_byte:first_byte + new_icount * elem_size]
+                    if got_bytes != want_bytes:
+                        raise ValueError(f"{src_assets} Mesh pid={obj.path_id} sm={si}: index bytes mismatch on re-read")
+                    tail = ib[first_byte + new_icount * elem_size:first_byte + orig_icount * elem_size]
+                    if any(tail):
+                        raise ValueError(f"{src_assets} Mesh pid={obj.path_id} sm={si}: trailing bytes not zeroed")
+                    idx_arr = np.frombuffer(got_bytes, dtype=dtype)
+                    if len(idx_arr) == 0 or len(idx_arr) % 3 != 0:
+                        raise ValueError(f"{src_assets} Mesh pid={obj.path_id} sm={si}: bad index count {len(idx_arr)}")
+                    eff = idx_arr.astype(np.int64) + base_v
+                    if eff.min() < 0 or eff.max() >= vcount:
+                        raise ValueError(
+                            f"{src_assets} Mesh pid={obj.path_id} sm={si}: out-of-bounds vertex index "
+                            f"[{eff.min()}, {eff.max()}] for vcount={vcount}"
+                        )
+                    tris = idx_arr.reshape(-1, 3)
+                    if np.any((tris[:, 0] == tris[:, 1]) | (tris[:, 1] == tris[:, 2]) | (tris[:, 2] == tris[:, 0])):
+                        raise ValueError(f"{src_assets} Mesh pid={obj.path_id} sm={si}: degenerate triangle found")
+                elif key in untouched_submeshes:
+                    orig_icount, want_slice = untouched_submeshes[key]
+                    first_byte = int(sm["firstByte"])
+                    if int(sm["indexCount"]) != orig_icount:
+                        raise ValueError(f"{src_assets} Mesh pid={obj.path_id} sm={si}: untouched submesh indexCount changed")
+                    if ib[first_byte:first_byte + orig_icount * elem_size] != want_slice:
+                        raise ValueError(f"{src_assets} Mesh pid={obj.path_id} sm={si}: untouched submesh indices changed")
+            checked_pids.add(obj.path_id)
+
+    if checked_pids != set(mesh_patches):
+        raise ValueError(f"{src_assets}: re-read missed patched Meshes {sorted(set(mesh_patches) - checked_pids)}")
+
+    if verify_audio_overlay:
+        import stream_audio  # noqa: E402
+
+        orig_path = Path(orig_assets) if orig_assets is not None else Path(src_assets)
+        env_orig = UnityPy.load(str(orig_path))
+        orig_stream_ids = set()
+        for obj in env_orig.file.objects.values():
+            if obj.type.name != "AudioClip":
+                continue
+            clip = obj.read_typetree()
+            res = clip["m_Resource"]
+            if (res["m_Source"] == "resources.resource" and res["m_Size"] > (1 << 20)
+                    and clip["m_LoadType"] in (0, 1)):
+                orig_stream_ids.add(obj.path_id)
+        if stream_audio.stream_offsets(env_check.file.objects.values()):
+            raise ValueError(f"{src_assets}: large AudioClips lost streaming m_LoadType == 2")
+        for obj in env_check.file.objects.values():
+            if obj.path_id in orig_stream_ids and obj.read_typetree()["m_LoadType"] != 2:
+                raise ValueError(f"{src_assets} AudioClip pid={obj.path_id}: lost m_LoadType == 2")
+
+    return out_bytes
+
+
+def decimate_pack(game: Path, pack_dir: Path, *,
+                  min_tris: int = DEFAULT_MIN_TRIS,
+                  target_tris: int = DEFAULT_TARGET_TRIS,
+                  min_ratio: float = DEFAULT_MIN_RATIO,
+                  max_error: float = DEFAULT_MAX_ERROR,
+                  lock_border: bool = False,
+                  radical_root: Path | None = None,
+                  cache_dir: Path | None = None) -> dict:
+    """Decimate eligible static meshes in-place for an existing texture substitution pack.
+
+    Writes `<pack_dir>/decimated/<file>` and atomically updates `<pack_dir>/staging.json`.
+    Composes cleanly on top of `<pack_dir>/compacted/<file>` when a file already has a
+    compacted `.assets` overlay.
+    """
+    import numpy as np
+    import UnityPy
+
+    if min_tris < 4 or target_tris < 4 or target_tris >= min_tris:
+        raise ValueError(f"invalid thresholds: min_tris={min_tris}, target_tris={target_tris}")
+    if not (0.0 <= min_ratio < 1.0):
+        raise ValueError(f"invalid min_ratio={min_ratio}")
+    if max_error <= 0.0:
+        raise ValueError(f"invalid max_error={max_error}")
+
+    game = Path(game).resolve()
+    data_dir = game / "SH_Data"
+    pack_dir = Path(pack_dir).resolve()
+
+    if radical_root is None:
+        locator = port.locate()
+        radical_root = locator.radical(needs=("pipeline", "texture_subst"), exe=False)
+    subst_dir = str(Path(radical_root) / "tools" / "texture-subst")
+    if subst_dir not in sys.path:
+        sys.path.insert(0, subst_dir)
+    import subst  # noqa: E402
+
+    staging_path = pack_dir / "staging.json"
+    staging = json.loads(staging_path.read_text(encoding="utf-8"))
+    _, digests = subst.verify_pack(pack_dir / "manifest.bin")
+    if staging.get("manifest_sha256") != digests["manifest.bin"]:
+        raise ValueError("staging.json manifest_sha256 does not match manifest.bin")
+
+    # Verify top-level SH_Data files match staging.json.
+    recorded = staging["files"]
+    top = {p.name.lower(): p for p in sorted(data_dir.iterdir()) if p.is_file()}
+    other = sorted(set(top) ^ set(recorded))
+    if other:
+        raise ValueError(f"SH_Data files differ from staging.json ({', '.join(other[:5])})")
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        digests_now = dict(zip(top, pool.map(file_sha256, top.values())))
+    changed = sorted(
+        k for k, p in top.items()
+        if p.stat().st_size != recorded[k]["size"] or digests_now[k] != recorded[k]["sha256"]
+    )
+    if changed:
+        raise ValueError(f"SH_Data files changed since pack build: {', '.join(changed[:5])}")
+
+    compacted_assets_by_key = {
+        e["name"].lower(): e
+        for e in staging.get("compacted", ())
+        if e.get("kind") == "assets"
+    }
+
+    qem_exe = ensure_qem_helper(cache_dir=cache_dir)
+    collider_meshes, skinned_meshes = scan_excluded_meshes(data_dir)
+
+    decimated_dir = pack_dir / "decimated"
+    decimated_dir.mkdir(parents=True, exist_ok=True)
+    _clear_dir(decimated_dir)
+
+    decimated_entries = []
+    file_stats = []
+    total_meshes = 0
+    total_submeshes = 0
+    total_tris_before = 0
+    total_tris_after = 0
+    excluded_counts: dict[str, int] = {}
+
+    with QemWorker(qem_exe) as worker:
+        for src_orig in iter_serialized_files(data_dir):
+            try:
+                env = UnityPy.load(str(src_orig))
+            except Exception:  # noqa: BLE001
+                continue
+            af = getattr(env, "file", None)
+            if af is None or not hasattr(af, "objects"):
+                continue
+
+            fname = src_orig.name
+            fkey = fname.lower()
+            mesh_patches: dict[int, dict[int, bytes]] = {}
+            f_tris_before = 0
+            f_tris_after = 0
+            f_submeshes = 0
+            f_max_err = 0.0
+
+            for pid in sorted(af.objects):
+                obj = af.objects[pid]
+                if obj.type.name != "Mesh":
+                    continue
+                d = obj.parse_as_dict()
+                sms = d.get("m_SubMeshes") or []
+                dense_sms = [
+                    (si, sm) for si, sm in enumerate(sms)
+                    if int(sm["topology"]) == 0 and int(sm["indexCount"]) // 3 >= min_tris
+                ]
+                if not dense_sms:
+                    continue
+
+                ok, reason = is_mesh_eligible(fname, pid, d, collider_meshes, skinned_meshes)
+                if not ok:
+                    excluded_counts[reason] = excluded_counts.get(reason, 0) + 1
+                    continue
+
+                idx_fmt = int(d.get("m_IndexFormat", 0))
+                if idx_fmt not in (0, 1):
+                    excluded_counts["UnsupportedIndexFormat"] = excluded_counts.get("UnsupportedIndexFormat", 0) + 1
+                    continue
+                elem_size = 2 if idx_fmt == 0 else 4
+                idx_dtype = "<u2" if idx_fmt == 0 else "<u4"
+
+                vcount, pos, nrm, uv0, uv1 = decode_vertex_attributes(data_dir, d)
+                ib = bytes(d.get("m_IndexBuffer") or b"")
+
+                sub_patches: dict[int, bytes] = {}
+                for si, sm in dense_sms:
+                    first_byte = int(sm["firstByte"])
+                    icount = int(sm["indexCount"])
+                    base_v = int(sm.get("baseVertex", 0))
+                    orig_tris = icount // 3
+                    raw_idx = np.frombuffer(ib[first_byte:first_byte + icount * elem_size], dtype=idx_dtype)
+                    eff_idx = raw_idx.astype(np.uint32) + np.uint32(base_v)
+                    tgt = max(target_tris, int(orig_tris * min_ratio))
+                    new_eff, err_used = worker.decimate(
+                        pos, eff_idx, tgt,
+                        nrm=nrm, uv0=uv0, uv1=uv1,
+                        max_error=max_error,
+                        lock_border=lock_border,
+                    )
+                    new_tris = len(new_eff) // 3
+                    if new_tris == 0 or new_tris >= orig_tris:
+                        continue
+                    new_raw = (new_eff.astype(np.int64) - base_v)
+                    if new_raw.min() < 0 or (idx_fmt == 0 and new_raw.max() > 65535):
+                        raise ValueError(f"{fname} pid={pid} sm={si}: remapped index out of index-format range")
+                    sub_patches[si] = np.ascontiguousarray(new_raw, dtype=idx_dtype).tobytes()
+                    f_tris_before += orig_tris
+                    f_tris_after += new_tris
+                    f_submeshes += 1
+                    f_max_err = max(f_max_err, err_used)
+
+                if sub_patches:
+                    mesh_patches[pid] = sub_patches
+
+            if not mesh_patches:
+                continue
+
+            # Compose on top of compacted/<file> if present; otherwise patch original SH_Data/<file>.
+            comp_entry = compacted_assets_by_key.get(fkey)
+            if comp_entry is not None:
+                base_path = (pack_dir / "compacted" / comp_entry["name"]).resolve(strict=True)
+                base_sha = file_sha256(base_path)
+                if base_sha != comp_entry["compacted_sha256"]:
+                    raise ValueError(
+                        f"compacted/{comp_entry['name']} SHA-256 mismatch ({base_sha} != {comp_entry['compacted_sha256']}): "
+                        "run compact_vita_streams.py again"
+                    )
+                base_kind = "compacted"
+                verify_audio = (fkey == "resources.assets" and comp_entry.get("audio_overlay_sha256") is not None)
+            else:
+                base_path = src_orig
+                base_sha = recorded[fkey]["sha256"]
+                base_kind = "original"
+                verify_audio = False
+
+            patched_bytes = patch_assets_meshes(
+                base_path, mesh_patches, orig_assets=src_orig, verify_audio_overlay=verify_audio,
+            )
+            dst_path = decimated_dir / fname
+            dst_path.write_bytes(patched_bytes)
+            patched_sha = hashlib.sha256(patched_bytes).hexdigest()
+
+            entry = {
+                "name": fname,
+                "size": recorded[fkey]["size"],
+                "sha256": recorded[fkey]["sha256"],
+                "decimated_size": len(patched_bytes),
+                "decimated_sha256": patched_sha,
+                "base": base_kind,
+                "base_sha256": base_sha,
+                "meshes": len(mesh_patches),
+                "submeshes": f_submeshes,
+                "tris_before": f_tris_before,
+                "tris_after": f_tris_after,
+            }
+            if comp_entry is not None:
+                entry["streams"] = list(comp_entry["streams"])
+                if "audio_overlay_sha256" in comp_entry:
+                    entry["audio_overlay_sha256"] = comp_entry["audio_overlay_sha256"]
+            decimated_entries.append(entry)
+
+            file_stats.append({
+                "file": fname,
+                "meshes": len(mesh_patches),
+                "submeshes": f_submeshes,
+                "tris_before": f_tris_before,
+                "tris_after": f_tris_after,
+                "max_error": round(f_max_err, 5),
+            })
+            total_meshes += len(mesh_patches)
+            total_submeshes += f_submeshes
+            total_tris_before += f_tris_before
+            total_tris_after += f_tris_after
+
+    decimated_entries.sort(key=lambda e: e["name"].lower())
+    summary = {
+        "min_tris": min_tris,
+        "target_tris": target_tris,
+        "min_ratio": min_ratio,
+        "max_error": max_error,
+        "lock_border": lock_border,
+        "collider_meshes_excluded": len(collider_meshes),
+        "skinned_meshes_excluded": len(skinned_meshes),
+        "dense_meshes_excluded": excluded_counts,
+        "files_patched": len(decimated_entries),
+        "meshes_decimated": total_meshes,
+        "submeshes_decimated": total_submeshes,
+        "tris_before": total_tris_before,
+        "tris_after": total_tris_after,
+        "tris_saved": total_tris_before - total_tris_after,
+        "files": file_stats,
+    }
+
+    staging["decimated"] = decimated_entries
+    staging["mesh_decimate"] = summary
+    tmp_staging = staging_path.with_suffix(".json.tmp")
+    tmp_staging.write_text(json.dumps(staging, indent=1), encoding="utf-8")
+    os.replace(tmp_staging, staging_path)
+    return summary
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--game", type=Path, help="folder containing SH_Data (defaults to SUPERHOT_GAME)")
+    ap.add_argument("--pack", type=Path, default=REPO / "work" / "textures" / "pack",
+                    help="texture substitution pack directory to update (default: work/textures/pack)")
+    ap.add_argument("--min-tris", type=int, default=DEFAULT_MIN_TRIS,
+                    help=f"minimum triangle count per submesh to decimate (default: {DEFAULT_MIN_TRIS})")
+    ap.add_argument("--target-tris", type=int, default=DEFAULT_TARGET_TRIS,
+                    help=f"target triangle cap per decimated submesh (default: {DEFAULT_TARGET_TRIS})")
+    ap.add_argument("--min-ratio", type=float, default=DEFAULT_MIN_RATIO,
+                    help="minimum fraction of original triangles to retain (default: 0.0)")
+    ap.add_argument("--max-error", type=float, default=DEFAULT_MAX_ERROR,
+                    help=f"maximum normalized QEM geometric error (default: {DEFAULT_MAX_ERROR})")
+    ap.add_argument("--lock-border", action="store_true",
+                    help="strictly forbid collapsing open geometric border vertices even along collinear borders")
+    a = ap.parse_args(argv)
+
+    locator = port.locate()
+    radical = locator.radical(needs=("pipeline", "texture_subst"), exe=False)
+    sys.path.insert(0, str(radical / "tools" / "recovered"))
+    import build as rec_build  # noqa: E402
+    import pack as packs  # noqa: E402
+
+    game = (a.game or port.installed_game(locator)).resolve()
+    pack_obj = packs.load(port.PACK)
+    try:
+        checked = rec_build.check_game(game, pack_obj)
+    except rec_build.Refused as e:
+        sys.exit(str(e))
+    print(f"build: {checked.build}; pack {a.pack}", flush=True)
+
+    t0 = time.time()
+    try:
+        summary = decimate_pack(
+            game,
+            a.pack,
+            min_tris=a.min_tris,
+            target_tris=a.target_tris,
+            min_ratio=a.min_ratio,
+            max_error=a.max_error,
+            lock_border=a.lock_border,
+            radical_root=radical,
+        )
+    except (ValueError, OSError, RuntimeError) as e:
+        sys.exit(f"decimate_vita_meshes.py: {e}")
+
+    pct = (100.0 * summary["tris_saved"] / summary["tris_before"]) if summary["tris_before"] else 0.0
+    print(
+        f"decimated {summary['submeshes_decimated']} submeshes across {summary['meshes_decimated']} meshes "
+        f"in {summary['files_patched']} files: "
+        f"{summary['tris_before']:,} -> {summary['tris_after']:,} tris "
+        f"(-{summary['tris_saved']:,}, -{pct:.1f}%) in {time.time() - t0:.1f} s"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
