@@ -408,10 +408,15 @@ collider at Y -3. Radical reached Y -7.73. The resume check measures the
 handover only. It does not check whether the third room can be played.
 
 The Unity 2020.3.24f1 reference also resumed the alley at frame 3,225.
-With the same input it restarted the alley at 6,069. The resumed result
-establishes that the save and second handover work in Radical. The two
-engines still differ during the encounter. In continuous runs from the
-opening chat, Radical also restarted the alley.
+With the older pre-[#777](https://github.com/xob0t/radical/pull/777) late-alley
+input, both Unity and Radical restarted the alley after missing the fourth
+enemy. On Radical `a1dd691e`, the updated completion route in `check_resume.py`
+keeps the verified prefix through frame 4,565, clears the third enemy at 4,605
+and the fourth over the car hood at 4,835, starts the automatic replay at
+5,208, clicks handover at 6,000 and enters `madCorridor` at frame 6,292 with 8
+distinct harmless stubs and zero managed exceptions. The legacy navigation
+script (`NAV_SOURCE_EVENTS`) stays untouched for `--navigation` and
+`check_continuous.py`.
 
 ## Offline progress
 
@@ -445,11 +450,17 @@ The menu route exercises persistence without requiring completion of the second 
 ## Third-room floor and movement
 
 Run `python -I tools/check_resume.py --game "$env:SUPERHOT_GAME" --corridor`.
-This extends the second run to 8,627 frames. It requires the handover at
-7,547 and rejects an extra scene load. It holds W from 7,877 to 7,937 and
-compares both the player and camera to Unity at eight scene ages, from 75
-through 1,079 frames. Use `--check <capture-folder> --corridor` to recheck
-saved output. The earlier resume command still accepts shorter runs.
+This extends the second run to 7,372 frames (`ENTRY + 1080`). It requires the
+handover at 6,292 and rejects an extra scene load. It holds W from 6,622 to
+6,682 and compares both the player and camera to Unity at eight scene ages,
+from 75 through 1,079 frames. Use `--check <capture-folder> --corridor` to
+recheck saved output. The earlier resume command still accepts shorter runs.
+
+On Radical `a1dd691e`, the fresh second-clear `--corridor` capture passes with
+a maximum position error of `0.000184` Unity units, 8 distinct stubs and zero
+managed exceptions, and its sandbox passes both `check_third.py` (`0.000184`)
+and `check_third.py --restart` (exact frame `4,091`, `0.000467`) without
+relying on any historical save.
 
 In a private Unity 2020.3.24f1 run the scene loaded at frame 120. Holding W
 from frame 450 to 510 moved the camera from (7.1690, -1.3900, -18.3000) to
@@ -506,7 +517,24 @@ the scaled clock matched Unity on all 866 frames from entry to the last
 frame before the reload. Before that change, the first clock difference
 was at frame 3,697 and the reload came eight frames late. Two fresh runs on
 Radical 34f56b9d matched the restart frame with a maximum position error of
-0.000467 Unity units. This route tests a restart from a previous save. It leaves third-level completion untested.
+0.000467 Unity units.
+
+### Third-level completion
+
+```powershell
+python -I tools/check_third.py --game "$env:SUPERHOT_GAME" --from-resume work/resume-<id> --advance
+python -I tools/check_third.py --check work/third-<id> --advance
+```
+
+Starting from a fresh verified second clear, this 6,500-frame route dodges the
+opening corridor shots, picks up the floor pistol, clears both enemies, plays
+the automatic replay, clicks handover at frame 5,800 and enters level four
+(`CezarySurrenderOrDie_Van_P`, build index 6) at frame 6,093. On Radical
+`a1dd691e` it passes with 8 distinct harmless stubs and zero managed
+exceptions. Resuming from that third-clear save loads
+`CezarySurrenderOrDie_Van_P` directly at frame 3,225, exercises RMB weapon
+throw and enemy stun/disarm, and returns to `SHMenu` (including piOS terminal
+navigation and Lua mini-apps such as `wireworld`) with zero managed exceptions.
 
 ## Direct scene startup
 
