@@ -1,8 +1,10 @@
 # SUPERHOT on Radical
 
-An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. The current target is Windows x64. This repository contains no game or Unity binaries.
+An experimental port for [Radical](https://github.com/xob0t/radical). It compiles the managed code from your own PC installation with dn2cpp and loads the original Unity 2020.3.24f1 data. Targets Windows x64 and PS Vita (`SPHT00001`). This repository contains no game or Unity binaries.
 
-**Status** — On Windows with Radical [#841](https://github.com/xob0t/radical/pull/841)–[#846](https://github.com/xob0t/radical/pull/846) (`a1dd691e`), the scripted routes pass menu input, first-room walk, [first-room navigation](docs/boot.md#first-room-navigation) (`0.0688` max agent error, ≤ 0.30), first-level completion and replay handover, second-level pickup, menu return and byte-identical Unity save round-trip (7/7 files), fresh second-level completion and corridor walk (`0.000184` max error), third-room walk (`0.000184`), automatic restart (exact `f4091`, `0.000467`), third-level completion and replay handover into level four (`CezarySurrenderOrDie_Van_P`, `f6093`), and all 32 direct scene startups (64-frame mean RGB MAE `0.1495`, outer 8-px edge MAE `0.0762`, zero managed exceptions, zero functional icall stubs). All 35 Unity 2020 navigation and 3D physics conformance cases pass. Three encounter-timing-sensitive legacy routes (`check_intro --restart`, `check_continuous`, `check_resume --navigation`) shifted on the improved physics and navigation timing (matching documented Unity run-to-run variance); later story progression beyond level four and PS Vita boot remain open. See [the startup checks and results](docs/boot.md).
+**Status** —
+- **Windows x64**: With Radical [#841](https://github.com/xob0t/radical/pull/841)–[#846](https://github.com/xob0t/radical/pull/846) (`a1dd691e`), the scripted routes pass menu input, first-room walk, [first-room navigation](docs/boot.md#first-room-navigation) (`0.0688` max agent error, ≤ 0.30), first-level completion and replay handover, second-level pickup, menu return and byte-identical Unity save round-trip (7/7 files), fresh second-level completion and corridor walk (`0.000184` max error), third-room walk (`0.000184`), automatic restart (exact `f4091`, `0.000467`), third-level completion and replay handover into level four (`CezarySurrenderOrDie_Van_P`, `f6093`), and all 32 direct scene startups (64-frame mean RGB MAE `0.1495`, outer 8-px edge MAE `0.0762`, zero managed exceptions, zero functional icall stubs). All 35 Unity 2020 navigation and 3D physics conformance cases pass.
+- **PS Vita (`SPHT00001`)**: Boots, stages cleanly in `1.34 GiB` (down from `4.04 GiB` via lossless Cubemap `.resS` compaction and VideoClip tail trimming, [#43](https://github.com/xob0t/superhot-radical/pull/43)), precompiles all `1,815/1,815` GXP shaders with zero runtime cache misses (`libshacccg.suprx` not loaded), and runs at **60 FPS in `SHMenu`** and **locked 30.0 FPS across benchmarked 3D gameplay levels** — including the heaviest triangle (`wareHouse3`) and heaviest skinned (`TowerTop3`) scenes — with port PRs [#42](https://github.com/xob0t/superhot-radical/pull/42)–[#50](https://github.com/xob0t/superhot-radical/pull/50) and the Radical engine optimization stack ([#851](https://github.com/xob0t/radical/pull/851), [#853](https://github.com/xob0t/radical/pull/853), [#856](https://github.com/xob0t/radical/pull/856), [#857](https://github.com/xob0t/radical/pull/857), [#859](https://github.com/xob0t/radical/pull/859)–[#862](https://github.com/xob0t/radical/pull/862), [#865](https://github.com/xob0t/radical/pull/865)–[#867](https://github.com/xob0t/radical/pull/867)). See the [PS Vita hardware benchmark](#ps-vita-hardware-benchmark) below and [the startup checks and results](docs/boot.md).
 
 ## Build on Windows
 
@@ -86,6 +88,21 @@ The tool verifies the two input files and the output against the pinned build. I
 
 In a 3,150-frame Windows test with Return at frame 3,000, the mixer reported 166.36 MiB of audio at exit with default settings and 20.59 MiB with the overlay and compression. State records matched on every frame. Both runs started 37 voices with no underruns. The largest sample difference in separate 48 kHz stereo WAV captures was 0.000032 on a scale of 1. These results cover the Windows mixer with a frame-driven clock. Vita memory use, streaming latency and CPU cost still need measurement.
 
+## PS Vita hardware benchmark
+
+Measured on real PS Vita hardware (`RADICAL_RENDER_SCALE=0.75`, `RADICAL_SKIN_POSE_EPS=0.002`, `SUPERHOT_VITA_SHADOWS=0`, dynamic `vSyncCount=1` in menus / `2` in 3D gameplay, single-pass FP16 shaders, QEM static mesh decimation removing 3.94M triangles across 55 files, and 1.34 GiB compacted `SH_Data`):
+
+| Scene | Real Vita `frame_ms` (p50 / p95) | Real FPS (p50 / mean) | Uncapped / Pure CPU p50 | Draws/f | Peak CDRAM / LPDDR | Kernel Free Min | Shader Misses |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| **`SHMenu`** | `16.68 / 17.90 ms` | **59.97 / 60.23 FPS** | `1.90 ms` CPU | 2 | `34.7 / 11.2 MiB` | `207 MiB` | 0 |
+| **Scene 3** (`CezaryAddictIntro_P`) | `33.36 / 33.46 ms` | **29.97 / 29.97 FPS** | **34.76 FPS** (`22.5 ms` CPU) | 172 | `56.9 / 38.6 MiB` | `127 MiB` | 0 |
+| **Scene 4** (`CezaryDarkAlley_P`) | `33.36 / 33.52 ms` | **29.98 / 29.73 FPS** | `14.05 ms` CPU | 74 | `59.9 / 15.4 MiB` | `159 MiB` | 0 |
+| **Scene 5** (`madCorridor`) | `33.36 / 33.46 ms` | **29.98 / 30.35 FPS** | `19.19 ms` CPU | 109 | `53.7 / 12.4 MiB` | `175 MiB` | 0 |
+| **Scene 33** (`TowerTop3`, heaviest skin) | `33.36 / 33.45 ms` | **29.98 / 29.97 FPS** | `20.45 ms` CPU | 266 | `62.3 / 29.3 MiB` | `131 MiB` | 0 |
+| **Scene 37** (`wareHouse3`, heaviest tris) | `33.38 ms` (72/73 steady) | **29.96 FPS** p50 | **33.68 FPS** (`27.0 ms` CPU) | 306 | `77.0 / 50.1 MiB` | `91 MiB` | 0 |
+
+All runs completed with `0` depth-keep GXM scenes (100% on-chip TBDR depth), `0.0 MiB` LPDDR texture spill, and `0` runtime shader compilations (`libshacccg.suprx` not loaded).
+
 ## ARMv7 code generation
 
 After the Windows build, set `RADICAL_ROOT` and `SUPERHOT_GAME` to the engine and game folders. Use a separate output directory to keep the Windows package intact.
@@ -105,4 +122,4 @@ The [Windows library tests](docs/boot.md#offline-json-and-lua) check both the re
 
 The [rendering investigation](docs/rendering.md) includes a repeatable asset audit of the first gameplay scene. [Radical #677](https://github.com/xob0t/radical/pull/677) fixes packed vertex dimensions and [#679](https://github.com/xob0t/radical/pull/679) selects the correct submeshes in static batches. The [paired geometry check](docs/rendering.md#windows-geometry-check) shows the room with a private unlit overlay. The original materials now render through [the legacy deferred path in Radical](https://github.com/xob0t/radical/pull/708).
 
-[Radical #678](https://github.com/xob0t/radical/pull/678) adds an optional PhysX backend and [#688](https://github.com/xob0t/radical/pull/688) adds native capsule controllers. The movement and restart checks exercise Unity physics bindings through the player loop. The [Vita compression support](https://github.com/xob0t/radical/pull/699) resolved all seven compression imports in an ARM test program. Full game linking, packaging, memory, performance and input checks on hardware remain open.
+[Radical #678](https://github.com/xob0t/radical/pull/678) adds an optional PhysX backend and [#688](https://github.com/xob0t/radical/pull/688) adds native capsule controllers. The movement and restart checks exercise Unity physics bindings through the player loop. Full PS Vita linking, `SPHT00001` VPK packaging, compact staging (`tools/compact_vita_streams.py`), QEM static mesh decimation (`tools/decimate_vita_meshes.py`), and locked 30 FPS gameplay verification are implemented and measured above; full story playthrough and Vita input polish remain open.
