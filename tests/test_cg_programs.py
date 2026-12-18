@@ -217,6 +217,20 @@ class CgProgramsTests(unittest.TestCase):
                      if sh == "Legacy Shaders/Transparent/Cutout/Diffuse" and pa == 0]
         self.assertEqual(legacy_p0, ["legacy-cutout-final.frag.cg"])
 
+    def test_fov_independent_respects_projection_params_y_flip(self):
+        # CustomProjectionMatrix.Update() pre-flips Y for offscreen RTs (_ProjectionParams.x == -1).
+        # Every FOV-independent vertex shader must un-flip Y when rendering directly to the
+        # hardware backbuffer (_ProjectionParams.x == +1) so held weapons stay upright & front-facing.
+        for name in (
+            "fov-indep-pos.vert.cg",
+            "fov-indep-lit.vert.cg",
+            "fov-indep-base.vert.cg",
+            "fov-indep-final.vert.cg",
+        ):
+            text = (CG_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("HAS__ProjectionParams", text, f"{name} must guard _ProjectionParams")
+            self.assertIn("-_ProjectionParams.x", text, f"{name} must un-flip Y with -_ProjectionParams.x")
+
     def test_pack_py_validates_manifest_and_digest(self):
         pack = _find_radical_pack_module()
         if pack is None:

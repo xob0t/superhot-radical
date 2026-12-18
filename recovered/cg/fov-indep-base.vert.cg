@@ -4,6 +4,9 @@ uniform float4 unity_ObjectToWorld[4];
 #if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
 uniform float4 unity_MatrixV[4];
 uniform float4 _CustomProjectionMatrix[4];
+#ifdef HAS__ProjectionParams
+uniform float4 _ProjectionParams;
+#endif
 #elif defined(HAS_unity_MatrixVP)
 uniform float4 unity_MatrixVP[4];
 #endif
@@ -28,7 +31,13 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 texcoord : 
     float4 c = _CustomProjectionMatrix[0] * v.x;
     c = _CustomProjectionMatrix[1] * v.y + c;
     c = _CustomProjectionMatrix[2] * v.z + c;
-    o_position = _CustomProjectionMatrix[3] * v.w + c;
+    c = _CustomProjectionMatrix[3] * v.w + c;
+#ifdef HAS__ProjectionParams
+    // CustomProjectionMatrix pre-flips Y for offscreen RTs (_ProjectionParams.x == -1).
+    // Un-flip Y when rendering directly to the hardware backbuffer (_ProjectionParams.x == +1).
+    c.y *= -_ProjectionParams.x;
+#endif
+    o_position = c;
 #elif defined(HAS_unity_MatrixVP)
     float4 c = unity_MatrixVP[0] * w.x;
     c = unity_MatrixVP[1] * w.y + c;
