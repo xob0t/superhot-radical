@@ -13,6 +13,9 @@ uniform float _Cutoff;
 #else
 #define _Cutoff 0.5
 #endif
+#ifdef HAS__LocalFogColor
+uniform float4 _LocalFogColor;
+#endif
 
 half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
@@ -22,7 +25,7 @@ half4 main(float2 uv0 : TEXCOORD0,
 #else
            half4 vlit_scaled : TEXCOORD2,
 #endif
-           half4 fog_add : TEXCOORD4) : COLOR {
+           float2 fog_tp : TEXCOORD4) : COLOR {
     half4 main_tex = (half4)tex2D(_MainTex, uv0);
 #ifdef LIGHTMAP_ON
     half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
@@ -37,9 +40,14 @@ half4 main(float2 uv0 : TEXCOORD0,
 #endif
     half3 lm = lm_raw.rgb * (lm_raw.a * lm_hdr);
     half3 lit = max(lm * lm_scale.xyz + amb_scaled.xyz, half3(0.0, 0.0, 0.0));
-    half3 col = main_tex.rgb * lit + fog_add.xyz;
+    half3 col = main_tex.rgb * lit;
 #else
-    half3 col = main_tex.rgb * vlit_scaled.xyz + fog_add.xyz;
+    half3 col = main_tex.rgb * vlit_scaled.xyz;
+#endif
+#ifdef HAS__LocalFogColor
+    half ft = saturate((half)fog_tp.x);
+    half fw = saturate((ft * ft * (half(3.0) - half(2.0) * ft)) * (half)fog_tp.y);
+    col = lerp(col, (half3)_LocalFogColor.rgb, fw);
 #endif
     return half4(col, main_tex.a);
 }

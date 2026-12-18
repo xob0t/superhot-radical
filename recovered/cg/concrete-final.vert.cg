@@ -1,7 +1,8 @@
 // Cleanroom XULM/Concrete (static & DYNAMIC) single-pass vertex program for PS Vita GXM.
 // Splits main/lightmap UVs into separate TEXCOORD0/TEXCOORD1 so all fragment texture fetches are
-// 100% non-dependent, precomputes Lambert + hemisphere + ambient + pass scales + smoothstep fog
-// per vertex, and aligns all outputs as float2/float4 (zero misalignment warnings).
+// 100% non-dependent, precomputes Lambert + hemisphere + ambient + pass scales per vertex, and
+// outputs linear unclamped view depth (c.w / _LocalFogScale) so fog evaluates per-pixel cleanly
+// even across 200m+ floor/wall quads (all outputs aligned float2/float4, zero warnings).
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
@@ -19,7 +20,6 @@ uniform float4 unity_LightmapST;
 #endif
 // Fragment-stage uniforms present on all concrete-final.frag.cg variants
 // (bound from VS reflection when present, otherwise via GXM CrossUniform).
-uniform float3 _WorldSpaceCameraPos;
 uniform float4 _WorldSpaceLightPos0;
 #ifndef LIGHTMAP_ON
 uniform float4 _LightColor0;
@@ -34,7 +34,6 @@ uniform float4 _LightLocalMinusAmbient;
 uniform float4 _LocalDynamicConcreteAmbient;
 uniform float4 _GlobalConcreteAlbedo;
 uniform float _LocalShowFog;
-uniform float4 _LocalFogColor;
 uniform float _LocalFogScale;
 uniform float _LocalFogPower;
 
@@ -49,7 +48,7 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
 #else
           out float4 o_vlit_scaled : TEXCOORD2,
 #endif
-          out float4 o_fog_add : TEXCOORD4) {
+          out float2 o_fog_tp : TEXCOORD4) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
@@ -95,16 +94,12 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
     float3 alb_scale = _GlobalConcreteAlbedo.rgb * (_GlobalScale * _GlobalRegularPassPower);
     float red_add = _GlobalConcreteAlbedo.r * (_GlobalRedvisionPassPower * 2.0);
 
-    float3 dv = w.xyz - _WorldSpaceCameraPos;
-    float cam_dist = sqrt(dot(dv, dv));
+    // Unclamped linear view depth (c.w) interpolates exactly per pixel even on 200m+ quads
+    // extending behind the camera; the fragment shader clamps and smoothsteps per pixel.
     float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
-    float fog_t = saturate(cam_dist / max(_LocalFogScale, 1e-3));
-    float fog_w = saturate((fog_t * fog_t * (3.0 - 2.0 * fog_t)) * _LocalFogPower * show_fog);
-    float fog_mul = 1.0 - fog_w;
-
-    float3 alb_fog = alb_scale * fog_mul;
-    float red_fog = red_add * fog_mul;
-    o_fog_add = float4(_LocalFogColor.rgb * fog_w, 0.0);
+    float fog_z = c.w / max(_LocalFogScale, 1e-3);
+    float fog_pow = max(_LocalFogPower, 0.0) * show_fog;
+    o_fog_tp = float2(fog_z, fog_pow);
 
 #ifdef LIGHTMAP_ON
 #ifdef HAS_unity_LightmapST
@@ -113,14 +108,14 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
     o_uv1 = uv1;
 #endif
     float ndl_scale = 0.84 + 0.28 * ndl;
-    o_lm_scale_red = float4(alb_fog * ndl_scale, red_fog);
-    o_amb_scaled = float4(amb_off * alb_fog, 0.0);
+    o_lm_scale_red = float4(alb_scale * ndl_scale, red_add);
+    o_amb_scaled = float4(amb_off * alb_scale, 0.0);
 #else
     float hemi = wn.y * 0.5 + 0.5;
-    float3 amb = float3(0.42, 0.43, 0.46) + float3(0.26, 0.26, 0.26) * hemi;
-    float3 light = _LightColor0.rgb * (ndl * 0.48) + amb + amb_off;
-    float3 vlit = max(light, float3(0.0, 0.0, 0.0)) * alb_fog;
-    vlit.r += red_fog;
+    float3 amb = float3(0.32, 0.33, 0.36) + float3(0.20, 0.20, 0.20) * hemi;
+    float3 light = _LightColor0.rgb * (ndl * 0.36) + amb + amb_off * 0.5;
+    float3 vlit = max(light, float3(0.0, 0.0, 0.0)) * alb_scale;
+    vlit.r += red_add;
     o_vlit_scaled = float4(vlit, 0.0);
 #endif
 }
