@@ -231,6 +231,20 @@ class CgProgramsTests(unittest.TestCase):
             self.assertIn("HAS__ProjectionParams", text, f"{name} must guard _ProjectionParams")
             self.assertIn("-_ProjectionParams.x", text, f"{name} must un-flip Y with -_ProjectionParams.x")
 
+    def test_concrete_fog_is_per_pixel_via_linear_view_depth(self):
+        # Architectural concrete quads (e.g. level6 263m street) must never evaluate nonlinear
+        # smoothstep fog per vertex (which turns near floor quads 100% solid fog color).
+        for vs_name, fs_name in (
+            ("concrete-final.vert.cg", "concrete-final.frag.cg"),
+            ("concrete-cutout-final.vert.cg", "concrete-cutout-final.frag.cg"),
+        ):
+            vs_text = (CG_DIR / vs_name).read_text(encoding="utf-8")
+            fs_text = (CG_DIR / fs_name).read_text(encoding="utf-8")
+            self.assertNotIn("_LocalFogColor", vs_text, f"{vs_name} must not bake fog color per vertex")
+            self.assertIn("c.w / max(_LocalFogScale", vs_text, f"{vs_name} must pass linear view depth c.w")
+            self.assertIn("_LocalFogColor", fs_text, f"{fs_name} must apply distance fog per pixel")
+            self.assertIn("lerp(col, (half3)_LocalFogColor.rgb", fs_text, f"{fs_name} must lerp fog per pixel")
+
     def test_pack_py_validates_manifest_and_digest(self):
         pack = _find_radical_pack_module()
         if pack is None:
