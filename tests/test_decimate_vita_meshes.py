@@ -238,11 +238,54 @@ class DecimateVitaMeshesTests(unittest.TestCase):
         }
         colliders = {("level3", 100)}
         skinned = {("level3", 200)}
+        particles = {("level3", 300)}
+        static_readable = {("sharedassets3.assets", 117), ("level3", 100), ("level3", 200), ("level3", 300)}
 
         self.assertEqual(dvm.is_mesh_eligible("level3", 6, base, colliders, skinned), (True, None))
         self.assertEqual(dvm.is_mesh_eligible("LEVEL3", 100, base, colliders, skinned), (False, "MeshCollider"))
         self.assertEqual(dvm.is_mesh_eligible("level3", 200, base, colliders, skinned), (False, "SkinnedMeshRenderer"))
+        self.assertEqual(
+            dvm.is_mesh_eligible("level3", 300, base, colliders, skinned, particle_meshes=particles),
+            (False, "ParticleSystemRenderer"),
+        )
+        # m_IsReadable stays excluded unless verified in static_readable_meshes.
         self.assertEqual(dvm.is_mesh_eligible("level3", 6, dict(base, m_IsReadable=True), colliders, skinned), (False, "IsReadable"))
+        self.assertEqual(
+            dvm.is_mesh_eligible(
+                "sharedassets3.assets", 117, dict(base, m_IsReadable=True), colliders, skinned,
+                static_readable_meshes=set(),
+            ),
+            (False, "IsReadable"),
+        )
+        self.assertEqual(
+            dvm.is_mesh_eligible(
+                "SHAREDASSETS3.ASSETS", 117, dict(base, m_IsReadable=True), colliders, skinned,
+                static_readable_meshes=static_readable, particle_meshes=particles,
+            ),
+            (True, None),
+        )
+        # Hard safety exclusions ALWAYS win over static_readable_meshes.
+        self.assertEqual(
+            dvm.is_mesh_eligible(
+                "level3", 100, dict(base, m_IsReadable=True), colliders, skinned,
+                static_readable_meshes=static_readable, particle_meshes=particles,
+            ),
+            (False, "MeshCollider"),
+        )
+        self.assertEqual(
+            dvm.is_mesh_eligible(
+                "level3", 200, dict(base, m_IsReadable=True), colliders, skinned,
+                static_readable_meshes=static_readable, particle_meshes=particles,
+            ),
+            (False, "SkinnedMeshRenderer"),
+        )
+        self.assertEqual(
+            dvm.is_mesh_eligible(
+                "level3", 300, dict(base, m_IsReadable=True), colliders, skinned,
+                static_readable_meshes=static_readable, particle_meshes=particles,
+            ),
+            (False, "ParticleSystemRenderer"),
+        )
         self.assertEqual(dvm.is_mesh_eligible("level3", 6, dict(base, m_BindPose=[1]), colliders, skinned), (False, "BindPose"))
         self.assertEqual(dvm.is_mesh_eligible("level3", 6, dict(base, m_MeshCompression=1), colliders, skinned), (False, "Compressed"))
         self.assertEqual(
@@ -253,6 +296,123 @@ class DecimateVitaMeshesTests(unittest.TestCase):
             dvm.is_mesh_eligible("level3", 6, dict(base, m_BakedTriangleCollisionMesh=b"\x01"), colliders, skinned),
             (False, "BakedCollision"),
         )
+
+    def test_compute_target_tris_proportional_and_clamped(self):
+        # Default proportional target clamped to [target_tris, target_cap].
+        self.assertEqual(dvm.compute_target_tris(500, 200, 0.18, 2500), 200)
+        self.assertEqual(dvm.compute_target_tris(2492, 200, 0.18, 2500), int(2492 * 0.18))
+        self.assertEqual(dvm.compute_target_tris(38230, 200, 0.18, 2500), 2500)
+        # Backward-compatible fixed target when min_ratio == 0.0.
+        self.assertEqual(dvm.compute_target_tris(38230, 2000, 0.0, 2500), 2000)
+
+    def test_scan_mesh_references_static_readable_hierarchy_and_lightmaps(self):
+        def mk_obj(pid, tname, data=None, raw=b""):
+            return SimpleNamespace(
+                path_id=pid,
+                type=SimpleNamespace(name=tname),
+                parse_as_dict=(lambda d=data or {}: d),
+                get_raw_data=(lambda r=raw: r),
+            )
+
+        def mb_raw(go_pid, sc_fid, sc_pid):
+            return struct.pack("<iqIiq", 0, go_pid, 1, sc_fid, sc_pid)
+
+        # Synthetic files:
+        # - sharedassets3.assets holds MonoScripts + readable meshes 10..16.
+        # - level3 uses:
+        #   * mesh 10: pure static prop (MeshFilter + MeshRenderer lm=1, no MBs) -> ALLOWED, lightmapped
+        #   * mesh 11: static prop under safe ObjectRotator ancestor, lm=65535 -> ALLOWED, non-lightmapped
+        #   * mesh 12: child of Rigidbody ancestor -> EXCLUDED
+        #   * mesh 13: child of FracturedObject ancestor -> EXCLUDED
+        #   * mesh 14: has unknown MonoScript -> EXCLUDED (fail-closed)
+        #   * mesh 15: also referenced by MeshCollider -> EXCLUDED (collider)
+        #   * mesh 16: used in level3 AND in resources.assets prefab -> EXCLUDED (non-level usage)
+        #   * mesh 17: referenced by ParticleSystemRenderer -> EXCLUDED (particle)
+        sh_objs = {
+            1: mk_obj(1, "MonoScript", {"m_ClassName": "ObjectRotator"}),
+            2: mk_obj(2, "MonoScript", {"m_ClassName": "FracturedObject"}),
+        }
+        lvl_objs = {
+            # GO 100 (pure static, mesh 10)
+            101: mk_obj(101, "Transform", {"m_GameObject": {"m_FileID": 0, "m_PathID": 100}, "m_Father": {"m_FileID": 0, "m_PathID": 0}}),
+            102: mk_obj(102, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 100}, "m_Mesh": {"m_FileID": 1, "m_PathID": 10}}),
+            103: mk_obj(103, "MeshRenderer", {"m_GameObject": {"m_FileID": 0, "m_PathID": 100}, "m_LightmapIndex": 1}),
+            # GO 200 (parent with ObjectRotator) -> child GO 210 (mesh 11, non-lightmapped)
+            201: mk_obj(201, "Transform", {"m_GameObject": {"m_FileID": 0, "m_PathID": 200}, "m_Father": {"m_FileID": 0, "m_PathID": 0}}),
+            202: mk_obj(202, "MonoBehaviour", raw=mb_raw(200, 1, 1)),
+            211: mk_obj(211, "Transform", {"m_GameObject": {"m_FileID": 0, "m_PathID": 210}, "m_Father": {"m_FileID": 0, "m_PathID": 201}}),
+            212: mk_obj(212, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 210}, "m_Mesh": {"m_FileID": 1, "m_PathID": 11}}),
+            213: mk_obj(213, "MeshRenderer", {"m_GameObject": {"m_FileID": 0, "m_PathID": 210}, "m_LightmapIndex": 65535}),
+            # GO 300 (parent with Rigidbody) -> child GO 310 (mesh 12)
+            301: mk_obj(301, "Transform", {"m_GameObject": {"m_FileID": 0, "m_PathID": 300}, "m_Father": {"m_FileID": 0, "m_PathID": 0}}),
+            302: mk_obj(302, "Rigidbody", {"m_GameObject": {"m_FileID": 0, "m_PathID": 300}}),
+            311: mk_obj(311, "Transform", {"m_GameObject": {"m_FileID": 0, "m_PathID": 310}, "m_Father": {"m_FileID": 0, "m_PathID": 301}}),
+            312: mk_obj(312, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 310}, "m_Mesh": {"m_FileID": 1, "m_PathID": 12}}),
+            313: mk_obj(313, "MeshRenderer", {"m_GameObject": {"m_FileID": 0, "m_PathID": 310}, "m_LightmapIndex": 0}),
+            # GO 400 (parent with FracturedObject) -> child GO 410 (mesh 13)
+            401: mk_obj(401, "Transform", {"m_GameObject": {"m_FileID": 0, "m_PathID": 400}, "m_Father": {"m_FileID": 0, "m_PathID": 0}}),
+            402: mk_obj(402, "MonoBehaviour", raw=mb_raw(400, 1, 2)),
+            411: mk_obj(411, "Transform", {"m_GameObject": {"m_FileID": 0, "m_PathID": 410}, "m_Father": {"m_FileID": 0, "m_PathID": 401}}),
+            412: mk_obj(412, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 410}, "m_Mesh": {"m_FileID": 1, "m_PathID": 13}}),
+            413: mk_obj(413, "MeshRenderer", {"m_GameObject": {"m_FileID": 0, "m_PathID": 410}, "m_LightmapIndex": 0}),
+            # GO 500 (unknown MonoScript 999 -> fail closed, mesh 14)
+            501: mk_obj(501, "Transform", {"m_GameObject": {"m_FileID": 0, "m_PathID": 500}, "m_Father": {"m_FileID": 0, "m_PathID": 0}}),
+            502: mk_obj(502, "MonoBehaviour", raw=mb_raw(500, 1, 999)),
+            503: mk_obj(503, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 500}, "m_Mesh": {"m_FileID": 1, "m_PathID": 14}}),
+            504: mk_obj(504, "MeshRenderer", {"m_GameObject": {"m_FileID": 0, "m_PathID": 500}, "m_LightmapIndex": 0}),
+            # GO 600 (MeshCollider on mesh 15)
+            601: mk_obj(601, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 600}, "m_Mesh": {"m_FileID": 1, "m_PathID": 15}}),
+            602: mk_obj(602, "MeshRenderer", {"m_GameObject": {"m_FileID": 0, "m_PathID": 600}, "m_LightmapIndex": 0}),
+            603: mk_obj(603, "MeshCollider", {"m_GameObject": {"m_FileID": 0, "m_PathID": 600}, "m_Mesh": {"m_FileID": 1, "m_PathID": 15}}),
+            # GO 700 (mesh 16 also used in resources.assets)
+            701: mk_obj(701, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 700}, "m_Mesh": {"m_FileID": 1, "m_PathID": 16}}),
+            702: mk_obj(702, "MeshRenderer", {"m_GameObject": {"m_FileID": 0, "m_PathID": 700}, "m_LightmapIndex": 0}),
+            # GO 800 (ParticleSystemRenderer using mesh 17)
+            801: mk_obj(801, "ParticleSystemRenderer", {"m_Mesh": {"m_FileID": 1, "m_PathID": 17}}),
+        }
+        res_objs = {
+            901: mk_obj(901, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 900}, "m_Mesh": {"m_FileID": 1, "m_PathID": 16}}),
+            902: mk_obj(902, "MeshRenderer", {"m_GameObject": {"m_FileID": 0, "m_PathID": 900}, "m_LightmapIndex": 65535}),
+        }
+
+        exts = [SimpleNamespace(path="sharedassets3.assets")]
+        fake_files = {
+            "sharedassets3.assets": SimpleNamespace(name="sharedassets3.assets", externals=[], objects=sh_objs),
+            "level3": SimpleNamespace(name="level3", externals=exts, objects=lvl_objs),
+            "resources.assets": SimpleNamespace(name="resources.assets", externals=exts, objects=res_objs),
+        }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in fake_files:
+                (root / name).write_bytes(b"fake")
+            fake_unitypy = SimpleNamespace(load=lambda p: SimpleNamespace(file=fake_files[Path(p).name]))
+            with patch.dict(sys.modules, {"UnityPy": fake_unitypy}):
+                colliders, skinned, particles, static_rd, non_lm = dvm.scan_mesh_references(root)
+
+        self.assertEqual(colliders, {("sharedassets3.assets", 15)})
+        self.assertEqual(skinned, set())
+        self.assertEqual(particles, {("sharedassets3.assets", 17)})
+        self.assertEqual(
+            static_rd,
+            {("sharedassets3.assets", 10), ("sharedassets3.assets", 11)},
+        )
+        self.assertIn(("sharedassets3.assets", 11), non_lm)
+        self.assertNotIn(("sharedassets3.assets", 10), non_lm)
+
+    def test_qem_compact_uv1_patch_simplifies_micro_charts(self):
+        # Small prop packed inside a 0.03 x 0.03 lightmap patch with split micro-charts:
+        # compact_uv1 allows bridging nearby micro-charts cleanly down to target.
+        pos, nrm, uv1, _, tris = _make_split_uv1_grid(16, 16)
+        compact_uv1 = (uv1 * np.float32(0.03)).astype("<f4")
+        exe = dvm.ensure_qem_helper()
+        with dvm.QemWorker(exe) as worker:
+            out, err = worker.decimate(pos, tris, target_tris=8, nrm=nrm, uv1=compact_uv1, max_error=0.015)
+        out_tris = out.reshape(-1, 3)
+        self.assertLessEqual(len(out_tris), 10)
+        self.assertGreaterEqual(len(out_tris), 2)
+        self.assertLess(err, 1e-4)
+        self.assertFalse(np.any((out_tris[:, 0] == out_tris[:, 1]) | (out_tris[:, 1] == out_tris[:, 2]) | (out_tris[:, 2] == out_tris[:, 0])))
 
     def test_qem_preserves_uv1_charts_borders_and_is_deterministic(self):
         pos, nrm, uv1, charts, tris = _make_split_uv1_grid(16, 16)

@@ -1,7 +1,7 @@
 """In-place build-time static mesh index-buffer decimator for PS Vita.
 
 Simplifies dense static non-collider submeshes (>= --min-tris triangles, default
-4,000) in SUPERHOT's serialized Unity assets WITHOUT modifying m_VertexData or
+250) in SUPERHOT's serialized Unity assets WITHOUT modifying m_VertexData or
 any .resS stream file:
 - Every vertex keeps its exact original position, normal, tangent, UV0, and
   baked lightmap UV1.
@@ -14,10 +14,17 @@ any .resS stream file:
   1. Never decimate any Mesh referenced by ANY MeshCollider (PhysX collisions
      remain bit-identical to Unity).
   2. Never decimate skinned meshes (m_BindPose non-empty or referenced by
-     SkinnedMeshRenderer), readable meshes (m_IsReadable == True), compressed
+     SkinnedMeshRenderer), particle meshes (ParticleSystemRenderer), compressed
      meshes (m_MeshCompression != 0), meshes with blendshapes or baked
      collision data, or non-triangle submeshes (topology != 0).
-  3. Preserves open geometric borders, baked lightmap UV1 charts/seams, sharp
+  3. Readable meshes (m_IsReadable == True) are excluded by default EXCEPT for
+     verified static scene-only decorative props (referenced exclusively by
+     MeshFilter+MeshRenderer in level* scenes with zero Rigidbody/Animator/
+     Joint/Collider components and only verified read-only/transform-only
+     MonoBehaviours across the entire Transform ancestor chain — never weapons,
+     pickups, throwables, fracturable chunks, wires, ProBuilder objects, or
+     resources.assets prefabs).
+  4. Preserves open geometric borders, baked lightmap UV1 charts/seams, sharp
      normal creases, and (on non-fragmented meshes) UV0 texture seams.
 - Composes cleanly with tools/compact_vita_streams.py and scripts/vita/stage_data.py:
   if a file already has a compacted .assets overlay in <pack>/compacted/, mesh
@@ -25,8 +32,9 @@ any .resS stream file:
   in staging.json.
 
     python -I tools/decimate_vita_meshes.py [--game <SUPERHOT folder>]
-        [--pack work/textures/pack] [--min-tris 4000] [--target-tris 2000]
-        [--min-ratio 0.0] [--max-error 0.02] [--lock-border]
+        [--pack work/textures/pack | --out work/decimated]
+        [--min-tris 250] [--target-tris 200] [--target-cap 2500]
+        [--min-ratio 0.18] [--max-error 0.015] [--lock-border]
 """
 
 import argparse
@@ -57,10 +65,42 @@ FLAG_HAS_UV0 = 1 << 1
 FLAG_HAS_UV1 = 1 << 2
 FLAG_LOCK_BORDER = 1 << 3
 
-DEFAULT_MIN_TRIS = 4000
-DEFAULT_TARGET_TRIS = 2000
-DEFAULT_MIN_RATIO = 0.0
-DEFAULT_MAX_ERROR = 0.02
+DEFAULT_MIN_TRIS = 250
+DEFAULT_TARGET_TRIS = 200
+DEFAULT_TARGET_CAP = 2500
+DEFAULT_MIN_RATIO = 0.18
+DEFAULT_MAX_ERROR = 0.015
+
+# Components on a GameObject or any Transform ancestor that disqualify a
+# readable (m_IsReadable == True) mesh from static-prop decimation.
+DYNAMIC_ANCESTOR_COMPONENTS = frozenset({
+    "Rigidbody",
+    "Animator",
+    "Animation",
+    "CharacterController",
+    "ConfigurableJoint",
+    "FixedJoint",
+    "HingeJoint",
+    "SpringJoint",
+    "MeshCollider",
+    "SkinnedMeshRenderer",
+})
+
+# Verified SUPERHOT MonoBehaviours that NEVER read or mutate Mesh geometry
+# (only transform/rotate/tint/screen/replay-reference decorative props).
+# Any other MonoBehaviour (e.g. FracturedObject, ShardsChunk, ThrowableItem,
+# ExploderObject, Wire, pb_Object, ConcreteCrystalController, TerminalActivator,
+# weapons, pickups, or unresolved scripts) fails closed and excludes readable meshes.
+SAFE_STATIC_READABLE_SCRIPTS = frozenset({
+    "FogOverrider",
+    "MonitorScreenController",
+    "MonitorScreenDistributor",
+    "ObjectRotator",
+    "ObjectSinner",
+    "ObjectTransformer",
+    "PiotrThis",
+    "RendererWrapper",
+})
 
 QEM_SOURCE = HERE / "qem_decimate.cpp"
 
@@ -386,16 +426,26 @@ def iter_serialized_files(data_dir: Path) -> list[Path]:
     ]
 
 
-def scan_excluded_meshes(data_dir: Path) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
-    """Scan all serialized files in `data_dir` for MeshCollider and SkinnedMeshRenderer Mesh refs.
+def scan_mesh_references(data_dir: Path) -> tuple[
+    set[tuple[str, int]],
+    set[tuple[str, int]],
+    set[tuple[str, int]],
+    set[tuple[str, int]],
+    set[tuple[str, int]],
+]:
+    """Scan all serialized files in `data_dir` to classify Mesh safety and usage.
 
-    Returns `(collider_meshes, skinned_meshes)` sets of `(filename_lower, path_id)`.
+    Returns `(collider_meshes, skinned_meshes, particle_meshes,
+              static_readable_meshes, non_lightmapped_meshes)` where each set
+    contains `(filename_lower, path_id)` keys.
     """
     import UnityPy
 
-    collider_meshes: set[tuple[str, int]] = set()
-    skinned_meshes: set[tuple[str, int]] = set()
-    for p in iter_serialized_files(data_dir):
+    files = iter_serialized_files(data_dir)
+
+    # Pass 1: collect MonoScript class names across all files (PPtrs can cross files).
+    script_names: dict[tuple[str, int], str] = {}
+    for p in files:
         try:
             env = UnityPy.load(str(p))
         except Exception:  # noqa: BLE001
@@ -403,30 +453,164 @@ def scan_excluded_meshes(data_dir: Path) -> tuple[set[tuple[str, int]], set[tupl
         af = getattr(env, "file", None)
         if af is None or not hasattr(af, "objects"):
             continue
+        fname = af.name.lower()
         for obj in af.objects.values():
+            if obj.type.name == "MonoScript":
+                cname = str(obj.parse_as_dict().get("m_ClassName", ""))
+                if cname:
+                    script_names[(fname, obj.path_id)] = cname
+
+    collider_meshes: set[tuple[str, int]] = set()
+    skinned_meshes: set[tuple[str, int]] = set()
+    particle_meshes: set[tuple[str, int]] = set()
+    # key -> list of (is_level, has_mr, is_lightmapped, has_dynamic_comp, mb_names)
+    mesh_usages: dict[tuple[str, int], list[tuple[bool, bool, bool, bool, frozenset[str]]]] = {}
+
+    # Pass 2: collect exclusions, Transform hierarchies, MeshRenderers, and MonoBehaviours.
+    for p in files:
+        try:
+            env = UnityPy.load(str(p))
+        except Exception:  # noqa: BLE001
+            continue
+        af = getattr(env, "file", None)
+        if af is None or not hasattr(af, "objects"):
+            continue
+        fname = af.name.lower()
+        is_level = fname.startswith("level")
+
+        tf_to_go: dict[int, int] = {}
+        go_to_tf: dict[int, int] = {}
+        tf_parent: dict[int, int] = {}
+        go_dynamic: set[int] = set()
+        go_mbs: dict[int, set[str]] = {}
+        go_mf: dict[int, list[tuple[str, int]]] = {}
+        go_mr_lm: dict[int, int] = {}
+
+        for pid, obj in af.objects.items():
             tname = obj.type.name
-            if tname == "MeshCollider":
-                ref = _resolve_pptr(af, obj.parse_as_dict().get("m_Mesh"))
+            if tname in ("Transform", "RectTransform"):
+                d = obj.parse_as_dict()
+                g = d.get("m_GameObject") or {}
+                if int(g.get("m_FileID", 0)) == 0 and int(g.get("m_PathID", 0)) != 0:
+                    gpid = int(g["m_PathID"])
+                    tf_to_go[pid] = gpid
+                    go_to_tf[gpid] = pid
+                fa = d.get("m_Father") or {}
+                if int(fa.get("m_FileID", 0)) == 0 and int(fa.get("m_PathID", 0)) != 0:
+                    tf_parent[pid] = int(fa["m_PathID"])
+            elif tname == "MeshCollider":
+                d = obj.parse_as_dict()
+                ref = _resolve_pptr(af, d.get("m_Mesh"))
                 if ref is not None:
                     collider_meshes.add(ref)
+                g = d.get("m_GameObject") or {}
+                if int(g.get("m_FileID", 0)) == 0 and int(g.get("m_PathID", 0)) != 0:
+                    go_dynamic.add(int(g["m_PathID"]))
             elif tname == "SkinnedMeshRenderer":
-                ref = _resolve_pptr(af, obj.parse_as_dict().get("m_Mesh"))
+                d = obj.parse_as_dict()
+                ref = _resolve_pptr(af, d.get("m_Mesh"))
                 if ref is not None:
                     skinned_meshes.add(ref)
+                g = d.get("m_GameObject") or {}
+                if int(g.get("m_FileID", 0)) == 0 and int(g.get("m_PathID", 0)) != 0:
+                    go_dynamic.add(int(g["m_PathID"]))
+            elif tname == "ParticleSystemRenderer":
+                d = obj.parse_as_dict()
+                for field in ("m_Mesh", "m_Mesh1", "m_Mesh2", "m_Mesh3"):
+                    ref = _resolve_pptr(af, d.get(field))
+                    if ref is not None:
+                        particle_meshes.add(ref)
+            elif tname == "MeshFilter":
+                d = obj.parse_as_dict()
+                ref = _resolve_pptr(af, d.get("m_Mesh"))
+                g = d.get("m_GameObject") or {}
+                if ref is not None and int(g.get("m_FileID", 0)) == 0 and int(g.get("m_PathID", 0)) != 0:
+                    go_mf.setdefault(int(g["m_PathID"]), []).append(ref)
+            elif tname == "MeshRenderer":
+                d = obj.parse_as_dict()
+                g = d.get("m_GameObject") or {}
+                if int(g.get("m_FileID", 0)) == 0 and int(g.get("m_PathID", 0)) != 0:
+                    go_mr_lm[int(g["m_PathID"])] = int(d.get("m_LightmapIndex", 65535))
+            elif tname in DYNAMIC_ANCESTOR_COMPONENTS:
+                d = obj.parse_as_dict()
+                g = d.get("m_GameObject") or {}
+                if int(g.get("m_FileID", 0)) == 0 and int(g.get("m_PathID", 0)) != 0:
+                    go_dynamic.add(int(g["m_PathID"]))
+            elif tname == "MonoBehaviour":
+                try:
+                    raw = obj.get_raw_data()
+                    if len(raw) >= 28:
+                        go_fid, go_pid, _, sc_fid, sc_pid = struct.unpack_from("<iqIiq", raw, 0)
+                        if go_fid == 0 and go_pid != 0:
+                            sc_ref = _resolve_pptr(af, {"m_FileID": sc_fid, "m_PathID": sc_pid})
+                            sname = script_names.get(sc_ref, "?") if sc_ref is not None else "?"
+                            go_mbs.setdefault(go_pid, set()).add(sname)
+                except Exception:  # noqa: BLE001
+                    pass
+
+        for gpid, mrefs in go_mf.items():
+            has_dyn = gpid in go_dynamic
+            mbs = set(go_mbs.get(gpid, ()))
+            tf = go_to_tf.get(gpid)
+            visited: set[int] = set()
+            while tf is not None and tf not in visited:
+                visited.add(tf)
+                ptf = tf_parent.get(tf)
+                if ptf is None:
+                    break
+                pg = tf_to_go.get(ptf)
+                if pg is not None:
+                    if pg in go_dynamic:
+                        has_dyn = True
+                    if pg in go_mbs:
+                        mbs |= go_mbs[pg]
+                tf = ptf
+            has_mr = gpid in go_mr_lm
+            is_lm = has_mr and (go_mr_lm[gpid] < 65534)
+            mb_frozen = frozenset(mbs)
+            for mref in mrefs:
+                mesh_usages.setdefault(mref, []).append((is_level, has_mr, is_lm, has_dyn, mb_frozen))
+
+    hard_excluded = collider_meshes | skinned_meshes | particle_meshes
+    static_readable_meshes: set[tuple[str, int]] = set()
+    non_lightmapped_meshes: set[tuple[str, int]] = set()
+    for key, usages in mesh_usages.items():
+        if usages and all(not u[2] for u in usages):
+            non_lightmapped_meshes.add(key)
+        if key in hard_excluded or not usages:
+            continue
+        if all(
+            u[0] and u[1] and not u[3] and u[4].issubset(SAFE_STATIC_READABLE_SCRIPTS)
+            for u in usages
+        ):
+            static_readable_meshes.add(key)
+
+    return collider_meshes, skinned_meshes, particle_meshes, static_readable_meshes, non_lightmapped_meshes
+
+
+def scan_excluded_meshes(data_dir: Path) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
+    """Scan all serialized files in `data_dir` for MeshCollider and SkinnedMeshRenderer Mesh refs.
+
+    Returns `(collider_meshes, skinned_meshes)` sets of `(filename_lower, path_id)`.
+    """
+    collider_meshes, skinned_meshes, _, _, _ = scan_mesh_references(data_dir)
     return collider_meshes, skinned_meshes
 
 
 def is_mesh_eligible(file_name: str, path_id: int, parsed: dict,
                      collider_meshes: set[tuple[str, int]],
-                     skinned_meshes: set[tuple[str, int]]) -> tuple[bool, str | None]:
+                     skinned_meshes: set[tuple[str, int]],
+                     *,
+                     static_readable_meshes: set[tuple[str, int]] | None = None,
+                     particle_meshes: set[tuple[str, int]] | None = None) -> tuple[bool, str | None]:
     """Enforce all safety exclusion rules for a Mesh object."""
     key = (file_name.lower(), int(path_id))
     if key in collider_meshes:
         return False, "MeshCollider"
     if key in skinned_meshes:
         return False, "SkinnedMeshRenderer"
-    if parsed.get("m_IsReadable"):
-        return False, "IsReadable"
+    if particle_meshes is not None and key in particle_meshes:
+        return False, "ParticleSystemRenderer"
     if parsed.get("m_BindPose"):
         return False, "BindPose"
     if int(parsed.get("m_MeshCompression", 0)) != 0:
@@ -436,6 +620,9 @@ def is_mesh_eligible(file_name: str, path_id: int, parsed: dict,
         return False, "BlendShapes"
     if parsed.get("m_BakedConvexCollisionMesh") or parsed.get("m_BakedTriangleCollisionMesh"):
         return False, "BakedCollision"
+    if parsed.get("m_IsReadable"):
+        if static_readable_meshes is None or key not in static_readable_meshes:
+            return False, "IsReadable"
     return True, None
 
 
@@ -742,9 +929,273 @@ def patch_assets_meshes(src_assets: Path, mesh_patches: dict[int, dict[int, byte
     return out_bytes
 
 
+def compute_target_tris(orig_tris: int, target_tris: int, min_ratio: float,
+                        target_cap: int | None = DEFAULT_TARGET_CAP) -> int:
+    """Compute target triangle count for a submesh of `orig_tris` triangles.
+
+    Uses proportional target `int(orig_tris * min_ratio)` clamped to at least
+    `target_tris` and (when `target_cap` is set) at most `max(target_tris, target_cap)`,
+    so medium hero props keep smooth silhouettes while huge 38k-tri meshes still
+    collapse to a Vita-friendly triangle budget.
+    """
+    prop = int(orig_tris * min_ratio)
+    if target_cap is not None and target_cap > 0:
+        prop = min(prop, max(target_tris, target_cap))
+    return max(target_tris, prop)
+
+
+def _run_decimation(
+    data_dir: Path,
+    out_dir: Path,
+    *,
+    min_tris: int = DEFAULT_MIN_TRIS,
+    target_tris: int = DEFAULT_TARGET_TRIS,
+    target_cap: int = DEFAULT_TARGET_CAP,
+    min_ratio: float = DEFAULT_MIN_RATIO,
+    max_error: float = DEFAULT_MAX_ERROR,
+    lock_border: bool = False,
+    cache_dir: Path | None = None,
+    recorded: dict[str, dict] | None = None,
+    compacted_assets_by_key: dict[str, dict] | None = None,
+    pack_dir: Path | None = None,
+) -> tuple[dict, list[dict]]:
+    """Shared in-place QEM decimation engine used by `decimate_pack` and `decimate_dir`."""
+    import numpy as np
+    import UnityPy
+
+    if min_tris < 4 or target_tris < 4 or target_tris >= min_tris:
+        raise ValueError(f"invalid thresholds: min_tris={min_tris}, target_tris={target_tris}")
+    if not (0.0 <= min_ratio < 1.0):
+        raise ValueError(f"invalid min_ratio={min_ratio}")
+    if max_error <= 0.0:
+        raise ValueError(f"invalid max_error={max_error}")
+
+    qem_exe = ensure_qem_helper(cache_dir=cache_dir)
+    (
+        collider_meshes,
+        skinned_meshes,
+        particle_meshes,
+        static_readable_meshes,
+        non_lightmapped_meshes,
+    ) = scan_mesh_references(data_dir)
+
+    out_dir.mkdir(parents=True, exist_ok=True)
+    _clear_dir(out_dir)
+
+    decimated_entries = []
+    file_stats = []
+    total_meshes = 0
+    total_readable_meshes = 0
+    total_submeshes = 0
+    total_tris_before = 0
+    total_tris_after = 0
+    excluded_counts: dict[str, int] = {}
+    compacted_assets_by_key = compacted_assets_by_key or {}
+
+    with QemWorker(qem_exe) as worker:
+        for src_orig in iter_serialized_files(data_dir):
+            try:
+                env = UnityPy.load(str(src_orig))
+            except Exception:  # noqa: BLE001
+                continue
+            af = getattr(env, "file", None)
+            if af is None or not hasattr(af, "objects"):
+                continue
+
+            fname = src_orig.name
+            fkey = fname.lower()
+            mesh_patches: dict[int, dict[int, bytes]] = {}
+            f_tris_before = 0
+            f_tris_after = 0
+            f_submeshes = 0
+            f_readable_meshes = 0
+            f_max_err = 0.0
+
+            for pid in sorted(af.objects):
+                obj = af.objects[pid]
+                if obj.type.name != "Mesh":
+                    continue
+                d = obj.parse_as_dict()
+                sms = d.get("m_SubMeshes") or []
+                dense_sms = [
+                    (si, sm) for si, sm in enumerate(sms)
+                    if int(sm["topology"]) == 0 and int(sm["indexCount"]) // 3 >= min_tris
+                ]
+                if not dense_sms:
+                    continue
+
+                ok, reason = is_mesh_eligible(
+                    fname, pid, d, collider_meshes, skinned_meshes,
+                    static_readable_meshes=static_readable_meshes,
+                    particle_meshes=particle_meshes,
+                )
+                if not ok:
+                    excluded_counts[reason] = excluded_counts.get(reason, 0) + 1
+                    continue
+
+                idx_fmt = int(d.get("m_IndexFormat", 0))
+                if idx_fmt not in (0, 1):
+                    excluded_counts["UnsupportedIndexFormat"] = excluded_counts.get("UnsupportedIndexFormat", 0) + 1
+                    continue
+                elem_size = 2 if idx_fmt == 0 else 4
+                idx_dtype = "<u2" if idx_fmt == 0 else "<u4"
+
+                vcount, pos, nrm, uv0, uv1 = decode_vertex_attributes(data_dir, d)
+                if (fkey, int(pid)) in non_lightmapped_meshes:
+                    uv1 = None
+                ib = bytes(d.get("m_IndexBuffer") or b"")
+
+                sub_patches: dict[int, bytes] = {}
+                for si, sm in dense_sms:
+                    first_byte = int(sm["firstByte"])
+                    icount = int(sm["indexCount"])
+                    base_v = int(sm.get("baseVertex", 0))
+                    orig_tris = icount // 3
+                    raw_idx = np.frombuffer(ib[first_byte:first_byte + icount * elem_size], dtype=idx_dtype)
+                    eff_idx = raw_idx.astype(np.uint32) + np.uint32(base_v)
+                    tgt = compute_target_tris(orig_tris, target_tris, min_ratio, target_cap)
+                    new_eff, err_used = worker.decimate(
+                        pos, eff_idx, tgt,
+                        nrm=nrm, uv0=uv0, uv1=uv1,
+                        max_error=max_error,
+                        lock_border=lock_border,
+                    )
+                    new_tris = len(new_eff) // 3
+                    if new_tris == 0 or new_tris >= orig_tris:
+                        continue
+                    new_raw = (new_eff.astype(np.int64) - base_v)
+                    if new_raw.min() < 0 or (idx_fmt == 0 and new_raw.max() > 65535):
+                        raise ValueError(f"{fname} pid={pid} sm={si}: remapped index out of index-format range")
+                    sub_patches[si] = np.ascontiguousarray(new_raw, dtype=idx_dtype).tobytes()
+                    f_tris_before += orig_tris
+                    f_tris_after += new_tris
+                    f_submeshes += 1
+                    f_max_err = max(f_max_err, err_used)
+
+                if sub_patches:
+                    mesh_patches[pid] = sub_patches
+                    if d.get("m_IsReadable"):
+                        f_readable_meshes += 1
+
+            if not mesh_patches:
+                continue
+
+            # Compose on top of compacted/<file> if present; otherwise patch original SH_Data/<file>.
+            comp_entry = compacted_assets_by_key.get(fkey)
+            if comp_entry is not None and pack_dir is not None:
+                base_path = (pack_dir / "compacted" / comp_entry["name"]).resolve(strict=True)
+                base_sha = file_sha256(base_path)
+                if base_sha != comp_entry["compacted_sha256"]:
+                    raise ValueError(
+                        f"compacted/{comp_entry['name']} SHA-256 mismatch ({base_sha} != {comp_entry['compacted_sha256']}): "
+                        "run compact_vita_streams.py again"
+                    )
+                base_kind = "compacted"
+                verify_audio = (fkey == "resources.assets" and comp_entry.get("audio_overlay_sha256") is not None)
+            else:
+                base_path = src_orig
+                base_sha = recorded[fkey]["sha256"] if recorded is not None else file_sha256(src_orig)
+                base_kind = "original"
+                verify_audio = False
+
+            patched_bytes = patch_assets_meshes(
+                base_path, mesh_patches, orig_assets=src_orig, verify_audio_overlay=verify_audio,
+            )
+            dst_path = out_dir / fname
+            dst_path.write_bytes(patched_bytes)
+            patched_sha = hashlib.sha256(patched_bytes).hexdigest()
+
+            orig_size = recorded[fkey]["size"] if recorded is not None else src_orig.stat().st_size
+            orig_sha = recorded[fkey]["sha256"] if recorded is not None else base_sha
+            entry = {
+                "name": fname,
+                "size": orig_size,
+                "sha256": orig_sha,
+                "decimated_size": len(patched_bytes),
+                "decimated_sha256": patched_sha,
+                "base": base_kind,
+                "base_sha256": base_sha,
+                "meshes": len(mesh_patches),
+                "readable_meshes": f_readable_meshes,
+                "submeshes": f_submeshes,
+                "tris_before": f_tris_before,
+                "tris_after": f_tris_after,
+            }
+            if comp_entry is not None:
+                entry["streams"] = list(comp_entry["streams"])
+                if "audio_overlay_sha256" in comp_entry:
+                    entry["audio_overlay_sha256"] = comp_entry["audio_overlay_sha256"]
+            decimated_entries.append(entry)
+
+            file_stats.append({
+                "file": fname,
+                "meshes": len(mesh_patches),
+                "readable_meshes": f_readable_meshes,
+                "submeshes": f_submeshes,
+                "tris_before": f_tris_before,
+                "tris_after": f_tris_after,
+                "max_error": round(f_max_err, 5),
+            })
+            total_meshes += len(mesh_patches)
+            total_readable_meshes += f_readable_meshes
+            total_submeshes += f_submeshes
+            total_tris_before += f_tris_before
+            total_tris_after += f_tris_after
+
+    decimated_entries.sort(key=lambda e: e["name"].lower())
+    summary = {
+        "min_tris": min_tris,
+        "target_tris": target_tris,
+        "target_cap": target_cap,
+        "min_ratio": min_ratio,
+        "max_error": max_error,
+        "lock_border": lock_border,
+        "collider_meshes_excluded": len(collider_meshes),
+        "skinned_meshes_excluded": len(skinned_meshes),
+        "particle_meshes_excluded": len(particle_meshes),
+        "static_readable_meshes_allowed": len(static_readable_meshes),
+        "dense_meshes_excluded": excluded_counts,
+        "files_patched": len(decimated_entries),
+        "meshes_decimated": total_meshes,
+        "readable_meshes_decimated": total_readable_meshes,
+        "submeshes_decimated": total_submeshes,
+        "tris_before": total_tris_before,
+        "tris_after": total_tris_after,
+        "tris_saved": total_tris_before - total_tris_after,
+        "files": file_stats,
+    }
+    return summary, decimated_entries
+
+
+def decimate_dir(data_dir: Path, out_dir: Path, *,
+                 min_tris: int = DEFAULT_MIN_TRIS,
+                 target_tris: int = DEFAULT_TARGET_TRIS,
+                 target_cap: int = DEFAULT_TARGET_CAP,
+                 min_ratio: float = DEFAULT_MIN_RATIO,
+                 max_error: float = DEFAULT_MAX_ERROR,
+                 lock_border: bool = False,
+                 cache_dir: Path | None = None) -> dict:
+    """Decimate eligible static meshes directly from `data_dir` (SH_Data) into `out_dir`."""
+    data_dir = Path(data_dir).resolve()
+    out_dir = Path(out_dir).resolve()
+    summary, _ = _run_decimation(
+        data_dir,
+        out_dir,
+        min_tris=min_tris,
+        target_tris=target_tris,
+        target_cap=target_cap,
+        min_ratio=min_ratio,
+        max_error=max_error,
+        lock_border=lock_border,
+        cache_dir=cache_dir,
+    )
+    return summary
+
+
 def decimate_pack(game: Path, pack_dir: Path, *,
                   min_tris: int = DEFAULT_MIN_TRIS,
                   target_tris: int = DEFAULT_TARGET_TRIS,
+                  target_cap: int = DEFAULT_TARGET_CAP,
                   min_ratio: float = DEFAULT_MIN_RATIO,
                   max_error: float = DEFAULT_MAX_ERROR,
                   lock_border: bool = False,
@@ -756,16 +1207,6 @@ def decimate_pack(game: Path, pack_dir: Path, *,
     Composes cleanly on top of `<pack_dir>/compacted/<file>` when a file already has a
     compacted `.assets` overlay.
     """
-    import numpy as np
-    import UnityPy
-
-    if min_tris < 4 or target_tris < 4 or target_tris >= min_tris:
-        raise ValueError(f"invalid thresholds: min_tris={min_tris}, target_tris={target_tris}")
-    if not (0.0 <= min_ratio < 1.0):
-        raise ValueError(f"invalid min_ratio={min_ratio}")
-    if max_error <= 0.0:
-        raise ValueError(f"invalid max_error={max_error}")
-
     game = Path(game).resolve()
     data_dir = game / "SH_Data"
     pack_dir = Path(pack_dir).resolve()
@@ -805,175 +1246,20 @@ def decimate_pack(game: Path, pack_dir: Path, *,
         if e.get("kind") == "assets"
     }
 
-    qem_exe = ensure_qem_helper(cache_dir=cache_dir)
-    collider_meshes, skinned_meshes = scan_excluded_meshes(data_dir)
-
-    decimated_dir = pack_dir / "decimated"
-    decimated_dir.mkdir(parents=True, exist_ok=True)
-    _clear_dir(decimated_dir)
-
-    decimated_entries = []
-    file_stats = []
-    total_meshes = 0
-    total_submeshes = 0
-    total_tris_before = 0
-    total_tris_after = 0
-    excluded_counts: dict[str, int] = {}
-
-    with QemWorker(qem_exe) as worker:
-        for src_orig in iter_serialized_files(data_dir):
-            try:
-                env = UnityPy.load(str(src_orig))
-            except Exception:  # noqa: BLE001
-                continue
-            af = getattr(env, "file", None)
-            if af is None or not hasattr(af, "objects"):
-                continue
-
-            fname = src_orig.name
-            fkey = fname.lower()
-            mesh_patches: dict[int, dict[int, bytes]] = {}
-            f_tris_before = 0
-            f_tris_after = 0
-            f_submeshes = 0
-            f_max_err = 0.0
-
-            for pid in sorted(af.objects):
-                obj = af.objects[pid]
-                if obj.type.name != "Mesh":
-                    continue
-                d = obj.parse_as_dict()
-                sms = d.get("m_SubMeshes") or []
-                dense_sms = [
-                    (si, sm) for si, sm in enumerate(sms)
-                    if int(sm["topology"]) == 0 and int(sm["indexCount"]) // 3 >= min_tris
-                ]
-                if not dense_sms:
-                    continue
-
-                ok, reason = is_mesh_eligible(fname, pid, d, collider_meshes, skinned_meshes)
-                if not ok:
-                    excluded_counts[reason] = excluded_counts.get(reason, 0) + 1
-                    continue
-
-                idx_fmt = int(d.get("m_IndexFormat", 0))
-                if idx_fmt not in (0, 1):
-                    excluded_counts["UnsupportedIndexFormat"] = excluded_counts.get("UnsupportedIndexFormat", 0) + 1
-                    continue
-                elem_size = 2 if idx_fmt == 0 else 4
-                idx_dtype = "<u2" if idx_fmt == 0 else "<u4"
-
-                vcount, pos, nrm, uv0, uv1 = decode_vertex_attributes(data_dir, d)
-                ib = bytes(d.get("m_IndexBuffer") or b"")
-
-                sub_patches: dict[int, bytes] = {}
-                for si, sm in dense_sms:
-                    first_byte = int(sm["firstByte"])
-                    icount = int(sm["indexCount"])
-                    base_v = int(sm.get("baseVertex", 0))
-                    orig_tris = icount // 3
-                    raw_idx = np.frombuffer(ib[first_byte:first_byte + icount * elem_size], dtype=idx_dtype)
-                    eff_idx = raw_idx.astype(np.uint32) + np.uint32(base_v)
-                    tgt = max(target_tris, int(orig_tris * min_ratio))
-                    new_eff, err_used = worker.decimate(
-                        pos, eff_idx, tgt,
-                        nrm=nrm, uv0=uv0, uv1=uv1,
-                        max_error=max_error,
-                        lock_border=lock_border,
-                    )
-                    new_tris = len(new_eff) // 3
-                    if new_tris == 0 or new_tris >= orig_tris:
-                        continue
-                    new_raw = (new_eff.astype(np.int64) - base_v)
-                    if new_raw.min() < 0 or (idx_fmt == 0 and new_raw.max() > 65535):
-                        raise ValueError(f"{fname} pid={pid} sm={si}: remapped index out of index-format range")
-                    sub_patches[si] = np.ascontiguousarray(new_raw, dtype=idx_dtype).tobytes()
-                    f_tris_before += orig_tris
-                    f_tris_after += new_tris
-                    f_submeshes += 1
-                    f_max_err = max(f_max_err, err_used)
-
-                if sub_patches:
-                    mesh_patches[pid] = sub_patches
-
-            if not mesh_patches:
-                continue
-
-            # Compose on top of compacted/<file> if present; otherwise patch original SH_Data/<file>.
-            comp_entry = compacted_assets_by_key.get(fkey)
-            if comp_entry is not None:
-                base_path = (pack_dir / "compacted" / comp_entry["name"]).resolve(strict=True)
-                base_sha = file_sha256(base_path)
-                if base_sha != comp_entry["compacted_sha256"]:
-                    raise ValueError(
-                        f"compacted/{comp_entry['name']} SHA-256 mismatch ({base_sha} != {comp_entry['compacted_sha256']}): "
-                        "run compact_vita_streams.py again"
-                    )
-                base_kind = "compacted"
-                verify_audio = (fkey == "resources.assets" and comp_entry.get("audio_overlay_sha256") is not None)
-            else:
-                base_path = src_orig
-                base_sha = recorded[fkey]["sha256"]
-                base_kind = "original"
-                verify_audio = False
-
-            patched_bytes = patch_assets_meshes(
-                base_path, mesh_patches, orig_assets=src_orig, verify_audio_overlay=verify_audio,
-            )
-            dst_path = decimated_dir / fname
-            dst_path.write_bytes(patched_bytes)
-            patched_sha = hashlib.sha256(patched_bytes).hexdigest()
-
-            entry = {
-                "name": fname,
-                "size": recorded[fkey]["size"],
-                "sha256": recorded[fkey]["sha256"],
-                "decimated_size": len(patched_bytes),
-                "decimated_sha256": patched_sha,
-                "base": base_kind,
-                "base_sha256": base_sha,
-                "meshes": len(mesh_patches),
-                "submeshes": f_submeshes,
-                "tris_before": f_tris_before,
-                "tris_after": f_tris_after,
-            }
-            if comp_entry is not None:
-                entry["streams"] = list(comp_entry["streams"])
-                if "audio_overlay_sha256" in comp_entry:
-                    entry["audio_overlay_sha256"] = comp_entry["audio_overlay_sha256"]
-            decimated_entries.append(entry)
-
-            file_stats.append({
-                "file": fname,
-                "meshes": len(mesh_patches),
-                "submeshes": f_submeshes,
-                "tris_before": f_tris_before,
-                "tris_after": f_tris_after,
-                "max_error": round(f_max_err, 5),
-            })
-            total_meshes += len(mesh_patches)
-            total_submeshes += f_submeshes
-            total_tris_before += f_tris_before
-            total_tris_after += f_tris_after
-
-    decimated_entries.sort(key=lambda e: e["name"].lower())
-    summary = {
-        "min_tris": min_tris,
-        "target_tris": target_tris,
-        "min_ratio": min_ratio,
-        "max_error": max_error,
-        "lock_border": lock_border,
-        "collider_meshes_excluded": len(collider_meshes),
-        "skinned_meshes_excluded": len(skinned_meshes),
-        "dense_meshes_excluded": excluded_counts,
-        "files_patched": len(decimated_entries),
-        "meshes_decimated": total_meshes,
-        "submeshes_decimated": total_submeshes,
-        "tris_before": total_tris_before,
-        "tris_after": total_tris_after,
-        "tris_saved": total_tris_before - total_tris_after,
-        "files": file_stats,
-    }
+    summary, decimated_entries = _run_decimation(
+        data_dir,
+        pack_dir / "decimated",
+        min_tris=min_tris,
+        target_tris=target_tris,
+        target_cap=target_cap,
+        min_ratio=min_ratio,
+        max_error=max_error,
+        lock_border=lock_border,
+        cache_dir=cache_dir,
+        recorded=recorded,
+        compacted_assets_by_key=compacted_assets_by_key,
+        pack_dir=pack_dir,
+    )
 
     staging["decimated"] = decimated_entries
     staging["mesh_decimate"] = summary
@@ -988,51 +1274,78 @@ def main(argv=None):
     ap.add_argument("--game", type=Path, help="folder containing SH_Data (defaults to SUPERHOT_GAME)")
     ap.add_argument("--pack", type=Path, default=REPO / "work" / "textures" / "pack",
                     help="texture substitution pack directory to update (default: work/textures/pack)")
+    ap.add_argument("--out", type=Path, default=None,
+                    help="standalone output directory for patched asset files (bypasses texture pack)")
     ap.add_argument("--min-tris", type=int, default=DEFAULT_MIN_TRIS,
                     help=f"minimum triangle count per submesh to decimate (default: {DEFAULT_MIN_TRIS})")
     ap.add_argument("--target-tris", type=int, default=DEFAULT_TARGET_TRIS,
-                    help=f"target triangle cap per decimated submesh (default: {DEFAULT_TARGET_TRIS})")
+                    help=f"minimum triangle target floor per decimated submesh (default: {DEFAULT_TARGET_TRIS})")
+    ap.add_argument("--target-cap", type=int, default=DEFAULT_TARGET_CAP,
+                    help=f"maximum proportional triangle target cap for huge submeshes (default: {DEFAULT_TARGET_CAP})")
     ap.add_argument("--min-ratio", type=float, default=DEFAULT_MIN_RATIO,
-                    help="minimum fraction of original triangles to retain (default: 0.0)")
+                    help=f"proportional fraction of original triangles to target (default: {DEFAULT_MIN_RATIO})")
     ap.add_argument("--max-error", type=float, default=DEFAULT_MAX_ERROR,
                     help=f"maximum normalized QEM geometric error (default: {DEFAULT_MAX_ERROR})")
     ap.add_argument("--lock-border", action="store_true",
                     help="strictly forbid collapsing open geometric border vertices even along collinear borders")
     a = ap.parse_args(argv)
 
-    locator = port.locate()
-    radical = locator.radical(needs=("pipeline", "texture_subst"), exe=False)
-    sys.path.insert(0, str(radical / "tools" / "recovered"))
-    import build as rec_build  # noqa: E402
-    import pack as packs  # noqa: E402
-
-    game = (a.game or port.installed_game(locator)).resolve()
-    pack_obj = packs.load(port.PACK)
-    try:
-        checked = rec_build.check_game(game, pack_obj)
-    except rec_build.Refused as e:
-        sys.exit(str(e))
-    print(f"build: {checked.build}; pack {a.pack}", flush=True)
-
     t0 = time.time()
-    try:
-        summary = decimate_pack(
-            game,
-            a.pack,
-            min_tris=a.min_tris,
-            target_tris=a.target_tris,
-            min_ratio=a.min_ratio,
-            max_error=a.max_error,
-            lock_border=a.lock_border,
-            radical_root=radical,
-        )
-    except (ValueError, OSError, RuntimeError) as e:
-        sys.exit(f"decimate_vita_meshes.py: {e}")
+    if a.out is not None:
+        if a.game is None:
+            locator = port.locate()
+            game = port.installed_game(locator).resolve()
+        else:
+            game = a.game.resolve()
+        data_dir = game if (game / "globalgamemanagers").is_file() else (game / "SH_Data")
+        print(f"standalone: {data_dir} -> {a.out}", flush=True)
+        try:
+            summary = decimate_dir(
+                data_dir,
+                a.out,
+                min_tris=a.min_tris,
+                target_tris=a.target_tris,
+                target_cap=a.target_cap,
+                min_ratio=a.min_ratio,
+                max_error=a.max_error,
+                lock_border=a.lock_border,
+            )
+        except (ValueError, OSError, RuntimeError) as e:
+            sys.exit(f"decimate_vita_meshes.py: {e}")
+    else:
+        locator = port.locate()
+        radical = locator.radical(needs=("pipeline", "texture_subst"), exe=False)
+        sys.path.insert(0, str(radical / "tools" / "recovered"))
+        import build as rec_build  # noqa: E402
+        import pack as packs  # noqa: E402
+
+        game = (a.game or port.installed_game(locator)).resolve()
+        pack_obj = packs.load(port.PACK)
+        try:
+            checked = rec_build.check_game(game, pack_obj)
+        except rec_build.Refused as e:
+            sys.exit(str(e))
+        print(f"build: {checked.build}; pack {a.pack}", flush=True)
+
+        try:
+            summary = decimate_pack(
+                game,
+                a.pack,
+                min_tris=a.min_tris,
+                target_tris=a.target_tris,
+                target_cap=a.target_cap,
+                min_ratio=a.min_ratio,
+                max_error=a.max_error,
+                lock_border=a.lock_border,
+                radical_root=radical,
+            )
+        except (ValueError, OSError, RuntimeError) as e:
+            sys.exit(f"decimate_vita_meshes.py: {e}")
 
     pct = (100.0 * summary["tris_saved"] / summary["tris_before"]) if summary["tris_before"] else 0.0
     print(
         f"decimated {summary['submeshes_decimated']} submeshes across {summary['meshes_decimated']} meshes "
-        f"in {summary['files_patched']} files: "
+        f"({summary['readable_meshes_decimated']} static-readable) in {summary['files_patched']} files: "
         f"{summary['tris_before']:,} -> {summary['tris_after']:,} tris "
         f"(-{summary['tris_saved']:,}, -{pct:.1f}%) in {time.time() - t0:.1f} s"
     )
