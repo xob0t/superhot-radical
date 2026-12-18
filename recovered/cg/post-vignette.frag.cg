@@ -1,4 +1,5 @@
 // Cleanroom XULM/postprocess/Vignette from mask fragment program for PS Vita GXM.
+// Lean FP16 LDR profile (Vita post-process RTs are RGBA8 UNORM).
 uniform sampler2D _MainTex;
 uniform sampler2D _VignetteMask;
 uniform sampler2D _GradientMap;
@@ -10,14 +11,9 @@ uniform float _Power;
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
     half4 orig = (half4)tex2D(_MainTex, uv);
-    half3 sat_orig = saturate(orig.rgb);
-    half avg = (sat_orig.r + sat_orig.g + sat_orig.b) * half(0.333333);
-    half3 grad = (half3)tex2D(_GradientMap, float2(float(avg), 0.5)).rgb;
-
     half mask = (half)tex2D(_VignetteMask, uv).r;
+    half avg = dot(orig.rgb, half3(0.333333, 0.333333, 0.333333));
+    half3 grad = (half3)tex2D(_GradientMap, half2(avg, half(0.5))).rgb;
     half w = mask * (half)_Power;
-    half3 col = sat_orig * (half(1.0) - w) + grad * w;
-    half hdr_keep = half(1.0) - saturate(w + half(0.2));
-    col = col + max(orig.rgb - half3(1.0, 1.0, 1.0), half3(0.0, 0.0, 0.0)) * hdr_keep;
-    return half4(col, orig.a);
+    return half4(lerp(orig.rgb, grad, w), orig.a);
 }

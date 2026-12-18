@@ -2,6 +2,9 @@
 // Renders SUPERHOT's ASCII terminal grid from _CoordsTexture (FG in .rg, BG in .ba),
 // _FontTexture (alpha glyph mask, top-down V), _ForegroundColorTexture and
 // _BackgroundColorTexture over _MainTex, preserving transparent alpha when empty.
+//
+// Optimized for SGX543MP4+: folds grid/glyph scale constants into the secondary
+// program, reuses frac() without redundant floor/mul, and runs masking/blending in FP16.
 uniform sampler2D _MainTex;
 uniform sampler2D _FontTexture;
 uniform sampler2D _CoordsTexture;
@@ -55,20 +58,21 @@ uniform float _OverlayMode;
 #endif
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
-    float2 ascii_uv = (uv - float2(0.5, 0.5)) * float2(1.574999, 1.184210) + float2(0.5, 0.5);
-
+    // Precomputed uniform constants (secondary program).
     float2 screen_sz = max(float2(_GlobalScreenWidth, _GlobalScreenHeight), float2(1.0, 1.0));
     float2 char_scr = max(float2(_CharWidthOnScreen, _CharHeightOnScreen), float2(1.0, 1.0));
     float2 font_sz = max(float2(_FontTexWidth, _FontTexHeight), float2(1.0, 1.0));
-
-    float2 grid_in = float2(ascii_uv.x, 1.0 - ascii_uv.y);
     float2 cells = screen_sz / char_scr;
-    float2 cell_pos = grid_in * cells;
-    float2 cell_idx = floor(cell_pos);
-    float2 cell_frac = cell_pos - cell_idx;
+    float2 inv_cells = char_scr / screen_sz;
+    float2 glyph_scale = float2(_CharWidth, _CharHeight) / font_sz;
+    // ascii_uv = (uv - 0.5) * (1.574999, 1.184210) + 0.5; grid_in = (ascii_uv.x, 1 - ascii_uv.y)
+    float2 grid_scale = float2(1.574999, -1.184210) * cells;
+    float2 grid_bias  = float2(-0.2874995, 1.092105) * cells;
 
-    float2 grid_uv = (cell_idx * char_scr) / screen_sz;
-    float2 glyph_off = (cell_frac * float2(_CharWidth, _CharHeight)) / font_sz;
+    float2 cell_pos = uv * grid_scale + grid_bias;
+    float2 cell_frac = frac(cell_pos);
+    float2 grid_uv = (cell_pos - cell_frac) * inv_cells;
+    float2 glyph_off = cell_frac * glyph_scale;
 
     float4 coords = tex2D(_CoordsTexture, grid_uv);
     float2 fg_uv = coords.rg + glyph_off;
@@ -80,18 +84,17 @@ half4 main(float2 uv : TEXCOORD0) : COLOR {
     half bg_mask = (half)tex2D(_FontTexture, bg_uv).a;
     half4 fg_col = (half4)tex2D(_ForegroundColorTexture, grid_uv);
     half4 bg_col = (half4)tex2D(_BackgroundColorTexture, grid_uv);
-
-    half3 glyph_rgb = (bg_mask * bg_col.rgb) * (half(1.0) - fg_mask) + fg_col.rgb * fg_mask;
-    half glyph_cov = fg_mask + bg_mask;
-    half fg_alpha = fg_col.a;
-
-    half inside = (half)(step(0.0, ascii_uv.x) * step(ascii_uv.x, 1.0) *
-                         step(0.0, ascii_uv.y) * step(ascii_uv.y, 1.0));
-    glyph_rgb = glyph_rgb * inside;
-    glyph_cov = glyph_cov * inside;
-    fg_alpha = lerp(half(1.0), fg_alpha, inside);
-
     half4 scene = (half4)tex2D(_MainTex, uv);
+
+    half3 glyph_rgb = lerp(bg_mask * bg_col.rgb, fg_col.rgb, fg_mask);
+    half glyph_cov = fg_mask + bg_mask;
+
+    half2 in_xy = step(abs((half2)uv - half2(0.5, 0.5)), half2(0.317461, 0.422222));
+    half inside = in_xy.x * in_xy.y;
+    glyph_rgb *= inside;
+    glyph_cov *= inside;
+    half fg_alpha = lerp(half(1.0), fg_col.a, inside);
+
     half ov = (half)step(0.5, _OverlayMode);
     half out_alpha = lerp(glyph_cov * fg_alpha + scene.a, fg_alpha, ov);
     return half4(glyph_rgb * out_alpha + scene.rgb, out_alpha);

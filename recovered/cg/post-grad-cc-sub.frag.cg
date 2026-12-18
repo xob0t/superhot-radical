@@ -1,4 +1,5 @@
 // Cleanroom XULM/postprocess/Gradient Color Correction Subtitle fragment program for PS Vita GXM.
+// Lean FP16 LDR profile: folds reciprocal ranges and powers into the secondary program.
 uniform sampler2D _MainTex;
 uniform sampler2D _GradientMap;
 uniform sampler2D _MaskTex;
@@ -29,19 +30,18 @@ uniform float _DownRange;
 #endif
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
-    float up_w = saturate(1.0 - (1.0 - uv.y) / max(_UpRange, 1e-4)) * _UpPower;
-    float dn_w = saturate(1.0 - uv.y / max(_DownRange, 1e-4)) * _DownPower;
-    half w = (half)saturate((up_w + dn_w) * saturate(_Power));
-    half m = (half)tex2D(_MaskTex, uv).r;
-    half eff = w * m;
-    half inv = half(1.0) - eff;
+    half inv_up = (half)(1.0 / max(_UpRange, 1e-4));
+    half inv_dn = (half)(1.0 / max(_DownRange, 1e-4));
+    half p = (half)saturate(_Power);
+    half2 scale_y = half2(inv_up, -inv_dn);
+    half2 bias_y = half2(half(1.0) - inv_up, half(1.0));
+    half2 band = saturate((half)uv.y * scale_y + bias_y);
+    half w = saturate(dot(band, half2((half)_UpPower * p, (half)_DownPower * p)));
 
     half4 orig = (half4)tex2D(_MainTex, uv);
-    half3 sat_orig = saturate(orig.rgb);
-    half avg = (sat_orig.r + sat_orig.g + sat_orig.b) * half(0.333333);
-    half3 grad = (half3)tex2D(_GradientMap, float2(float(avg), 0.5)).rgb;
-
-    half3 col = orig.rgb * inv + grad * eff;
-    col = col + max(orig.rgb - half3(1.0, 1.0, 1.0), half3(0.0, 0.0, 0.0)) * saturate(inv);
-    return half4(col, orig.a);
+    half m = (half)tex2D(_MaskTex, uv).r;
+    half eff = w * m;
+    half avg = dot(orig.rgb, half3(0.333333, 0.333333, 0.333333));
+    half3 grad = (half3)tex2D(_GradientMap, half2(avg, half(0.5))).rgb;
+    return half4(lerp(orig.rgb, grad, eff), orig.a);
 }
