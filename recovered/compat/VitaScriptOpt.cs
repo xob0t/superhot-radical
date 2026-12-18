@@ -9,6 +9,9 @@
 //     direct Euler step without redundant Transform.Rotate/get_eulerAngles round-trips).
 //   - Pending PiotrThis delayed-recording queue drained by SHReplays.SHReplays.Update(),
 //     eliminating ~100 empty PiotrThis.Update() MonoBehaviour dispatches per frame.
+//   - Vita-only distance-adaptive bullet and trail visual scale (TrailSimpleStretch, Bullet mesh,
+//     TrailFade/TrailRenderer) so sub-pixel bullets and trails remain continuous at 720x416
+//     without altering PC parity or physics colliders.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -65,6 +68,23 @@ namespace SHCompat
 
         // --- Pending PiotrThis.StartRecording() queue (when !SHReplaysManager.Instance.IsRecording) ---
         static readonly List<PiotrThis> s_PendingPiotrStarts = new List<PiotrThis>();
+
+        // --- Vita distance-adaptive bullet & trail visibility ---
+        static bool s_VisConfigParsed;
+        static float s_VisRenderScale = 1.0f;
+        static float s_VisTrailMinPx = 2.4f;
+        static float s_VisBulletMinPx = 2.5f;
+        static bool s_VisConfigLogged;
+
+        static int s_VisFrame = -1;
+        static bool s_VisHasCam;
+        static Vector3 s_VisCamPos;
+        static float s_VisPxWorldPerMeter;
+
+        static int s_VisSceneHandle = int.MinValue;
+        static readonly Dictionary<int, Vector3> s_BulletBaseScales = new Dictionary<int, Vector3>();
+        static readonly Dictionary<int, float> s_BulletLastMult = new Dictionary<int, float>();
+        static readonly HashSet<int> s_BoostedTrailRenderers = new HashSet<int>();
 
         public static bool SetMixerFloat(AudioMixer mixer, string name, float value)
         {
@@ -424,6 +444,242 @@ namespace SHCompat
                 if (p != null && p.isActiveAndEnabled)
                     p.StartRecording();
             }
+        }
+
+        // --- Vita distance-adaptive bullet & trail visibility ---
+
+        static void EnsureVisConfig()
+        {
+            if (s_VisConfigParsed)
+                return;
+            s_VisConfigParsed = true;
+
+            float val;
+            string rsEnv = Environment.GetEnvironmentVariable("RADICAL_RENDER_SCALE");
+            if (!string.IsNullOrEmpty(rsEnv) &&
+                float.TryParse(rsEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out val))
+            {
+                if (val < 0.25f) val = 0.25f;
+                else if (val > 1.0f) val = 1.0f;
+                s_VisRenderScale = val;
+            }
+
+            string trailEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_TRAIL_MIN_PX");
+            if (!string.IsNullOrEmpty(trailEnv) &&
+                float.TryParse(trailEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out val))
+            {
+                s_VisTrailMinPx = val > 0f ? val : 0f;
+            }
+
+            string bulletEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_BULLET_MIN_PX");
+            if (!string.IsNullOrEmpty(bulletEnv) &&
+                float.TryParse(bulletEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out val))
+            {
+                s_VisBulletMinPx = val > 0f ? val : 0f;
+            }
+        }
+
+        static void EnsureVisScene()
+        {
+            int handle = SceneManager.GetActiveScene().handle;
+            if (handle != s_VisSceneHandle)
+            {
+                s_VisSceneHandle = handle;
+                s_BulletBaseScales.Clear();
+                s_BulletLastMult.Clear();
+                s_BoostedTrailRenderers.Clear();
+            }
+        }
+
+        static void EnsureVisCamera()
+        {
+            int frame = Time.frameCount;
+            if (frame == s_VisFrame)
+                return;
+            s_VisFrame = frame;
+
+            EnsureVisScene();
+
+            if (!s_VisConfigLogged && VitaPostFX.Enabled())
+            {
+                s_VisConfigLogged = true;
+                Debug.Log("SHCompat.VitaScriptOpt: Vita bullet/trail visibility enabled (renderScale=" +
+                    s_VisRenderScale.ToString("F2", CultureInfo.InvariantCulture) +
+                    ", trailMinPx=" + s_VisTrailMinPx.ToString("F2", CultureInfo.InvariantCulture) +
+                    ", bulletMinPx=" + s_VisBulletMinPx.ToString("F2", CultureInfo.InvariantCulture) + ")");
+            }
+
+            Camera cam = Camera.main;
+            if (cam == null)
+            {
+                PlayerController pc = PlayerController.Instance;
+                if (pc != null)
+                    cam = pc.GetComponentInChildren<Camera>();
+            }
+
+            if (cam != null)
+            {
+                s_VisHasCam = true;
+                s_VisCamPos = cam.transform.position;
+                float fov = cam.fieldOfView;
+                if (fov < 10f || fov > 170f)
+                    fov = 60f;
+                float effH = Screen.height * s_VisRenderScale;
+                if (effH < 120f)
+                    effH = 120f;
+                s_VisPxWorldPerMeter = (2.0f * Mathf.Tan(fov * 0.5f * Mathf.Deg2Rad)) / effH;
+            }
+            else
+            {
+                s_VisHasCam = false;
+            }
+        }
+
+        public static Vector3 AdjustTrailStretchScale(Transform tf, float baseW, float fadeFrac, float len)
+        {
+            float origW = baseW * fadeFrac;
+            if (origW < 1e-5f) origW = 1e-5f;
+            float outLen = len < 1e-5f ? 1e-5f : len;
+
+            if (!VitaPostFX.Enabled())
+                return new Vector3(origW, origW, outLen);
+
+            EnsureVisConfig();
+            if (s_VisTrailMinPx <= 0f || tf == null || len <= 0.001f || fadeFrac <= 0f)
+                return new Vector3(origW, origW, outLen);
+
+            EnsureVisCamera();
+            if (!s_VisHasCam)
+                return new Vector3(origW, origW, outLen);
+
+            // PentaTrailMesh vertices span local Z in [0, +1] along tf.forward (TrailSocket rotates +Z to -bullet.forward).
+            Vector3 pos = tf.position;
+            Vector3 fwd = tf.forward;
+            float half = len * 0.5f;
+            float dx = (pos.x + fwd.x * half) - s_VisCamPos.x;
+            float dy = (pos.y + fwd.y * half) - s_VisCamPos.y;
+            float dz = (pos.z + fwd.z * half) - s_VisCamPos.z;
+            float dist = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+
+            float pxWorld = dist * s_VisPxWorldPerMeter;
+            // PentaTrailMesh diameter is ~1.54 * localScale.x (extents 0.8096 x 0.7700).
+            float minScale = (pxWorld * s_VisTrailMinPx) / 1.54f;
+            if (minScale > 0.085f) minScale = 0.085f;
+            float effBase = baseW * 1.25f;
+            if (minScale > effBase) effBase = minScale;
+
+            float w = effBase * fadeFrac;
+            if (w < 1e-5f) w = 1e-5f;
+            return new Vector3(w, w, outLen);
+        }
+
+        public static void ResetBulletVisualScale(Transform bulletRoot, MeshRenderer mr)
+        {
+            if (!VitaPostFX.Enabled())
+                return;
+            if (mr == null || bulletRoot == null)
+                return;
+            Transform meshTf = mr.transform;
+            if (meshTf == null || meshTf == bulletRoot)
+                return;
+
+            EnsureVisScene();
+            int id = meshTf.GetInstanceID();
+            Vector3 baseScale;
+            if (s_BulletBaseScales.TryGetValue(id, out baseScale))
+            {
+                float lastMult;
+                if (!s_BulletLastMult.TryGetValue(id, out lastMult) || Math.Abs(lastMult - 1.0f) > 0.001f)
+                {
+                    meshTf.localScale = baseScale;
+                    s_BulletLastMult[id] = 1.0f;
+                }
+            }
+            else
+            {
+                s_BulletBaseScales[id] = meshTf.localScale;
+                s_BulletLastMult[id] = 1.0f;
+            }
+        }
+
+        public static void UpdateBulletVisualScale(Transform bulletRoot, MeshRenderer mr)
+        {
+            if (!VitaPostFX.Enabled())
+                return;
+            EnsureVisConfig();
+            if (mr == null || bulletRoot == null)
+                return;
+            Transform meshTf = mr.transform;
+            if (meshTf == null || meshTf == bulletRoot)
+                return;
+
+            EnsureVisCamera();
+            int id = meshTf.GetInstanceID();
+            Vector3 baseScale;
+            float lastMult;
+            if (!s_BulletBaseScales.TryGetValue(id, out baseScale))
+            {
+                baseScale = meshTf.localScale;
+                s_BulletBaseScales[id] = baseScale;
+                lastMult = 1.0f;
+                s_BulletLastMult[id] = 1.0f;
+            }
+            else if (!s_BulletLastMult.TryGetValue(id, out lastMult))
+            {
+                lastMult = 1.0f;
+            }
+
+            if (s_VisBulletMinPx <= 0f)
+            {
+                if (Math.Abs(lastMult - 1.0f) > 0.001f)
+                {
+                    meshTf.localScale = baseScale;
+                    s_BulletLastMult[id] = 1.0f;
+                }
+                return;
+            }
+
+            if (!mr.enabled || !s_VisHasCam)
+                return;
+
+            Vector3 pos = bulletRoot.position;
+            float dx = pos.x - s_VisCamPos.x;
+            float dy = pos.y - s_VisCamPos.y;
+            float dz = pos.z - s_VisCamPos.z;
+            float dist = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
+
+            float pxWorld = dist * s_VisPxWorldPerMeter;
+            float mult = (pxWorld * s_VisBulletMinPx) / 0.020f;
+            if (mult < 1.25f) mult = 1.25f;
+            else if (mult > 3.5f) mult = 3.5f;
+
+            if (Math.Abs(mult - lastMult) > 0.03f)
+            {
+                meshTf.localScale = new Vector3(
+                    baseScale.x * mult,
+                    baseScale.y * mult,
+                    baseScale.z * mult);
+                s_BulletLastMult[id] = mult;
+            }
+        }
+
+        public static void BoostTrailRendererWidth(TrailRenderer tr)
+        {
+            if (!VitaPostFX.Enabled())
+                return;
+            EnsureVisConfig();
+            if (s_VisTrailMinPx <= 0f || tr == null)
+                return;
+
+            EnsureVisScene();
+            int id = tr.GetInstanceID();
+            if (s_BoostedTrailRenderers.Contains(id))
+                return;
+            s_BoostedTrailRenderers.Add(id);
+
+            float mult = tr.widthMultiplier;
+            if (mult > 0f)
+                tr.widthMultiplier = mult * 1.8f;
         }
     }
 }

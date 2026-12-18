@@ -117,6 +117,14 @@ class VitaPackAndPassTests(unittest.TestCase):
             "FastEasyLookAt",
             "RegisterPendingPiotrStart",
             "FlushPendingPiotrStarts",
+            "RADICAL_RENDER_SCALE",
+            "SUPERHOT_VITA_TRAIL_MIN_PX",
+            "SUPERHOT_VITA_BULLET_MIN_PX",
+            "AdjustTrailStretchScale",
+            "ResetBulletVisualScale",
+            "UpdateBulletVisualScale",
+            "BoostTrailRendererWidth",
+            "meshTf == bulletRoot",
         ):
             self.assertIn(sym, compat_src)
 
@@ -139,6 +147,14 @@ class VitaPackAndPassTests(unittest.TestCase):
             "EasyLookAtPlayer",
             "PiotrThis",
             "SHReplays.SHReplays",
+            "TrailSimpleStretch",
+            "AdjustTrailStretchScale",
+            "BulletShowDelayCheck",
+            "UpdateBulletVisualScale",
+            "ConfigureBullet",
+            "ResetBulletVisualScale",
+            "TrailFade",
+            "BoostTrailRendererWidth",
         ):
             self.assertIn(sym, pass_src)
 
@@ -186,6 +202,10 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added Vita fast path to EasyLookAtPlayer.Update()",
             "VitaScriptOpt: added recordKey fast check to PiotrThis.LateUpdate()",
             "VitaScriptOpt: centralized PiotrThis.Update() delayed starts into SHReplays.Update()",
+            "VitaScriptOpt: added Vita distance-adaptive width scaling to TrailSimpleStretch.Update()",
+            "VitaScriptOpt: added Vita distance-adaptive mesh scaling to Bullet.Update()",
+            "VitaScriptOpt: added pooled scale reset to Bullet.ConfigureBullet()",
+            "VitaScriptOpt: added Vita TrailRenderer width boost to TrailFade.Awake()",
         ):
             self.assertIn(line, acs_log)
         self.assertIn("ReflectionPreserve: Assembly-CSharp: preserved", acs_log)
