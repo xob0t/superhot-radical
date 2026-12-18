@@ -13,10 +13,15 @@ uniform float4 _WorldSpaceLightPos0;
 uniform float4 _LightColor0;
 #endif
 
-half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXCOORD2,
-           float3 sh : TEXCOORD3, half4 color : COLOR0) : COLOR {
-    half3 albedo = (half3)tex2D(_MainTex, uv.xy).rgb * color.rgb;
-    half3 n = (half3)wnormal;
+half4 main(float2 uv0 : TEXCOORD0,
+#ifdef LIGHTMAP_ON
+           float2 uv1 : TEXCOORD1,
+#endif
+           half4 wnormal : TEXCOORD2,
+           half4 sh : TEXCOORD4,
+           half4 color : COLOR0) : COLOR {
+    half3 albedo = (half3)tex2D(_MainTex, uv0).rgb * color.rgb;
+    half3 n = wnormal.xyz;
 #ifdef HAS__WorldSpaceLightPos0
     half3 ldir = normalize((half3)_WorldSpaceLightPos0.xyz);
 #else
@@ -30,16 +35,17 @@ half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXC
     half ndl = saturate(dot(n, ldir));
 
 #ifdef LIGHTMAP_ON
-    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv.zw);
+    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
 #ifdef HAS_unity_Lightmap_HDR
-    half3 lm = lm_raw.rgb * (lm_raw.a * (half)unity_Lightmap_HDR.x);
+    half lm_hdr = (half)unity_Lightmap_HDR.x;
 #else
-    half3 lm = lm_raw.rgb * (lm_raw.a * half(5.0));
+    half lm_hdr = half(5.0);
 #endif
+    half3 lm = lm_raw.rgb * (lm_raw.a * lm_hdr);
     half3 shade = lm * (half(0.84) + half(0.28) * ndl);
 #else
     half hemi = n.y * half(0.5) + half(0.5);
-    half3 amb = max((half3)sh, lerp(half3(0.35, 0.36, 0.38), half3(0.58, 0.59, 0.62), hemi));
+    half3 amb = max(sh.xyz, half3(0.35, 0.36, 0.38) + half3(0.23, 0.23, 0.24) * hemi);
     half3 shade = lcol * (ndl * half(0.55)) + amb;
 #endif
     return half4(albedo * shade, half(1.0));

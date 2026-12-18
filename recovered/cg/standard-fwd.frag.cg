@@ -1,4 +1,6 @@
-// Cleanroom Standard & Legacy Cutout Diffuse ForwardBase fragment program for PS Vita GXM.
+// Cleanroom Standard ForwardBase FP16 fragment program for PS Vita GXM.
+// Only emits clip() under _ALPHATEST_ON (never on opaque Standard materials that merely declare
+// _Cutoff), preserving PowerVR SGX543 hardware HSR, with 0 dependent reads and pure FP16 specular.
 uniform sampler2D _MainTex;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
@@ -11,10 +13,12 @@ uniform float4 _Color;
 #else
 #define _Color float4(1.0, 1.0, 1.0, 1.0)
 #endif
+#ifdef _ALPHATEST_ON
 #ifdef HAS__Cutoff
 uniform float _Cutoff;
 #else
 #define _Cutoff 0.5
+#endif
 #endif
 #ifdef HAS__Glossiness
 uniform float _Glossiness;
@@ -31,54 +35,57 @@ uniform float4 _EmissionColor;
 #else
 #define _EmissionColor float4(0.0, 0.0, 0.0, 0.0)
 #endif
-#ifdef HAS__WorldSpaceLightPos0
-uniform float4 _WorldSpaceLightPos0;
-#else
-#define _WorldSpaceLightPos0 float4(0.3, 0.8, 0.4, 0.0)
-#endif
 #ifdef HAS__LightColor0
 uniform float4 _LightColor0;
-#else
-#define _LightColor0 float4(0.85, 0.85, 0.85, 1.0)
-#endif
-#ifdef HAS__WorldSpaceCameraPos
-uniform float3 _WorldSpaceCameraPos;
-#else
-#define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
 #endif
 
-half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXCOORD2,
-           float3 sh : TEXCOORD3, half4 color : COLOR0) : COLOR {
-    half4 tex = (half4)tex2D(_MainTex, uv.xy) * (half4)_Color;
-#if defined(_ALPHATEST_ON) || defined(HAS__Cutoff)
+half4 main(float2 uv0 : TEXCOORD0,
+#ifdef LIGHTMAP_ON
+           float2 uv1 : TEXCOORD1,
+#endif
+           half4 wnormal_ndl : TEXCOORD2,
+           half4 hv_in : TEXCOORD3
+#ifndef LIGHTMAP_ON
+           , half4 vlit : TEXCOORD4
+#endif
+) : COLOR {
+    half4 tex = (half4)tex2D(_MainTex, uv0) * (half4)_Color;
+#ifdef LIGHTMAP_ON
+    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
+#endif
+#ifdef _ALPHATEST_ON
     clip(tex.a - (half)_Cutoff);
 #endif
-    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
-    float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
-    float3 to_eye = _WorldSpaceCameraPos - wpos;
-    float3 v = to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-12));
-    float3 hv = ldir + v;
-    hv *= rsqrt(max(dot(hv, hv), 1e-12));
 
-    half ndl = (half)saturate(dot(n, ldir));
-    half hemi = (half)(n.y * 0.5 + 0.5);
+    half ndh = saturate(dot(wnormal_ndl.xyz, hv_in.xyz));
+    half s2 = ndh * ndh;
+    half s4 = s2 * s2;
+    half s8 = s4 * s4;
+    half s16 = s8 * s8;
+    half gloss = saturate((half)_Glossiness);
+    half spec = lerp(s8, s16 * s16, gloss) * gloss;
+
+#ifdef HAS__LightColor0
+    half3 lcol = (half3)_LightColor0.rgb;
+#else
+    const half3 lcol = half3(0.85, 0.85, 0.85);
+#endif
+
 #ifdef LIGHTMAP_ON
-    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv.zw);
 #ifdef HAS_unity_Lightmap_HDR
-    half3 indirect = ((half)unity_Lightmap_HDR.x * lm_raw.a) * lm_raw.rgb + half3(0.08, 0.08, 0.09);
+    half lm_hdr = (half)unity_Lightmap_HDR.x;
 #else
-    half3 indirect = (half(5.0) * lm_raw.a) * lm_raw.rgb + half3(0.08, 0.08, 0.09);
+    half lm_hdr = half(5.0);
 #endif
+    half3 light = lcol * wnormal_ndl.w + (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.08, 0.08, 0.09);
 #else
-    half3 amb = lerp(half3(0.40, 0.42, 0.45), half3(0.75, 0.77, 0.80), hemi);
-    half3 indirect = max((half3)sh, amb);
+    half3 light = vlit.xyz;
 #endif
-    float spec_exp = lerp(8.0, 64.0, saturate(_Glossiness));
-    half spec = (half)pow(max(saturate(dot(n, hv)), 1e-4), spec_exp) * (half)saturate(_Glossiness);
-    half3 diff_albedo = tex.rgb * (half(1.0) - (half)saturate(_Metallic) * half(0.7));
-    half3 spec_tint = lerp(half3(0.25, 0.25, 0.25), tex.rgb, (half)saturate(_Metallic));
-    half3 col = diff_albedo * ((half3)_LightColor0.rgb * ndl + indirect) +
-                spec_tint * (half3)_LightColor0.rgb * spec;
+
+    half met = saturate((half)_Metallic);
+    half3 diff_albedo = tex.rgb * (half(1.0) - met * half(0.7));
+    half3 spec_tint = lerp(half3(0.25, 0.25, 0.25), tex.rgb, met);
+    half3 col = diff_albedo * light + spec_tint * (lcol * spec);
 #ifdef _EMISSION
     col += (half3)_EmissionColor.rgb;
 #endif

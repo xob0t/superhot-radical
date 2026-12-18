@@ -1,8 +1,12 @@
-// Cleanroom FOV-independent single-pass PrePassFinal vertex program for PS Vita GXM.
+// Cleanroom FOV-independent XULM/Generic Crystal 0.8 single-pass vertex program for PS Vita GXM.
+// Matches crystal-final.vert.cg's aligned output signature for crystal-final.frag.cg (zero warnings).
 uniform float4 unity_ObjectToWorld[4];
 #if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
 uniform float4 unity_MatrixV[4];
 uniform float4 _CustomProjectionMatrix[4];
+#ifdef HAS__ProjectionParams
+uniform float4 _ProjectionParams;
+#endif
 #elif defined(HAS_unity_MatrixVP)
 uniform float4 unity_MatrixVP[4];
 #endif
@@ -12,25 +16,40 @@ uniform float4 unity_WorldToObject[4];
 #ifdef HAS__MainTex_ST
 uniform float4 _MainTex_ST;
 #endif
+// Fragment-stage uniforms present on all crystal-final.frag.cg variants
+// (bound from VS reflection when present, otherwise via GXM CrossUniform).
+uniform float3 _WorldSpaceCameraPos;
+uniform float4 _WorldSpaceLightPos0;
+uniform float _LocalShowFog;
+uniform float4 _LocalFogColor;
+uniform float _LocalFogScale;
+uniform float _LocalFogPower;
 
-void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR,
-          float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOORD1,
-          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0,
-          out float3 o_wnormal : TEXCOORD1, out float3 o_wpos : TEXCOORD2,
-          out float3 o_sh : TEXCOORD3, out float4 o_color : COLOR0) {
+void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCOORD0,
+          out float4 o_position : POSITION,
+          out float2 o_uv0 : TEXCOORD0,
+          out float4 o_wnormal_fbase : TEXCOORD1,
+          out float4 o_v_env : TEXCOORD2,
+          out float4 o_hv_fmul : TEXCOORD3,
+          out float4 o_fog_add : TEXCOORD4) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
     w = w + unity_ObjectToWorld[3];
 #if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
-    float4 v = unity_MatrixV[0] * w.x;
-    v = unity_MatrixV[1] * w.y + v;
-    v = unity_MatrixV[2] * w.z + v;
-    v = unity_MatrixV[3] * w.w + v;
-    float4 c = _CustomProjectionMatrix[0] * v.x;
-    c = _CustomProjectionMatrix[1] * v.y + c;
-    c = _CustomProjectionMatrix[2] * v.z + c;
-    c = _CustomProjectionMatrix[3] * v.w + c;
+    float4 vv = unity_MatrixV[0] * w.x;
+    vv = unity_MatrixV[1] * w.y + vv;
+    vv = unity_MatrixV[2] * w.z + vv;
+    vv = unity_MatrixV[3] * w.w + vv;
+    float4 c = _CustomProjectionMatrix[0] * vv.x;
+    c = _CustomProjectionMatrix[1] * vv.y + c;
+    c = _CustomProjectionMatrix[2] * vv.z + c;
+    c = _CustomProjectionMatrix[3] * vv.w + c;
+#ifdef HAS__ProjectionParams
+    // CustomProjectionMatrix pre-flips Y for offscreen RTs (_ProjectionParams.x == -1).
+    // Un-flip Y when rendering directly to the hardware backbuffer (_ProjectionParams.x == +1).
+    c.y *= -_ProjectionParams.x;
+#endif
 #elif defined(HAS_unity_MatrixVP)
     float4 c = unity_MatrixVP[0] * w.x;
     c = unity_MatrixVP[1] * w.y + c;
@@ -42,11 +61,10 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
     o_position = c;
 
 #ifdef HAS__MainTex_ST
-    float2 main_uv = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
+    o_uv0 = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
 #else
-    float2 main_uv = uv0;
+    o_uv0 = uv0;
 #endif
-    o_uv = float4(main_uv, uv1);
 
 #ifdef HAS_unity_WorldToObject
     float3 wn = float3(dot(normal, unity_WorldToObject[0].xyz),
@@ -57,8 +75,30 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
                 unity_ObjectToWorld[1].xyz * normal.y +
                 unity_ObjectToWorld[2].xyz * normal.z;
 #endif
-    o_wnormal = wn * rsqrt(max(dot(wn, wn), 1e-12));
-    o_wpos = w.xyz;
-    o_sh = float3(0.0, 0.0, 0.0);
-    o_color = color;
+    wn *= rsqrt(max(dot(wn, wn), 1e-12));
+
+    float3 to_eye = _WorldSpaceCameraPos - w.xyz;
+    float dist2 = max(dot(to_eye, to_eye), 1e-6);
+    float inv_dist = rsqrt(dist2);
+    float3 v = to_eye * inv_dist;
+    float ndv = saturate(dot(wn, v));
+
+    float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
+    float ndl = saturate(dot(wn, ldir));
+    float3 hv = ldir + v;
+    hv *= rsqrt(max(dot(hv, hv), 1e-12));
+
+    float ry = 2.0 * ndv * wn.y - v.y;
+    float sky = saturate(ry * 0.65 + 0.45);
+    float sky2 = sky * sky;
+    float env = 0.18 + 0.44 * sky + 0.62 * (sky2 * sky2);
+
+    float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
+    float fog_t = saturate((dist2 * inv_dist) / max(_LocalFogScale, 1e-3));
+    float fog_w = saturate((fog_t * fog_t * (3.0 - 2.0 * fog_t)) * _LocalFogPower * show_fog);
+
+    o_wnormal_fbase = float4(wn, 0.32 + 0.62 * ndl);
+    o_v_env = float4(v, env);
+    o_hv_fmul = float4(hv, 1.0 - fog_w);
+    o_fog_add = float4(_LocalFogColor.rgb * fog_w, 0.0);
 }

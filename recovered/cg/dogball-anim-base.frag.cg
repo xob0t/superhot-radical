@@ -16,12 +16,11 @@ uniform float _Cutoff;
 #define _Cutoff 0.5
 #endif
 
-float4 main(float3 wnormal : TEXCOORD0, float2 uv : TEXCOORD1, float4 color : COLOR0) : COLOR {
-    float phase = lerp(_Phase, 1.0 - color.r, _UseVertexColorPhase);
-    float fade_out = phase * 2.0 - 0.5;
-    float r = tex2D(_AnimTextureFadeIn, uv).r;
-    float mask = (r < phase ? 1.0 : 0.0) * (r < fade_out ? 0.0 : 1.0);
-    clip(mask - _Cutoff);
-    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
-    return float4(n * 0.5 + 0.5, 0.0);
+half4 main(float2 uv : TEXCOORD0, half4 wnormal : TEXCOORD1, half4 color : COLOR0) : COLOR {
+    half phase = lerp((half)_Phase, half(1.0) - color.r, (half)_UseVertexColorPhase);
+    half fade_out = phase * half(2.0) - half(0.5);
+    half r = (half)tex2D(_AnimTextureFadeIn, uv).r;
+    half mask = (r < phase ? half(1.0) : half(0.0)) * (r < fade_out ? half(0.0) : half(1.0));
+    clip(mask - (half)_Cutoff);
+    return half4(wnormal.xyz * half(0.5) + half(0.5), half(0.0));
 }

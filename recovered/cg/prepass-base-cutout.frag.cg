@@ -11,9 +11,8 @@ uniform float4 _Color;
 #define _Color float4(1.0, 1.0, 1.0, 1.0)
 #endif
 
-float4 main(float3 wnormal : TEXCOORD0, float2 uv : TEXCOORD1) : COLOR {
-    float a = tex2D(_MainTex, uv).a * _Color.a;
-    clip(a - _Cutoff);
-    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
-    return float4(n * 0.5 + 0.5, 0.25);
+half4 main(float2 uv : TEXCOORD0, half4 wnormal : TEXCOORD1) : COLOR {
+    half a = (half)tex2D(_MainTex, uv).a * (half)_Color.a;
+    clip(a - (half)_Cutoff);
+    return half4(wnormal.xyz * half(0.5) + half(0.5), half(0.25));
 }

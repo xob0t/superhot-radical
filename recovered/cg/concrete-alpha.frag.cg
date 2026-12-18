@@ -1,4 +1,5 @@
-// Cleanroom XULM/Concrete AlphaBlend 0.2 ForwardBase fragment program for PS Vita GXM.
+// Cleanroom XULM/Concrete AlphaBlend 0.2 ForwardBase FP16 fragment program for PS Vita GXM.
+// Uses split TEXCOORD0/TEXCOORD1 so main + lightmap + directional lightmap fetches are non-dependent.
 uniform sampler2D _GlobalConcretePoreAlbedoTexture;
 uniform sampler2D _GlobalFogGradientTexture;
 #ifdef LIGHTMAP_ON
@@ -12,13 +13,9 @@ uniform float4 unity_Lightmap_HDR;
 #endif
 #ifdef HAS__WorldSpaceLightPos0
 uniform float4 _WorldSpaceLightPos0;
-#else
-#define _WorldSpaceLightPos0 float4(0.3, 0.8, 0.4, 0.0)
 #endif
 #ifdef HAS__LightColor0
 uniform float4 _LightColor0;
-#else
-#define _LightColor0 float4(0.8, 0.8, 0.8, 1.0)
 #endif
 #ifdef HAS__GlobalConcreteAlbedo
 uniform float4 _GlobalConcreteAlbedo;
@@ -51,65 +48,82 @@ uniform float _LocalFogScale;
 uniform float _LocalFogPower;
 #endif
 
-half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXCOORD2,
-           float3 sh : TEXCOORD3, half4 color : COLOR0) : COLOR {
-    half4 tex = (half4)tex2D(_GlobalConcretePoreAlbedoTexture, uv.xy);
-    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
+half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
-    float4 lm_raw = tex2D(unity_Lightmap, uv.zw);
+           float2 uv1 : TEXCOORD1,
+#endif
+           half4 wnormal : TEXCOORD2,
+           float4 wpos : TEXCOORD3,
+           half4 sh : TEXCOORD4,
+           half4 color : COLOR0) : COLOR {
+    half4 tex = (half4)tex2D(_GlobalConcretePoreAlbedoTexture, uv0);
+    half3 n = wnormal.xyz;
+#ifdef LIGHTMAP_ON
+    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
 #ifdef HAS_unity_Lightmap_HDR
-    float3 lit = lm_raw.rgb * (lm_raw.a * unity_Lightmap_HDR.x);
+    half lm_hdr = (half)unity_Lightmap_HDR.x;
 #else
-    float3 lit = lm_raw.rgb * (lm_raw.a * 5.0);
+    half lm_hdr = half(5.0);
 #endif
+    half3 lit = lm_raw.rgb * (lm_raw.a * lm_hdr);
 #ifdef DIRLIGHTMAP_COMBINED
-    float4 lm_dir = tex2D(unity_LightmapInd, uv.zw);
-    lit = lit * (dot(n, lm_dir.xyz - float3(0.5, 0.5, 0.5)) + 0.5) / max(lm_dir.w, 1e-4);
+    half4 lm_dir = (half4)tex2D(unity_LightmapInd, uv1);
+    lit *= (dot(n, lm_dir.xyz - half3(0.5, 0.5, 0.5)) + half(0.5)) / max(lm_dir.w, half(1e-3));
 #endif
 #else
-    float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
-    float ndl = saturate(dot(n, ldir));
-    float3 lit = _LightColor0.rgb * ndl + sh;
+#ifdef HAS__WorldSpaceLightPos0
+    half3 ldir = normalize((half3)_WorldSpaceLightPos0.xyz);
+#else
+    const half3 ldir = half3(0.32, 0.85, 0.42);
+#endif
+#ifdef HAS__LightColor0
+    half3 lcol = (half3)_LightColor0.rgb;
+#else
+    const half3 lcol = half3(0.8, 0.8, 0.8);
+#endif
+    half ndl = saturate(dot(n, ldir));
+    half3 lit = lcol * ndl + sh.xyz;
 #endif
 
+    half3 amb_off = half3(0.0, 0.0, 0.0);
 #ifdef HAS__LightLocalAmbient
-    lit += _LightLocalAmbient.rgb * (_LightLocalAmbient.a * 3.0);
+    amb_off += (half3)_LightLocalAmbient.rgb * ((half)_LightLocalAmbient.a * half(3.0));
 #endif
 #ifdef HAS__LightLocalAmbientExtra
-    lit += _LightLocalAmbientExtra.rgb * (_LightLocalAmbientExtra.a * 5.0);
+    amb_off += (half3)_LightLocalAmbientExtra.rgb * ((half)_LightLocalAmbientExtra.a * half(5.0));
 #endif
 #ifdef HAS__LightLocalMinusAmbient
-    lit -= _LightLocalMinusAmbient.rgb * (_LightLocalMinusAmbient.a * 3.0);
+    amb_off -= (half3)_LightLocalMinusAmbient.rgb * ((half)_LightLocalMinusAmbient.a * half(3.0));
 #endif
+    lit += amb_off;
 
 #ifdef HAS__GlobalConcreteAlbedo
     half3 base_alb = (half3)_GlobalConcreteAlbedo.rgb;
 #else
     half3 base_alb = half3(1.0, 1.0, 1.0);
 #endif
-    float3 col = (float3)(tex.rgb * color.rgb * base_alb) * lit;
+    half3 col = (tex.rgb * color.rgb * base_alb) * lit;
 
 #if defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor) && defined(HAS__WorldSpaceCameraPos)
     float show_fog = (abs(_LocalShowFog) > 0.0) ? 1.0 : 0.0;
 #ifdef HAS__GlobalIsScreenshot
-    if (abs(_GlobalIsScreenshot) > 0.0) {
-        show_fog = 1.0;
-    }
+    show_fog = (abs(_GlobalIsScreenshot) > 0.0) ? 1.0 : show_fog;
 #endif
-    float dist = length(wpos - _WorldSpaceCameraPos);
+    float3 dv = wpos.xyz - _WorldSpaceCameraPos;
+    float dist = sqrt(dot(dv, dv));
 #ifdef HAS__LocalFogScale
-    float fscale = max(_LocalFogScale, 1e-4);
+    float inv_fscale = 1.0 / max(_LocalFogScale, 1e-4);
 #else
-    float fscale = 100.0;
+    const float inv_fscale = 0.01;
 #endif
 #ifdef HAS__LocalFogPower
-    float fpow = _LocalFogPower;
+    half fpow = (half)_LocalFogPower;
 #else
-    float fpow = 1.0;
+    half fpow = half(1.0);
 #endif
-    float fog_u = saturate(dist / fscale);
-    float fog_w = (float)tex2D(_GlobalFogGradientTexture, float2(fog_u, 0.5)).r * fpow * show_fog;
-    col = lerp(col, _LocalFogColor.rgb, fog_w);
+    float fog_u = saturate(dist * inv_fscale);
+    half fog_w = (half)tex2D(_GlobalFogGradientTexture, float2(fog_u, 0.5)).r * (fpow * (half)show_fog);
+    col = lerp(col, (half3)_LocalFogColor.rgb, fog_w);
 #endif
-    return half4((half3)col, color.a * tex.a);
+    return half4(col, color.a * tex.a);
 }

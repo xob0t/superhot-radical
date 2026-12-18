@@ -1,0 +1,114 @@
+// Cleanroom XULM/Concrete Cutout 0.2 single-pass vertex program for PS Vita GXM.
+// Splits main/lightmap UVs into separate TEXCOORD0/TEXCOORD1 so all fragment texture fetches are
+// non-dependent, precomputes Lambert + hemisphere + ambient + smoothstep fog per vertex, and
+// aligns all outputs as float2/float4 (zero misalignment warnings).
+uniform float4 unity_ObjectToWorld[4];
+#ifdef HAS_glstate_matrix_mvp
+uniform float4 glstate_matrix_mvp[4];
+#else
+uniform float4 unity_MatrixVP[4];
+#endif
+#ifdef HAS_unity_WorldToObject
+uniform float4 unity_WorldToObject[4];
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#endif
+#ifdef HAS_unity_LightmapST
+uniform float4 unity_LightmapST;
+#endif
+// Fragment-stage uniforms present on all concrete-cutout-final.frag.cg variants
+// (bound from VS reflection when present, otherwise via GXM CrossUniform).
+uniform float3 _WorldSpaceCameraPos;
+uniform float4 _WorldSpaceLightPos0;
+#ifndef LIGHTMAP_ON
+uniform float4 _LightColor0;
+#endif
+uniform float4 _LightLocalAmbient;
+uniform float4 _LightLocalAmbientExtra;
+uniform float4 _LightLocalMinusAmbient;
+uniform float4 _GlobalConcreteAlbedo;
+uniform float _LocalShowFog;
+uniform float4 _LocalFogColor;
+uniform float _LocalFogScale;
+uniform float _LocalFogPower;
+
+void main(float3 position : POSITION, float3 normal : NORMAL,
+          float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOORD1,
+          out float4 o_position : POSITION,
+          out float2 o_uv0 : TEXCOORD0,
+#ifdef LIGHTMAP_ON
+          out float2 o_uv1 : TEXCOORD1,
+          out float4 o_lm_scale : TEXCOORD2,
+          out float4 o_amb_scaled : TEXCOORD3,
+#else
+          out float4 o_vlit_scaled : TEXCOORD2,
+#endif
+          out float4 o_fog_add : TEXCOORD4) {
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+#ifdef HAS_glstate_matrix_mvp
+    float4 c = glstate_matrix_mvp[0] * position.x;
+    c = glstate_matrix_mvp[1] * position.y + c;
+    c = glstate_matrix_mvp[2] * position.z + c;
+    c = c + glstate_matrix_mvp[3];
+#else
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+#endif
+    o_position = c;
+
+#ifdef HAS__MainTex_ST
+    o_uv0 = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
+#else
+    o_uv0 = uv0;
+#endif
+
+#ifdef HAS_unity_WorldToObject
+    float3 wn = float3(dot(normal, unity_WorldToObject[0].xyz),
+                       dot(normal, unity_WorldToObject[1].xyz),
+                       dot(normal, unity_WorldToObject[2].xyz));
+#else
+    float3 wn = unity_ObjectToWorld[0].xyz * normal.x +
+                unity_ObjectToWorld[1].xyz * normal.y +
+                unity_ObjectToWorld[2].xyz * normal.z;
+#endif
+    wn *= rsqrt(max(dot(wn, wn), 1e-12));
+
+    float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
+    float ndl = saturate(dot(wn, ldir));
+
+    float3 amb_off = _LightLocalAmbient.rgb * (_LightLocalAmbient.a * 3.0) +
+                     _LightLocalAmbientExtra.rgb * (_LightLocalAmbientExtra.a * 5.0) -
+                     _LightLocalMinusAmbient.rgb * (_LightLocalMinusAmbient.a * 3.0);
+
+    float3 dv = w.xyz - _WorldSpaceCameraPos;
+    float cam_dist = sqrt(dot(dv, dv));
+    float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
+    float fog_t = saturate(cam_dist / max(_LocalFogScale, 1e-3));
+    float fog_w = saturate((fog_t * fog_t * (3.0 - 2.0 * fog_t)) * _LocalFogPower * show_fog);
+    float fog_mul = 1.0 - fog_w;
+
+    float3 alb_fog = _GlobalConcreteAlbedo.rgb * fog_mul;
+    o_fog_add = float4(_LocalFogColor.rgb * fog_w, 0.0);
+
+#ifdef LIGHTMAP_ON
+#ifdef HAS_unity_LightmapST
+    o_uv1 = uv1 * unity_LightmapST.xy + unity_LightmapST.zw;
+#else
+    o_uv1 = uv1;
+#endif
+    float ndl_scale = 0.84 + 0.28 * ndl;
+    o_lm_scale = float4(alb_fog * ndl_scale, 0.0);
+    o_amb_scaled = float4(amb_off * alb_fog, 0.0);
+#else
+    float hemi = wn.y * 0.5 + 0.5;
+    float3 amb = float3(0.42, 0.43, 0.46) + float3(0.26, 0.26, 0.26) * hemi;
+    float3 light = _LightColor0.rgb * (ndl * 0.48) + amb + amb_off;
+    o_vlit_scaled = float4(max(light, float3(0.0, 0.0, 0.0)) * alb_fog, 0.0);
+#endif
+}

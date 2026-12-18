@@ -1,0 +1,56 @@
+// Cleanroom XULM/FINAL Glass XULM 2.5 vertex program for PS Vita GXM.
+// Computes unit world normal and unit view vector per vertex with aligned float4 outputs
+// (zero rsqrt/pow in glass-forward.frag.cg and glass-final.frag.cg, zero misalignment warnings).
+uniform float4 unity_ObjectToWorld[4];
+#ifdef HAS_glstate_matrix_mvp
+uniform float4 glstate_matrix_mvp[4];
+#else
+uniform float4 unity_MatrixVP[4];
+#endif
+#ifdef HAS_unity_WorldToObject
+uniform float4 unity_WorldToObject[4];
+#endif
+#ifdef HAS__WorldSpaceCameraPos
+uniform float3 _WorldSpaceCameraPos;
+#else
+#define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
+#endif
+
+void main(float3 position : POSITION, float3 normal : NORMAL,
+          out float4 o_position : POSITION,
+          out float4 o_wnormal : TEXCOORD0,
+          out float4 o_v : TEXCOORD1) {
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+#ifdef HAS_glstate_matrix_mvp
+    float4 c = glstate_matrix_mvp[0] * position.x;
+    c = glstate_matrix_mvp[1] * position.y + c;
+    c = glstate_matrix_mvp[2] * position.z + c;
+    c = c + glstate_matrix_mvp[3];
+#else
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+#endif
+    o_position = c;
+
+#ifdef HAS_unity_WorldToObject
+    float3 wn = float3(dot(normal, unity_WorldToObject[0].xyz),
+                       dot(normal, unity_WorldToObject[1].xyz),
+                       dot(normal, unity_WorldToObject[2].xyz));
+#else
+    float3 wn = unity_ObjectToWorld[0].xyz * normal.x +
+                unity_ObjectToWorld[1].xyz * normal.y +
+                unity_ObjectToWorld[2].xyz * normal.z;
+#endif
+    wn *= rsqrt(max(dot(wn, wn), 1e-12));
+
+    float3 to_eye = _WorldSpaceCameraPos - w.xyz;
+    float3 v = to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-6));
+
+    o_wnormal = float4(wn, 0.0);
+    o_v = float4(v, 0.0);
+}

@@ -1,4 +1,5 @@
-// Cleanroom Skybox/Procedural fragment program for PS Vita GXM.
+// Cleanroom Skybox/Procedural FP16 fragment program for PS Vita GXM.
+// Branchless FP16 gradient + squaring sun disk (parallel mode instead of per-instance).
 #ifdef HAS__SkyTint
 uniform float4 _SkyTint;
 #else
@@ -21,16 +22,25 @@ uniform float4 _WorldSpaceLightPos0;
 #endif
 
 half4 main(float3 dir : TEXCOORD0) : COLOR {
-    float3 d = dir * rsqrt(max(dot(dir, dir), 1e-12));
-    half t = (half)saturate(d.y * 2.5);
-    half3 horizon = lerp((half3)_GroundColor.rgb, (half3)_SkyTint.rgb * half(1.6), half(0.55));
-    half3 zenith = (half3)_SkyTint.rgb * half(1.35);
-    half3 col = (d.y >= 0.0) ? lerp(horizon, zenith, t)
-                             : lerp(horizon, (half3)_GroundColor.rgb, (half)saturate(-d.y * 3.0));
+    half3 d = (half3)(dir * rsqrt(max(dot(dir, dir), 1e-12)));
+    half exp_gain = (half)max(_Exposure, 0.1);
+    half3 ground = (half3)_GroundColor.rgb * exp_gain;
+    half3 sky_tint = (half3)_SkyTint.rgb * exp_gain;
+    half3 horizon = lerp(ground, sky_tint * half(1.6), half(0.55));
+    half3 zenith = sky_tint * half(1.35);
+
+    half t_up = saturate(d.y * half(2.5));
+    half t_dn = saturate(-d.y * half(3.0));
+    half3 col = horizon + (zenith - horizon) * t_up + (ground - horizon) * t_dn;
 #ifndef _SUNDISK_NONE
-    float3 sun = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
-    half s = (half)pow(max(saturate(dot(d, sun)), 1e-4), 48.0);
-    col += half3(1.0, 0.96, 0.88) * s;
+    half3 sun = normalize((half3)_WorldSpaceLightPos0.xyz);
+    half sd = saturate(dot(d, sun));
+    half s2 = sd * sd;
+    half s4 = s2 * s2;
+    half s8 = s4 * s4;
+    half s16 = s8 * s8;
+    half s48 = s16 * s16 * s16;
+    col += (half3(1.0, 0.96, 0.88) * exp_gain) * s48;
 #endif
-    return half4(saturate(col * (half)max(_Exposure, 0.1)), half(1.0));
+    return half4(saturate(col), half(1.0));
 }

@@ -196,6 +196,41 @@ class CgProgramsTests(unittest.TestCase):
             self.assertIn("clip(", text, f"{name} must clip alpha for single-pass cutout depth-writes")
             self.assertIn("_Cutoff", text, f"{name} must clip against _Cutoff")
 
+    def test_opaque_hsr_contracts(self):
+        # Opaque concrete must never call clip() or reference _Cutoff (disables SGX543 HSR across 90% of frame).
+        concrete_code = "\n".join(
+            line.split("//", 1)[0]
+            for line in (CG_DIR / "concrete-final.frag.cg").read_text(encoding="utf-8").splitlines()
+        )
+        self.assertNotIn("clip(", concrete_code, "concrete-final.frag.cg must not call clip() (breaks SGX543 HSR)")
+        self.assertNotIn("_Cutoff", concrete_code, "concrete-final.frag.cg must not declare _Cutoff")
+        # Opaque Standard materials always declare _Cutoff; only _ALPHATEST_ON may clip.
+        std_code = "\n".join(
+            line.split("//", 1)[0]
+            for line in (CG_DIR / "standard-fwd.frag.cg").read_text(encoding="utf-8").splitlines()
+        )
+        self.assertNotIn("defined(HAS__Cutoff)", std_code, "standard-fwd.frag.cg must not gate clip() on HAS__Cutoff")
+        self.assertIn("#ifdef _ALPHATEST_ON", std_code, "standard-fwd.frag.cg must gate clip() on _ALPHATEST_ON only")
+        # Legacy Cutout Diffuse pass 0 must route to legacy-cutout-final.frag.cg, not standard-fwd.frag.cg.
+        entries, _files = _parse_manifest(MANIFEST)
+        legacy_p0 = [fs for sh, pa, _kws, _vs, fs in entries
+                     if sh == "Legacy Shaders/Transparent/Cutout/Diffuse" and pa == 0]
+        self.assertEqual(legacy_p0, ["legacy-cutout-final.frag.cg"])
+
+    def test_fov_independent_respects_projection_params_y_flip(self):
+        # CustomProjectionMatrix.Update() pre-flips Y for offscreen RTs (_ProjectionParams.x == -1).
+        # Every FOV-independent vertex shader must un-flip Y when rendering directly to the
+        # hardware backbuffer (_ProjectionParams.x == +1) so held weapons stay upright & front-facing.
+        for name in (
+            "fov-indep-pos.vert.cg",
+            "fov-indep-lit.vert.cg",
+            "fov-indep-base.vert.cg",
+            "fov-indep-final.vert.cg",
+        ):
+            text = (CG_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("HAS__ProjectionParams", text, f"{name} must guard _ProjectionParams")
+            self.assertIn("-_ProjectionParams.x", text, f"{name} must un-flip Y with -_ProjectionParams.x")
+
     def test_pack_py_validates_manifest_and_digest(self):
         pack = _find_radical_pack_module()
         if pack is None:
