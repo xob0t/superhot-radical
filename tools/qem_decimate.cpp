@@ -330,8 +330,21 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
     }
 
     // 4. Compute connected UV1 lightmap charts (and optionally UV0 charts).
+    double uv1_span = 0.0;
     std::vector<uint32_t> uv1_chart(nv, 0);
     if (has_uv1) {
+        double umin = std::numeric_limits<double>::infinity();
+        double umax = -std::numeric_limits<double>::infinity();
+        double vmin = std::numeric_limits<double>::infinity();
+        double vmax = -std::numeric_limits<double>::infinity();
+        for (uint32_t i = 0; i < nv; ++i) {
+            umin = std::min(umin, vuv1[i].x);
+            umax = std::max(umax, vuv1[i].x);
+            vmin = std::min(vmin, vuv1[i].y);
+            vmax = std::max(vmax, vuv1[i].y);
+        }
+        uv1_span = std::max(umax - umin, vmax - vmin);
+
         DisjointSet ds(nv);
         for (const Tri& tr : tris) {
             ds.unite(tr.v[0], tr.v[1]);
@@ -349,6 +362,9 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
         }
         for (uint32_t i = 0; i < nv; ++i) uv1_chart[i] = ds.find(i);
     }
+    // Small props packed inside a tiny lightmap patch (<= 6% of atlas) can safely bridge
+    // adjacent micro-charts within the patch without cross-atlas lightmap bleeding.
+    const bool compact_uv1 = has_uv1 && (uv1_span <= 0.06);
 
     // 5. Build spatial edge list for border/non-manifold/crease/seam analysis.
     struct EdgeRec {
@@ -506,7 +522,7 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
 
             if (has_uv1 && (dist_sq(vuv1[e0.va], vuv1[e1.va]) > 1e-6 ||
                             dist_sq(vuv1[e0.vb], vuv1[e1.vb]) > 1e-6)) {
-                add_edge_wall(Q_wall, wall_weight, sa, sb, wall_fn, 4.0);
+                add_edge_wall(Q_wall, wall_weight, sa, sb, wall_fn, compact_uv1 ? 0.5 : 4.0);
             }
             if (dot(fn0, fn1) < 0.707) {
                 add_edge_wall(Q_wall, wall_weight, sa, sb, wall_fn, 2.0);
@@ -545,11 +561,12 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
             double pen = 0.0;
 
             if (has_uv1) {
-                if (uv1_chart[vi_b] != uv1_chart[vi_a]) continue;
+                const bool same_chart = (uv1_chart[vi_b] == uv1_chart[vi_a]);
+                if (!same_chart && !compact_uv1) continue;
                 double d1 = dist_sq(vuv1[vi_b], vuv1[vi_a]);
                 if (d1 > uv1_limit_sq) continue;
-                score += 1000.0 * d1;
-                pen += 1e-3 * d1;
+                score += 1000.0 * d1 + (same_chart ? 0.0 : 25.0);
+                pen += (same_chart ? 1e-3 : 5e-3) * d1;
             }
 
             if (has_nrm) {
