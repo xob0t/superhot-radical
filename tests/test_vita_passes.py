@@ -26,6 +26,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertEqual(vita["env"]["RADICAL_AUDIO_KEEP_COMPRESSED"], "1")
         self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "16")
         self.assertEqual(vita["env"]["RADICAL_RENDER_SCALE"], "0.75")
+        self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.002")
 
         names = [a["name"] for a in doc["assemblies"]]
         self.assertIn("SHCompat", names)
@@ -66,6 +67,14 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("s_DirtyRows", compat_src)
         self.assertIn("MarkHifiUsed", compat_src)
         self.assertIn("OnLateUpdate", compat_src)
+        self.assertIn("SUPERHOT_VITA_CACHE_UI", compat_src)
+        self.assertIn("s_UICamForceFrames", compat_src)
+        self.assertIn("MarkUICamDirty", compat_src)
+        self.assertIn("SUPERHOT_VITA_VSYNC", compat_src)
+        self.assertIn("RADICAL_VSYNC", compat_src)
+        self.assertIn("IsMenuSceneName", compat_src)
+        self.assertIn("DesiredVitaVSyncCount", compat_src)
+        self.assertIn("ApplyVitaVSync", compat_src)
 
         self.assertIn("CustomMaterialOnScreen", pass_src)
         self.assertIn("UnityStandardAssets.ImageEffects.PostEffectsBase", pass_src)

@@ -17,6 +17,12 @@
 //     and upload 3 Texture2D.SetPixels/Apply textures every frame when ASCII text is static.
 //   - Skips idle AsciiText / UICamera / BlitSHGUI passes when no SHGUI, TextManager, Canvas UI,
 //     or kaszeta letterbox is active (override: SUPERHOT_VITA_SKIP_EMPTY_UI=0).
+//   - Dirty-gates UICamera + AsciiText rendering when static ASCII HUD/tutorial text is unchanged
+//     across frames: keeps BlitSHGUI compositing the persistent MenuTexture RT while disabling
+//     UICamera for 0.00 ms UICamera + ascii GPU cost (override: SUPERHOT_VITA_CACHE_UI=0).
+//   - Switches QualitySettings.vSyncCount dynamically on Vita: vSyncCount=1 (60 FPS) in 2D menu
+//     scenes (PCFirst/SHMenu) and vSyncCount=2 (locked 30 FPS) in 3D gameplay scenes
+//     (overrides: SUPERHOT_VITA_VSYNC=0..4|auto, RADICAL_VSYNC).
 //   - Sizes GlobalShaderValueControl's UICamera MenuTexture to 960x544 (Vita native) instead of
 //     1920x1080 (~5.9 MiB CDRAM and 4x fill-rate savings) while keeping CanvasScaler layout scale.
 //   - Tunes QualitySettings shadow budget on Vita (defaults: shadows disabled since rooms use baked
@@ -40,6 +46,15 @@ namespace SHCompat
         static bool s_Checked;
         static bool s_Enabled;
         static bool s_SkipEmptyUI = true;
+        static bool s_CacheStaticUI = true;
+
+        // Dynamic Vita vSyncCount config (auto: 1 in SHMenu/PCFirst, 2 in 3D gameplay;
+        // overridable via RADICAL_VSYNC or SUPERHOT_VITA_VSYNC=0..4).
+        static bool s_VSyncConfigParsed;
+        static bool s_VSyncDisabledByEngineEnv;
+        static int s_VSyncFixedOverride = -1;
+        static int s_LastAppliedVSync = -1;
+        static int s_LastAppliedVSyncSceneHandle = int.MinValue;
 
         // Shadow budget config (parsed once when VitaPostFX is enabled; defaults to disabled on Vita
         // because rooms ship baked lightmaps, overridable via SUPERHOT_VITA_SHADOWS=1).
@@ -85,7 +100,19 @@ namespace SHCompat
         static bool s_VitaDisabledUICamera;
         static bool s_VitaDisabledAsciiText;
         static bool s_VitaDisabledBlackFade;
-        static bool s_UICameraNeedsClear;
+        static int s_UICamForceFrames = 2;
+        static Camera s_LastUICam;
+        static RenderTexture s_LastUITargetTex;
+        static AsciiText s_LastAsciiInst;
+        static Material s_LastAsciiMat;
+        static Texture2D s_LastAsciiCoordsTex;
+        static int s_LastAsciiScreenW;
+        static int s_LastAsciiScreenH;
+        static int s_LastDisplayW;
+        static int s_LastDisplayH;
+        static bool s_LastAsciiOverlay;
+        static bool s_LastAsciiHasContent;
+        static bool s_LastHasNonAscii;
         static int s_UISceneHandle = int.MinValue;
         static Canvas[] s_SceneCanvases;
         static Graphic[][] s_CanvasGraphics;
@@ -131,6 +158,12 @@ namespace SHCompat
                     s_SkipEmptyUI = false;
                 else if (skipUiEnv == "1")
                     s_SkipEmptyUI = true;
+
+                string cacheUiEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_CACHE_UI");
+                if (cacheUiEnv == "0")
+                    s_CacheStaticUI = false;
+                else if (cacheUiEnv == "1")
+                    s_CacheStaticUI = true;
 
                 if (s_Enabled)
                     Debug.Log("SHCompat.VitaPostFX: Vita post-FX cuts and 960x544 UI RT enabled");
@@ -641,6 +674,7 @@ namespace SHCompat
                 if (anyChanged)
                 {
                     fb.SetDirty();
+                    MarkUICamDirty(2);
                     if (s_VitaDisabledAsciiText && !ascii.enabled)
                     {
                         ascii.enabled = true;
@@ -708,7 +742,9 @@ namespace SHCompat
             else
                 Array.Clear(prevHifi, 0, len);
 
-            // Re-enable AsciiText immediately so AsciiText.Update() uploads the changed buffer.
+            // Re-enable AsciiText immediately so AsciiText.Update() uploads the changed buffer,
+            // and force UICamera to render at least 2 frames into MenuTexture.
+            MarkUICamDirty(2);
             if (s_VitaDisabledAsciiText && !ascii.enabled)
             {
                 ascii.enabled = true;
@@ -729,14 +765,26 @@ namespace SHCompat
             return ca.r == cb.r && ca.g == cb.g && ca.b == cb.b && ca.a == cb.a;
         }
 
-        // --- Idle UICamera / AsciiText / BlitSHGUI late-update sync ---
+        // --- Idle / dirty-gated UICamera, AsciiText, BlitSHGUI & dynamic vSync sync ---
+
+        static void MarkUICamDirty(int frames)
+        {
+            if (frames > s_UICamForceFrames)
+                s_UICamForceFrames = frames;
+        }
 
         public static void OnLateUpdate()
         {
-            if (!Enabled() || !s_SkipEmptyUI)
+            if (!Enabled())
                 return;
 
-            RefreshSceneUICacheIfNeeded();
+            Scene activeScene = SceneManager.GetActiveScene();
+            ApplyVitaVSync(activeScene);
+
+            if (!s_SkipEmptyUI)
+                return;
+
+            RefreshSceneUICacheIfNeeded(activeScene);
 
             // Disable full-screen BlackFade Image when BlacknessFade is 0 so UICamera does not
             // shade 522,240 transparent UI/Default pixels every frame.
@@ -761,7 +809,8 @@ namespace SHCompat
 
             AsciiText ascii = AsciiText.Instance;
             bool asciiDirty = ascii != null && ascii.FrameBuffer != null && ascii.FrameBuffer.IsDirty();
-            bool asciiOverlay = IsAsciiOverlayMode(ascii);
+            Material asciiMat = ascii != null ? ascii.Material : null;
+            bool asciiOverlay = IsAsciiOverlayModeMat(asciiMat);
             bool needAscii = s_AsciiHasContent || asciiDirty || asciiOverlay;
 
             // Keep AsciiText enabled when SHGUI has visible characters, a dirty upload pending, or overlay mode active.
@@ -782,39 +831,87 @@ namespace SHCompat
                 }
             }
 
-            bool needUICam = needAscii || HasNonAsciiUIContent();
+            bool hasNonAscii = HasNonAsciiUIContent();
+            bool hasAnyUI = needAscii || hasNonAscii;
             Camera uiCam = GetUICamera();
+            RenderTexture curTarget = uiCam != null ? uiCam.targetTexture : null;
+
+            // Detect any change to UICamera target, AsciiText config, screen dimensions, or visibility state.
+            int sw = Screen.width;
+            int sh = Screen.height;
+            Texture2D asciiCoords = AsciiText.CharCoordsTexture;
+            int asciiW = ascii != null ? ascii.ScreenWidth : 0;
+            int asciiH = ascii != null ? ascii.ScreenHeight : 0;
+
+            bool stateChanged =
+                !object.ReferenceEquals(uiCam, s_LastUICam) ||
+                !object.ReferenceEquals(curTarget, s_LastUITargetTex) ||
+                !object.ReferenceEquals(ascii, s_LastAsciiInst) ||
+                !object.ReferenceEquals(asciiMat, s_LastAsciiMat) ||
+                !object.ReferenceEquals(asciiCoords, s_LastAsciiCoordsTex) ||
+                asciiW != s_LastAsciiScreenW ||
+                asciiH != s_LastAsciiScreenH ||
+                sw != s_LastDisplayW ||
+                sh != s_LastDisplayH ||
+                asciiOverlay != s_LastAsciiOverlay ||
+                s_AsciiHasContent != s_LastAsciiHasContent ||
+                hasNonAscii != s_LastHasNonAscii;
+
+            if (stateChanged)
+            {
+                s_LastUICam = uiCam;
+                s_LastUITargetTex = curTarget;
+                s_LastAsciiInst = ascii;
+                s_LastAsciiMat = asciiMat;
+                s_LastAsciiCoordsTex = asciiCoords;
+                s_LastAsciiScreenW = asciiW;
+                s_LastAsciiScreenH = asciiH;
+                s_LastDisplayW = sw;
+                s_LastDisplayH = sh;
+                s_LastAsciiOverlay = asciiOverlay;
+                s_LastAsciiHasContent = s_AsciiHasContent;
+                s_LastHasNonAscii = hasNonAscii;
+                MarkUICamDirty(2);
+            }
+
+            // Force UICamera rendering while:
+            //   - AsciiText.FrameBuffer is dirty (GPU texture upload happens in next AsciiText.Update()),
+            //   - non-ASCII Unity UI (FadeOutTexture, TextManager animations, Canvas Graphics) is active,
+            //   - or caching is disabled / UICamera renders directly to backbuffer (no persistent targetTexture).
+            if (asciiDirty || hasNonAscii || (hasAnyUI && (!s_CacheStaticUI || curTarget == null)))
+                MarkUICamDirty(2);
+
+            bool renderUICamThisFrame = false;
+            if (s_UICamForceFrames > 0)
+            {
+                renderUICamThisFrame = true;
+                if (!asciiDirty && !hasNonAscii)
+                    s_UICamForceFrames--;
+            }
+
             if (uiCam != null)
             {
                 // MenuTexture is LDR ARGB32; disable allowHDR on UICamera to prevent unnecessary HDR temp RT blits.
                 if (uiCam.allowHDR)
                     uiCam.allowHDR = false;
 
-                if (needUICam)
+                if (renderUICamThisFrame)
                 {
                     if (s_VitaDisabledUICamera && !uiCam.enabled)
                     {
                         uiCam.enabled = true;
                         s_VitaDisabledUICamera = false;
                     }
-                    s_UICameraNeedsClear = true;
                 }
                 else if (uiCam.enabled)
                 {
-                    if (s_UICameraNeedsClear)
-                    {
-                        // Let UICamera run one clear frame with AsciiText disabled so MenuTexture is clean (0,0,0,0).
-                        s_UICameraNeedsClear = false;
-                    }
-                    else
-                    {
-                        uiCam.enabled = false;
-                        s_VitaDisabledUICamera = true;
-                    }
+                    // MenuTexture persists untouched while UICamera is disabled; BlitSHGUI composites the cached RT.
+                    uiCam.enabled = false;
+                    s_VitaDisabledUICamera = true;
                 }
             }
 
-            bool needBlit = needUICam || IsKaszetaOrTransformActive();
+            bool needBlit = hasAnyUI || IsKaszetaOrTransformActive();
             for (int i = s_BlitSHGUIs.Count - 1; i >= 0; i--)
             {
                 Behaviour b = s_BlitSHGUIs[i];
@@ -844,7 +941,11 @@ namespace SHCompat
         {
             if (ascii == null)
                 return false;
-            Material mat = ascii.Material;
+            return IsAsciiOverlayModeMat(ascii.Material);
+        }
+
+        static bool IsAsciiOverlayModeMat(Material mat)
+        {
             if (mat == null)
                 return false;
             if (s_OverlayModePropId == 0)
@@ -872,16 +973,28 @@ namespace SHCompat
             return cm != null ? cm.UICamera : null;
         }
 
-        static void RefreshSceneUICacheIfNeeded()
+        static void RefreshSceneUICacheIfNeeded(Scene scene)
         {
-            int handle = SceneManager.GetActiveScene().handle;
+            int handle = scene.handle;
             if (handle == s_UISceneHandle)
                 return;
             s_UISceneHandle = handle;
             s_VitaDisabledUICamera = false;
             s_VitaDisabledAsciiText = false;
             s_VitaDisabledBlackFade = false;
-            s_UICameraNeedsClear = true;
+            s_UICamForceFrames = 2;
+            s_LastUICam = null;
+            s_LastUITargetTex = null;
+            s_LastAsciiInst = null;
+            s_LastAsciiMat = null;
+            s_LastAsciiCoordsTex = null;
+            s_LastAsciiScreenW = 0;
+            s_LastAsciiScreenH = 0;
+            s_LastDisplayW = 0;
+            s_LastDisplayH = 0;
+            s_LastAsciiOverlay = false;
+            s_LastAsciiHasContent = false;
+            s_LastHasNonAscii = false;
             s_BufferClean = false;
             s_HifiUsed = false;
             s_PrevHifiUsed = false;
@@ -1123,6 +1236,8 @@ namespace SHCompat
             if (s_MaxPixelLights >= 0 && QualitySettings.pixelLightCount > s_MaxPixelLights)
                 QualitySettings.pixelLightCount = s_MaxPixelLights;
 
+            ApplyVitaVSync(SceneManager.GetActiveScene());
+
             if (!s_ShadowConfigLogged)
             {
                 s_ShadowConfigLogged = true;
@@ -1132,6 +1247,71 @@ namespace SHCompat
                     " res=" + QualitySettings.shadowResolution +
                     " dist=" + QualitySettings.shadowDistance +
                     " pixelLights=" + QualitySettings.pixelLightCount);
+            }
+        }
+
+        // --- Dynamic Vita vSyncCount (60 FPS menus, locked 30 FPS 3D gameplay) ---
+
+        static void EnsureVSyncConfigParsed()
+        {
+            if (s_VSyncConfigParsed)
+                return;
+            s_VSyncConfigParsed = true;
+
+            string engineEnv = Environment.GetEnvironmentVariable("RADICAL_VSYNC");
+            if (!string.IsNullOrEmpty(engineEnv))
+            {
+                s_VSyncDisabledByEngineEnv = true;
+                return;
+            }
+
+            string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_VSYNC");
+            if (!string.IsNullOrEmpty(env) && !string.Equals(env.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
+            {
+                int val;
+                if (int.TryParse(env.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out val))
+                {
+                    if (val < 0) val = 0;
+                    if (val > 4) val = 4;
+                    s_VSyncFixedOverride = val;
+                }
+            }
+        }
+
+        public static bool IsMenuSceneName(string sceneName)
+        {
+            if (string.IsNullOrEmpty(sceneName))
+                return true;
+            return string.Equals(sceneName, "SHMenu", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(sceneName, "PCFirst", StringComparison.OrdinalIgnoreCase);
+        }
+
+        public static int DesiredVitaVSyncCount(string sceneName)
+        {
+            EnsureVSyncConfigParsed();
+            if (s_VSyncFixedOverride >= 0)
+                return s_VSyncFixedOverride;
+            return IsMenuSceneName(sceneName) ? 1 : 2;
+        }
+
+        static void ApplyVitaVSync(Scene scene)
+        {
+            EnsureVSyncConfigParsed();
+            if (s_VSyncDisabledByEngineEnv)
+                return;
+
+            int handle = scene.handle;
+            string sceneName = scene.name;
+            int desired = DesiredVitaVSyncCount(sceneName);
+            if (handle == s_LastAppliedVSyncSceneHandle && desired == s_LastAppliedVSync)
+                return;
+
+            s_LastAppliedVSyncSceneHandle = handle;
+            s_LastAppliedVSync = desired;
+            if (QualitySettings.vSyncCount != desired)
+            {
+                QualitySettings.vSyncCount = desired;
+                Debug.Log("SHCompat.VitaPostFX: vSyncCount=" + desired + " (scene='" + (sceneName ?? "") + "')");
             }
         }
     }
