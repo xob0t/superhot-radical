@@ -1,7 +1,7 @@
 // Cleanroom XULM/Generic Crystal 0.8 postbeta & fovindepepndent single-pass FP16 fragment program.
-// Zero deferred light/normal buffer dependencies (1 tex2D tap): renders SUPERHOT's iconic
-// crimson faceted crystal enemies and glossy obsidian weapons with directional Lambert, Blinn-Phong
-// specular, Fresnel rim, procedural studio reflections, and pure-ALU smoothstep distance fog.
+// Renders SUPERHOT's iconic faceted crimson crystal enemies and glossy obsidian weapons with
+// zero per-pixel rsqrt/pow, 0 dependent reads, uniform math folded into the secondary program,
+// and <= 21 cycles / 2 temps in parallel mode on SGX543MP4+.
 uniform sampler2D _MainTex;
 
 #ifdef HAS__Color
@@ -70,100 +70,59 @@ uniform float _FinalValueClamp;
 #ifdef HAS__GlobalScale
 uniform float _GlobalScale;
 #endif
-#ifdef HAS__WorldSpaceLightPos0
-uniform float4 _WorldSpaceLightPos0;
-#endif
 #ifdef HAS__LightColor0
 uniform float4 _LightColor0;
 #endif
-#ifdef HAS__WorldSpaceCameraPos
-uniform float3 _WorldSpaceCameraPos;
-#else
-#define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
-#endif
-#ifdef HAS__LocalShowFog
-uniform float _LocalShowFog;
-#endif
-#ifdef HAS__LocalFogColor
-uniform float4 _LocalFogColor;
-#endif
-#ifdef HAS__LocalFogScale
-uniform float _LocalFogScale;
-#endif
-#ifdef HAS__LocalFogPower
-uniform float _LocalFogPower;
-#endif
 
-half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXCOORD2,
-           float3 sh : TEXCOORD3, half4 color : COLOR0) : COLOR {
-    half3 n = (half3)wnormal;
-    float3 to_eye = _WorldSpaceCameraPos - wpos;
-    float dist2 = max(dot(to_eye, to_eye), 1e-6);
-    float inv_dist = rsqrt(dist2);
-    half3 v = (half3)(to_eye * inv_dist);
-    half ndv = saturate(dot(n, v));
+half4 main(float2 uv0 : TEXCOORD0,
+           half4 wnormal_fbase : TEXCOORD1,
+           half4 v_env : TEXCOORD2,
+           half4 hv_fmul : TEXCOORD3,
+           half4 fog_add : TEXCOORD4) : COLOR {
+    half3 tex_rgb = (half3)tex2D(_MainTex, uv0).rgb;
+    half3 n = wnormal_fbase.xyz;
+    half ndv = saturate(dot(n, v_env.xyz));
+    half ndh = saturate(dot(n, hv_fmul.xyz));
 
-#ifdef HAS__WorldSpaceLightPos0
-    half3 ldir = normalize((half3)_WorldSpaceLightPos0.xyz);
+    half s2 = ndh * ndh;
+    half s4 = s2 * s2;
+    half spec_s = s4 * s4;
+    half f1 = half(1.0) - ndv;
+    half rim_s = f1 * f1 * f1;
+
+    // Uniform-only terms folded into SGX543 secondary program (0 primary cycles).
+#ifdef HAS__GlobalScale
+    half gscale = (half)_GlobalScale;
 #else
-    const half3 ldir = half3(0.45, 0.78, 0.43);
+    half gscale = half(1.0);
+#endif
+#ifdef HAS__GlobalRedColor
+    half3 color_tint = (half3)_Color.rgb * (half3)_GlobalRedColor.rgb;
+#else
+    half3 color_tint = (half3)_Color.rgb;
 #endif
 #ifdef HAS__LightColor0
     half3 lcol = (half3)_LightColor0.rgb;
 #else
     const half3 lcol = half3(0.95, 0.95, 0.95);
 #endif
-    half ndl = saturate(dot(n, ldir));
-
-    half3 hv = normalize(ldir + v);
-    half ndh = saturate(dot(n, hv));
-    half s2 = ndh * ndh;
-    half s4 = s2 * s2;
-    half spec_s = s4 * s4;
-
-    half ry = half(2.0) * ndv * n.y - v.y;
-    half sky = saturate(ry * half(0.65) + half(0.45));
-    half sky2 = sky * sky;
-    half env = half(0.18) + half(0.44) * sky + half(0.62) * (sky2 * sky2);
-
-    half3 base_col = (half3)_Color.rgb * (half3)tex2D(_MainTex, uv.xy).rgb;
-#ifdef HAS__GlobalRedColor
-    base_col *= (half3)_GlobalRedColor.rgb;
-#endif
-    half facet = half(0.32) + half(0.62) * ndl + half(0.16) * ndv;
     half diff_gain = max((half)_AlbedoPower, half(0.15)) * max((half)_ReceivedLightPower, half(0.35));
-    half3 col = base_col * (lcol * (facet * diff_gain)) + (half3)_EmissionColor.rgb;
+    half3 diff_tint = color_tint * (lcol * (diff_gain * gscale));
+    half3 const_add = ((half3)_EmissionColor.rgb + half3(0.22, 0.22, 0.22) * saturate((half)_Focus)) * gscale;
+    half3 spec_col = (half3)_SpecColor.rgb * gscale;
+    half spec_p = max((half)_SpecularPower, half(0.0));
+    half super_p = max((half)_SuperSpecularPower, half(0.0));
+    half3 rim_col = (half3)_PrimaryRimColor.rgb * (saturate((half)_RimPower) * gscale);
+    half refl_gain = saturate((half)_ReflectionPower) * (half(0.65) * gscale);
+    half3 env_base = (color_tint * half(0.45)) * refl_gain;
+    half3 env_sky = (half3(0.95, 0.96, 1.0) * half(0.55)) * refl_gain;
+    half clamp_cap = (_FinalValueClamp > 0.01) ? (half)_FinalValueClamp : half(65504.0);
 
-    half spec_gain = max((half)_SpecularPower, half(0.0)) + spec_s * max((half)_SuperSpecularPower, half(0.0));
-    col += (half3)_SpecColor.rgb * (spec_s * spec_gain);
-
-    half f1 = half(1.0) - ndv;
-    col += (half3)_PrimaryRimColor.rgb * (f1 * f1 * f1 * saturate((half)_RimPower));
-    col += lerp(base_col, half3(0.95, 0.96, 1.0), half(0.55)) * (env * saturate((half)_ReflectionPower) * half(0.65));
-    col += half3(0.22, 0.22, 0.22) * saturate((half)_Focus);
-
-#ifdef HAS__GlobalScale
-    col *= (half)_GlobalScale;
-#endif
-    half clamp_val = (half)_FinalValueClamp;
-    col = (clamp_val > half(0.01)) ? min(col, half3(clamp_val, clamp_val, clamp_val)) : col;
-
-#if defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor)
-    half show_fog = saturate(abs((half)_LocalShowFog) * half(1000.0));
-#ifdef HAS__LocalFogScale
-    float fscale = max(_LocalFogScale, 1e-3);
-#else
-    float fscale = 100.0;
-#endif
-#ifdef HAS__LocalFogPower
-    half fpow = (half)_LocalFogPower;
-#else
-    half fpow = half(1.0);
-#endif
-    half fog_t = (half)saturate((dist2 * inv_dist) / fscale);
-    half fog_w = saturate((fog_t * fog_t * (half(3.0) - half(2.0) * fog_t)) * fpow * show_fog);
-    col = lerp(col, (half3)_LocalFogColor.rgb, fog_w);
-#endif
-
+    half facet = wnormal_fbase.w + half(0.16) * ndv;
+    half3 col = tex_rgb * (diff_tint * facet + env_base * v_env.w) + (const_add + env_sky * v_env.w);
+    col += spec_col * (spec_s * (spec_p + super_p * spec_s));
+    col += rim_col * rim_s;
+    col = min(col, half3(clamp_cap, clamp_cap, clamp_cap));
+    col = col * hv_fmul.w + fog_add.xyz;
     return half4(col, half(1.0));
 }

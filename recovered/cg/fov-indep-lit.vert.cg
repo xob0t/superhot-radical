@@ -1,5 +1,6 @@
 // Cleanroom FOV-independent forward-lit vertex program for PS Vita GXM.
 // Used for player black-crystal hands and held weapons (Black Crystal OPAQUE Always On Top FOV INDEPENDENT).
+// Precomputes unit view/half vectors and diffuse+facet base per vertex, with aligned float4 outputs.
 uniform float4 unity_ObjectToWorld[4];
 #if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
 uniform float4 unity_MatrixV[4];
@@ -10,24 +11,36 @@ uniform float4 unity_MatrixVP[4];
 #ifdef HAS_unity_WorldToObject
 uniform float4 unity_WorldToObject[4];
 #endif
+#ifdef HAS__WorldSpaceCameraPos
+uniform float3 _WorldSpaceCameraPos;
+#else
+#define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
+#endif
+#ifdef HAS__WorldSpaceLightPos0
+uniform float4 _WorldSpaceLightPos0;
+#else
+#define _WorldSpaceLightPos0 float4(0.3, 0.85, 0.4, 0.0)
+#endif
 
-void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR, float2 uv0 : TEXCOORD0,
-          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0,
-          out float3 o_wnormal : TEXCOORD1, out float3 o_wpos : TEXCOORD2,
-          out float3 o_sh : TEXCOORD3, out float4 o_color : COLOR0) {
+void main(float3 position : POSITION, float3 normal : NORMAL,
+          out float4 o_position : POSITION,
+          out float4 o_wnormal : TEXCOORD0,
+          out float4 o_v : TEXCOORD1,
+          out float4 o_hv : TEXCOORD2,
+          out float4 o_vbase : TEXCOORD3) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
     w = w + unity_ObjectToWorld[3];
 #if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
-    float4 v = unity_MatrixV[0] * w.x;
-    v = unity_MatrixV[1] * w.y + v;
-    v = unity_MatrixV[2] * w.z + v;
-    v = unity_MatrixV[3] * w.w + v;
-    float4 c = _CustomProjectionMatrix[0] * v.x;
-    c = _CustomProjectionMatrix[1] * v.y + c;
-    c = _CustomProjectionMatrix[2] * v.z + c;
-    o_position = _CustomProjectionMatrix[3] * v.w + c;
+    float4 vv = unity_MatrixV[0] * w.x;
+    vv = unity_MatrixV[1] * w.y + vv;
+    vv = unity_MatrixV[2] * w.z + vv;
+    vv = unity_MatrixV[3] * w.w + vv;
+    float4 c = _CustomProjectionMatrix[0] * vv.x;
+    c = _CustomProjectionMatrix[1] * vv.y + c;
+    c = _CustomProjectionMatrix[2] * vv.z + c;
+    o_position = _CustomProjectionMatrix[3] * vv.w + c;
 #elif defined(HAS_unity_MatrixVP)
     float4 c = unity_MatrixVP[0] * w.x;
     c = unity_MatrixVP[1] * w.y + c;
@@ -36,7 +49,7 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
 #else
     o_position = w;
 #endif
-    o_uv = float4(uv0, uv0);
+
 #ifdef HAS_unity_WorldToObject
     float3 wn = float3(dot(normal, unity_WorldToObject[0].xyz),
                        dot(normal, unity_WorldToObject[1].xyz),
@@ -46,8 +59,24 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
                 unity_ObjectToWorld[1].xyz * normal.y +
                 unity_ObjectToWorld[2].xyz * normal.z;
 #endif
-    o_wnormal = wn * rsqrt(max(dot(wn, wn), 1e-12));
-    o_wpos = w.xyz;
-    o_sh = float3(0.0, 0.0, 0.0);
-    o_color = color;
+    wn *= rsqrt(max(dot(wn, wn), 1e-12));
+
+    float3 to_eye = _WorldSpaceCameraPos - w.xyz;
+    float3 v = to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-6));
+    float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
+    float3 hv = ldir + v;
+    hv *= rsqrt(max(dot(hv, hv), 1e-12));
+
+    float ndl = saturate(dot(wn, ldir));
+    float ndv = saturate(dot(wn, v));
+    float ry = 2.0 * ndv * wn.y - v.y;
+    float facet = saturate(ry * 0.55 + 0.35);
+    float3 vbase = float3(0.025, 0.025, 0.03) +
+                   float3(0.06, 0.065, 0.075) * ndl +
+                   float3(0.11, 0.115, 0.13) * facet;
+
+    o_wnormal = float4(wn, 0.0);
+    o_v = float4(v, 0.0);
+    o_hv = float4(hv, 0.0);
+    o_vbase = float4(vbase, 0.0);
 }

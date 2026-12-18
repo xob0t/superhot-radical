@@ -1,4 +1,4 @@
-// Cleanroom lightweight ForwardAdd fragment program for PS Vita GXM (no extra texture reads).
+// Cleanroom lightweight ForwardAdd FP16 fragment program for PS Vita GXM (no extra texture reads).
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
@@ -15,14 +15,16 @@ uniform float4 _LightColor0;
 #define _LightColor0 float4(0.0, 0.0, 0.0, 1.0)
 #endif
 
-half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXCOORD2,
-           float3 sh : TEXCOORD3, half4 color : COLOR0) : COLOR {
-    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
-    float3 lvec = _WorldSpaceLightPos0.xyz - wpos * _WorldSpaceLightPos0.w;
+half4 main(half4 wnormal : TEXCOORD2,
+           float4 wpos : TEXCOORD3,
+           half4 color : COLOR0) : COLOR {
+    half3 n = wnormal.xyz;
+    float3 lvec = _WorldSpaceLightPos0.xyz - wpos.xyz * _WorldSpaceLightPos0.w;
     float d2 = max(dot(lvec, lvec), 1e-6);
-    float3 ldir = lvec * rsqrt(d2);
+    half3 ldir = (half3)(lvec * rsqrt(d2));
     half atten = (_WorldSpaceLightPos0.w > 0.5) ? (half)(1.0 / (1.0 + 0.15 * d2)) : half(1.0);
-    half ndl = (half)saturate(dot(n, ldir));
-    half3 col = (half3)_Color.rgb * color.rgb * (half3)_LightColor0.rgb * (ndl * atten);
+    half ndl = saturate(dot(n, ldir));
+    half3 tint = (half3)_Color.rgb * (half3)_LightColor0.rgb;
+    half3 col = (tint * color.rgb) * (ndl * atten);
     return half4(col, half(0.0));
 }

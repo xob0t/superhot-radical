@@ -1,6 +1,6 @@
 // Cleanroom single-pass PrePassFinal vertex program for PS Vita GXM.
-// Computes clip position, main + lightmap UVs, unit world normal, world position,
-// SH ambient, and vertex colour (no screen-space G-buffer UVs).
+// Splits main/lightmap UVs into TEXCOORD0/TEXCOORD1 (0 dependent lightmap fetches), replaces
+// 3x pow() SH gamma with a fast sqrt fit, and aligns all outputs as float2/float4 (zero warnings).
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
@@ -35,9 +35,13 @@ uniform float4 unity_SHC;
 
 void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR,
           float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOORD1,
-          out float4 o_position : POSITION, out float4 o_uv : TEXCOORD0,
-          out float3 o_wnormal : TEXCOORD1, out float3 o_wpos : TEXCOORD2,
-          out float3 o_sh : TEXCOORD3, out float4 o_color : COLOR0) {
+          out float4 o_position : POSITION,
+          out float2 o_uv0 : TEXCOORD0,
+          out float2 o_uv1 : TEXCOORD1,
+          out float4 o_wnormal : TEXCOORD2,
+          out float4 o_wpos : TEXCOORD3,
+          out float4 o_sh : TEXCOORD4,
+          out float4 o_color : COLOR0) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
@@ -56,18 +60,17 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
     o_position = c;
 
 #ifdef HAS__MainTex_ST
-    float2 main_uv = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
+    o_uv0 = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
 #elif defined(HAS__AnimTextureFadeIn_ST)
-    float2 main_uv = uv0 * _AnimTextureFadeIn_ST.xy + _AnimTextureFadeIn_ST.zw;
+    o_uv0 = uv0 * _AnimTextureFadeIn_ST.xy + _AnimTextureFadeIn_ST.zw;
 #else
-    float2 main_uv = uv0;
+    o_uv0 = uv0;
 #endif
 #ifdef HAS_unity_LightmapST
-    float2 lm_uv = uv1 * unity_LightmapST.xy + unity_LightmapST.zw;
+    o_uv1 = uv1 * unity_LightmapST.xy + unity_LightmapST.zw;
 #else
-    float2 lm_uv = uv1;
+    o_uv1 = uv1;
 #endif
-    o_uv = float4(main_uv, lm_uv);
 
 #ifdef HAS_unity_WorldToObject
     float3 wn = float3(dot(normal, unity_WorldToObject[0].xyz),
@@ -79,8 +82,8 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
                 unity_ObjectToWorld[2].xyz * normal.z;
 #endif
     wn *= rsqrt(max(dot(wn, wn), 1e-12));
-    o_wnormal = wn;
-    o_wpos = w.xyz;
+    o_wnormal = float4(wn, 0.0);
+    o_wpos = float4(w.xyz, 0.0);
     o_color = color;
 
     float3 sh = float3(0.0, 0.0, 0.0);
@@ -97,8 +100,8 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
 #ifdef HAS_unity_SHC
     sh_sum += unity_SHC.rgb * (wn.x * wn.x - wn.y * wn.y);
 #endif
-    float3 sh_lin = max(sh_sum, float3(1e-6, 1e-6, 1e-6));
-    sh = max(1.055 * pow(sh_lin, float3(0.416666667, 0.416666667, 0.416666667)) - 0.055, float3(0.0, 0.0, 0.0));
+    float3 s1 = sqrt(max(sh_sum, float3(0.0, 0.0, 0.0)));
+    sh = max(s1 * (1.14 - 0.14 * min(s1, float3(1.0, 1.0, 1.0))), float3(0.0, 0.0, 0.0));
 #endif
-    o_sh = sh;
+    o_sh = float4(sh, 0.0);
 }

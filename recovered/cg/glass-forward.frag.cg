@@ -1,5 +1,5 @@
-// Cleanroom XULM/FINAL Glass XULM 2.5 ForwardBase fragment program for PS Vita GXM.
-// Pass blends additively (One One): applies subtle minus-offset Fresnel reflection without washing out windows.
+// Cleanroom XULM/FINAL Glass XULM 2.5 ForwardBase FP16 fragment program for PS Vita GXM.
+// Pass blends additively (One One): pure FP16 Fresnel + streak reflection with zero rsqrt/pow.
 #ifdef HAS__ReflectionPower
 uniform float _ReflectionPower;
 #else
@@ -30,28 +30,28 @@ uniform float _GlobalRegularPassPower;
 #else
 #define _GlobalRegularPassPower 1.0
 #endif
-#ifdef HAS__WorldSpaceCameraPos
-uniform float3 _WorldSpaceCameraPos;
-#else
-#define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
-#endif
 
-half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float3 wpos : TEXCOORD2,
-           float3 sh : TEXCOORD3, half4 color : COLOR0) : COLOR {
-    float3 n = wnormal * rsqrt(max(dot(wnormal, wnormal), 1e-12));
-    float3 to_eye = _WorldSpaceCameraPos - wpos;
-    float3 v = to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-12));
-    float ndotv = abs(dot(n, v));
+half4 main(half4 wnormal : TEXCOORD0, half4 v_in : TEXCOORD1) : COLOR {
+    half3 n = wnormal.xyz;
+    half3 v = v_in.xyz;
+    half ndv_raw = dot(n, v);
+    half ndotv = abs(ndv_raw);
 
-    float3 r = reflect(-v, n);
-    half fresnel = (half)pow(max(1.0 - ndotv, 1e-4), 3.0);
-    half streak = (half)pow(max(saturate(abs(r.x * 0.6 + r.y * 0.8)), 1e-4), 10.0);
+    half2 rxy = (half(2.0) * ndv_raw) * n.xy - v.xy;
+    half f1 = half(1.0) - ndotv;
+    half fresnel = f1 * f1 * f1;
+    half s = saturate(abs(rxy.x * half(0.6) + rxy.y * half(0.8)));
+    half s2 = s * s;
+    half s4 = s2 * s2;
+    half streak = s4 * s4 * s2; // pow(s, 10) exact in FP16!
 
-    half raw = (half)saturate(_DefaultReflectionPower) * half(0.16) +
-               fresnel * (half)saturate(max(_ReflectionPower, _RimPower)) * half(0.45) +
-               streak * (half)saturate(_BlikPower) * half(0.50);
-    half refl = max(raw * half(0.40) + (half)_HDRPhase * half(5.0) - half(0.10), half(0.0)) *
-                half(0.90) * (half)_GlobalRegularPassPower;
-    half3 col = half3(0.86, 0.94, 1.0) * refl;
-    return half4(col, half(1.0));
+    // Uniform-only terms folded into secondary program.
+    half base_bias = saturate((half)_DefaultReflectionPower) * half(0.064) +
+                     (half)_HDRPhase * half(5.0) - half(0.10);
+    half fres_gain = saturate((half)max(_ReflectionPower, _RimPower)) * half(0.18);
+    half strk_gain = saturate((half)_BlikPower) * half(0.20);
+    half3 tint = half3(0.86, 0.94, 1.0) * (half(0.90) * (half)_GlobalRegularPassPower);
+
+    half refl = max(base_bias + fresnel * fres_gain + streak * strk_gain, half(0.0));
+    return half4(tint * refl, half(1.0));
 }

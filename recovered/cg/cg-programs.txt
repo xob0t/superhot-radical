@@ -45,19 +45,19 @@ program	XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	1	-	co
 program	XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	0	-	prepass-base.vert.cg	prepass-base.frag.cg
 program	XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	1	-	concrete-final.vert.cg	concrete-final.frag.cg
 program	XULM/Concrete Cutout 0.2	0	-	prepass-base.vert.cg	prepass-base-cutout.frag.cg
-program	XULM/Concrete Cutout 0.2	1	-	concrete-final.vert.cg	concrete-cutout-final.frag.cg
+program	XULM/Concrete Cutout 0.2	1	-	concrete-cutout-final.vert.cg	concrete-cutout-final.frag.cg
 program	XULM/Concrete AlphaBlend 0.2	0	-	forward-lit.vert.cg	concrete-alpha.frag.cg
 program	XULM/Concrete AlphaBlend 0.2	1	-	forward-lit.vert.cg	forward-add.frag.cg
 
 # --- Crystal Enemies, Weapons, Glass & Player Hands ---
 program	XULM/Generic Crystal 0.8 postbeta	0	-	prepass-base.vert.cg	prepass-base.frag.cg
-program	XULM/Generic Crystal 0.8 postbeta	1	-	prepass-final.vert.cg	crystal-final.frag.cg
+program	XULM/Generic Crystal 0.8 postbeta	1	-	crystal-final.vert.cg	crystal-final.frag.cg
 program	XULM/Generic Crystal 0.8 fovindepepndent	0	-	fov-indep-base.vert.cg	prepass-base.frag.cg
 program	XULM/Generic Crystal 0.8 fovindepepndent	1	-	fov-indep-final.vert.cg	crystal-final.frag.cg
-program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	1	-	forward-lit.vert.cg	glass-forward.frag.cg
+program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	1	-	glass.vert.cg	glass-forward.frag.cg
 program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	2	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	3	-	prepass-base.vert.cg	prepass-base.frag.cg
-program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	4	-	prepass-final.vert.cg	glass-final.frag.cg
+program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	4	-	glass.vert.cg	glass-final.frag.cg
 program	XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT	0	-	fov-indep-pos.vert.cg	transparent-zero.frag.cg
 program	XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT	1	-	fov-indep-lit.vert.cg	black-crystal.frag.cg
 program	XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT	2	-	fov-indep-pos.vert.cg	transparent-zero.frag.cg
@@ -81,9 +81,9 @@ program	Skybox/Procedural	0	-	skybox.vert.cg	skybox-procedural.frag.cg
 
 # --- Shatter Particles & Dogball Effects ---
 program	XULM/EnemyBallsParticles 0.3	0	-	prepass-base.vert.cg	prepass-base-cutout.frag.cg
-program	XULM/EnemyBallsParticles 0.3	1	-	prepass-final.vert.cg	particle-crystal-final.frag.cg
+program	XULM/EnemyBallsParticles 0.3	1	-	particle-crystal-final.vert.cg	particle-crystal-final.frag.cg
 program	XULM/DogBallsParticles 0.5	0	-	prepass-base.vert.cg	prepass-base-cutout.frag.cg
-program	XULM/DogBallsParticles 0.5	1	-	prepass-final.vert.cg	particle-crystal-final.frag.cg
+program	XULM/DogBallsParticles 0.5	1	-	particle-crystal-final.vert.cg	particle-crystal-final.frag.cg
 program	XULM/Dogball - animated 0.1b pod eksplozje też	0	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	XULM/Dogball - animated 0.1b pod eksplozje też	1	-	unlit-tex-vcolor.vert.cg	dogball-anim.frag.cg
 program	XULM/Dogball - animated 0.1b pod eksplozje też	2	-	pos-only.vert.cg	transparent-zero.frag.cg
@@ -109,7 +109,7 @@ program	ProBuilder/UnlitVertexColor	0	-	unlit-vcolor.vert.cg	vcolor.frag.cg
 program	SUPERHOT/Phong	0	-	forward-lit.vert.cg	phong-fwd.frag.cg
 program	SUPERHOT/Phong	1	-	forward-lit.vert.cg	forward-add.frag.cg
 program	SUPERHOT/Phong	2	-	prepass-base.vert.cg	prepass-base.frag.cg
-program	SUPERHOT/Phong	3	-	prepass-final.vert.cg	phong-final.frag.cg
+program	SUPERHOT/Phong	3	-	phong-final.vert.cg	phong-final.frag.cg
 program	SUPERHOT/Transparency/Katana Trail (first pass)	0	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	SUPERHOT/Transparency/Katana Trail (first pass)	2	-	unlit-tex-vcolor.vert.cg	katana-trail.frag.cg
 program	SUPERHOT/Transparency/Katana Trail (first pass)	3	-	pos-only.vert.cg	transparent-zero.frag.cg
@@ -128,9 +128,9 @@ program	XULM/Unlit 2-sided	0	-	pos-only.vert.cg	unlit-color.frag.cg
 program	Unlit/Transparent ZWrite	0	-	blit.vert.cg	post-copy.frag.cg
 program	Legacy Shaders/Diffuse	2	-	prepass-base.vert.cg	prepass-base.frag.cg
 program	Legacy Shaders/Diffuse	3	-	prepass-final.vert.cg	legacy-diffuse-final.frag.cg
-program	Legacy Shaders/Transparent/Cutout/Diffuse	0	-	forward-lit.vert.cg	standard-fwd.frag.cg
+program	Legacy Shaders/Transparent/Cutout/Diffuse	0	-	forward-lit.vert.cg	legacy-cutout-final.frag.cg
 program	Legacy Shaders/Transparent/Cutout/Diffuse	1	-	forward-lit.vert.cg	forward-add.frag.cg
 program	Legacy Shaders/Transparent/Cutout/Diffuse	2	-	prepass-base.vert.cg	prepass-base-cutout.frag.cg
 program	Legacy Shaders/Transparent/Cutout/Diffuse	3	-	prepass-final.vert.cg	legacy-cutout-final.frag.cg
-program	Standard	0	-	forward-lit.vert.cg	standard-fwd.frag.cg
+program	Standard	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
 program	Standard	1	-	forward-lit.vert.cg	forward-add.frag.cg

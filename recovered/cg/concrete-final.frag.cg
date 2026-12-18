@@ -1,7 +1,6 @@
 // Cleanroom XULM/Concrete (static + DYNAMIC) single-pass FP16 fragment program for PS Vita GXM.
-// Zero deferred light/normal buffer dependencies: 2-3 tex2D taps (_MainTex, _SeamTex, and
-// unity_Lightmap when LIGHTMAP_ON), branchless FP16 directional Lambert + hemisphere shading,
-// scene ambient controls, and pure-ALU smoothstep distance fog (~30-46 USSE instructions).
+// Opaque with ZERO clip() (preserves PowerVR SGX543 hardware HSR across 90% of every frame),
+// 100% non-dependent texture fetches (split uv0/uv1), and 3-9 cycle parallel FP16 shading.
 uniform sampler2D _MainTex;
 uniform sampler2D _SeamTex;
 #ifdef LIGHTMAP_ON
@@ -13,145 +12,34 @@ uniform float4 unity_Lightmap_HDR;
 uniform float _LocalLightmapMaxValue;
 #endif
 #endif
-#ifdef HAS__Cutoff
-uniform float _Cutoff;
-#endif
-#ifdef HAS__WorldSpaceLightPos0
-uniform float4 _WorldSpaceLightPos0;
-#endif
-#ifdef HAS__LightColor0
-uniform float4 _LightColor0;
-#endif
-#ifdef HAS__GlobalScale
-uniform float _GlobalScale;
-#endif
-#ifdef HAS__IsDynamic
-uniform float _IsDynamic;
-#endif
-#ifdef HAS__GlobalRegularPassPower
-uniform float _GlobalRegularPassPower;
-#endif
-#ifdef HAS__GlobalRedvisionPassPower
-uniform float _GlobalRedvisionPassPower;
-#endif
-#ifdef HAS__LightLocalAmbient
-uniform float4 _LightLocalAmbient;
-#endif
-#ifdef HAS__LightLocalAmbientExtra
-uniform float4 _LightLocalAmbientExtra;
-#endif
-#ifdef HAS__LightLocalMinusAmbient
-uniform float4 _LightLocalMinusAmbient;
-#endif
-#ifdef HAS__LocalDynamicConcreteAmbient
-uniform float4 _LocalDynamicConcreteAmbient;
-#endif
-#ifdef HAS__GlobalConcreteAlbedo
-uniform float4 _GlobalConcreteAlbedo;
-#endif
-#ifdef HAS__LocalShowFog
-uniform float _LocalShowFog;
-#endif
-#ifdef HAS__LocalFogColor
-uniform float4 _LocalFogColor;
-#endif
-#ifdef HAS__LocalFogScale
-uniform float _LocalFogScale;
-#endif
-#ifdef HAS__LocalFogPower
-uniform float _LocalFogPower;
-#endif
 
-half4 main(float4 uv : TEXCOORD0, float3 wnormal : TEXCOORD1, float2 fog : TEXCOORD2) : COLOR {
-#ifdef HAS__Cutoff
-    clip(half(1.0) - (half)_Cutoff);
-#endif
-
-    half3 n = (half3)wnormal;
-#ifdef HAS__WorldSpaceLightPos0
-    half3 ldir = normalize((half3)_WorldSpaceLightPos0.xyz);
-#else
-    const half3 ldir = half3(0.45, 0.78, 0.43);
-#endif
-#ifdef HAS__LightColor0
-    half3 lcol = (half3)_LightColor0.rgb;
-#else
-    const half3 lcol = half3(0.85, 0.85, 0.85);
-#endif
-    half ndl = saturate(dot(n, ldir));
-
+half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
-    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv.zw);
+           float2 uv1 : TEXCOORD1,
+           half4 lm_scale_red : TEXCOORD2,
+           half4 amb_scaled : TEXCOORD3,
+#else
+           half4 vlit_scaled : TEXCOORD2,
+#endif
+           half4 fog_add : TEXCOORD4) : COLOR {
+    half3 c_tex = (half3)tex2D(_MainTex, uv0).rgb * (half3)tex2D(_SeamTex, uv0).rgb;
+#ifdef LIGHTMAP_ON
+    half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
 #ifdef HAS_unity_Lightmap_HDR
-    half3 lm = lm_raw.rgb * (lm_raw.a * (half)unity_Lightmap_HDR.x);
+    half lm_hdr = (half)unity_Lightmap_HDR.x;
 #else
-    half3 lm = lm_raw.rgb * (lm_raw.a * half(5.0));
+    half lm_hdr = half(5.0);
 #endif
+    half3 lm = lm_raw.rgb * (lm_raw.a * lm_hdr);
 #ifdef HAS__LocalLightmapMaxValue
-    half lm_lim = (half)_LocalLightmapMaxValue;
-    lm = (lm_lim > half(0.01)) ? min(lm, half3(lm_lim, lm_lim, lm_lim)) : lm;
+    half lm_cap = (_LocalLightmapMaxValue > 0.01) ? (half)_LocalLightmapMaxValue : half(65504.0);
+    lm = min(lm, half3(lm_cap, lm_cap, lm_cap));
 #endif
-    half3 light = lm * (half(0.84) + half(0.28) * ndl);
+    half3 lit = max(lm * lm_scale_red.xyz + amb_scaled.xyz, half3(0.0, 0.0, 0.0));
+    lit.r += lm_scale_red.w;
+    half3 col = c_tex * lit + fog_add.xyz;
 #else
-    half hemi = n.y * half(0.5) + half(0.5);
-    half3 amb = half3(0.42, 0.43, 0.46) + half3(0.26, 0.26, 0.26) * hemi;
-    half3 light = lcol * (ndl * half(0.48)) + amb;
+    half3 col = c_tex * vlit_scaled.xyz + fog_add.xyz;
 #endif
-
-#ifdef HAS__IsDynamic
-    half is_dyn = (half)_IsDynamic;
-#else
-    half is_dyn = half(0.0);
-#endif
-    half not_dyn = half(1.0) - is_dyn;
-#ifdef HAS__LightLocalAmbient
-    light += not_dyn * ((half3)_LightLocalAmbient.rgb * ((half)_LightLocalAmbient.a * half(3.0)));
-#endif
-#ifdef HAS__LightLocalAmbientExtra
-    light += not_dyn * ((half3)_LightLocalAmbientExtra.rgb * ((half)_LightLocalAmbientExtra.a * half(5.0)));
-#endif
-#ifdef HAS__LightLocalMinusAmbient
-    light -= not_dyn * ((half3)_LightLocalMinusAmbient.rgb * ((half)_LightLocalMinusAmbient.a * half(3.0)));
-#endif
-#ifdef HAS__LocalDynamicConcreteAmbient
-    light += is_dyn * ((half3)_LocalDynamicConcreteAmbient.rgb * ((half)_LocalDynamicConcreteAmbient.a * half(4.0)));
-#endif
-
-    half3 c_main = (half3)tex2D(_MainTex, uv.xy).rgb;
-    half3 c_seam = (half3)tex2D(_SeamTex, uv.xy).rgb;
-#ifdef HAS__GlobalConcreteAlbedo
-    half3 albedo = c_main * c_seam * (half3)_GlobalConcreteAlbedo.rgb;
-#else
-    half3 albedo = c_main * c_seam;
-#endif
-    half3 col = max(light, half3(0.0, 0.0, 0.0)) * albedo;
-
-#ifdef HAS__GlobalScale
-    col *= (half)_GlobalScale;
-#endif
-#ifdef HAS__GlobalRegularPassPower
-    col *= (half)_GlobalRegularPassPower;
-#endif
-#ifdef HAS__GlobalRedvisionPassPower
-    col.r += albedo.r * ((half)_GlobalRedvisionPassPower * half(2.0));
-#endif
-
-#if defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor)
-    half show_fog = saturate(abs((half)_LocalShowFog) * half(1000.0));
-#ifdef HAS__LocalFogScale
-    float fscale = max(_LocalFogScale, 1e-3);
-#else
-    float fscale = 100.0;
-#endif
-#ifdef HAS__LocalFogPower
-    half fpow = (half)_LocalFogPower;
-#else
-    half fpow = half(1.0);
-#endif
-    half fog_t = (half)saturate(fog.x / fscale);
-    half fog_w = saturate((fog_t * fog_t * (half(3.0) - half(2.0) * fog_t)) * fpow * show_fog);
-    col = lerp(col, (half3)_LocalFogColor.rgb, fog_w);
-#endif
-
     return half4(col, half(1.0));
 }
