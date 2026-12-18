@@ -20,6 +20,15 @@
 //   - Dirty-gates UICamera + AsciiText rendering when static ASCII HUD/tutorial text is unchanged
 //     across frames: keeps BlitSHGUI compositing the persistent MenuTexture RT while disabling
 //     UICamera for 0.00 ms UICamera + ascii GPU cost (override: SUPERHOT_VITA_CACHE_UI=0).
+//   - Enables direct-to-backbuffer rendering on StandardCamera during normal 3D gameplay
+//     (override: SUPERHOT_VITA_DIRECT_BB=0): suppresses Vignette, Subtitle, and BlitSHGUI
+//     OnRenderImage passes so StandardCamera renders with effects == 0 straight to the native
+//     960x544 hardware backbuffer (zero temp RT, zero GXM scene switches, zero post-process blits),
+//     then draws on-chip alpha-blended overlays (procedural 64x64 vignette, 1x32 subtitle band,
+//     cached MenuTexture HUD) inside VitaDirectOverlay.OnPostRender() while the backbuffer is
+//     still bound. Automatically falls back to the original OnRenderImage stack whenever any
+//     other image effect, distortion/color-override/kaszeta uniform, non-standard vignette/subtitle
+//     texture, or 2D menu scene (SHMenu/PCFirst) is active.
 //   - Switches QualitySettings.vSyncCount dynamically on Vita: vSyncCount=1 (60 FPS) in 2D menu
 //     scenes (PCFirst/SHMenu) and vSyncCount=2 (locked 30 FPS) in 3D gameplay scenes
 //     (overrides: SUPERHOT_VITA_VSYNC=0..4|auto, RADICAL_VSYNC).
@@ -32,6 +41,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.Reflection;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
@@ -47,6 +57,48 @@ namespace SHCompat
         static bool s_Enabled;
         static bool s_SkipEmptyUI = true;
         static bool s_CacheStaticUI = true;
+        static bool s_DirectBBEnabled = true;
+
+        // Direct-to-backbuffer state (StandardCamera with effects == 0 + on-chip OnPostRender overlays).
+        struct DirectVignetteEntry
+        {
+            public Behaviour Comp;
+            public bool IsStandard;
+            public float Power;
+        }
+
+        struct DirectSubtitleEntry
+        {
+            public Behaviour Comp;
+            public bool IsStandard;
+            public float Power;
+            public float UpPower;
+            public float DownPower;
+            public float UpRange;
+            public float DownRange;
+        }
+
+        static readonly List<DirectVignetteEntry> s_VignetteEntries = new List<DirectVignetteEntry>();
+        static readonly List<DirectSubtitleEntry> s_SubtitleEntries = new List<DirectSubtitleEntry>();
+        static int s_DirectBBRegistryVersion;
+
+        static bool s_DirectBBActive;
+        static bool s_DirectBBLogged;
+        static Camera s_DirectBBCamera;
+        static VitaDirectOverlay s_DirectBBOverlay;
+        static bool s_DirectBBHasAnyUI;
+
+        static Behaviour s_PrimaryVignetteBehaviour;
+        static Behaviour s_PrimarySubtitleBehaviour;
+        static Behaviour s_PrimaryBlitBehaviour;
+        static float s_VignettePower;
+        static float s_SubtitlePower;
+        static float s_SubtitleUpPower;
+        static float s_SubtitleDownPower;
+        static float s_SubtitleUpRange = 1f;
+        static float s_SubtitleDownRange = 1f;
+        static bool s_BlitHasSpecialGuiEffect;
+        static float s_BlitOverlayMode;
 
         // Dynamic Vita vSyncCount config (auto: 1 in SHMenu/PCFirst, 2 in 3D gameplay;
         // overridable via RADICAL_VSYNC or SUPERHOT_VITA_VSYNC=0..4).
@@ -165,10 +217,26 @@ namespace SHCompat
                 else if (cacheUiEnv == "1")
                     s_CacheStaticUI = true;
 
+                string directBbEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_DIRECT_BB");
+                if (directBbEnv == "0")
+                    s_DirectBBEnabled = false;
+                else if (directBbEnv == "1")
+                    s_DirectBBEnabled = true;
+
                 if (s_Enabled)
-                    Debug.Log("SHCompat.VitaPostFX: Vita post-FX cuts and 960x544 UI RT enabled");
+                    Debug.Log("SHCompat.VitaPostFX: Vita post-FX cuts and 960x544 UI RT enabled (directBB=" + s_DirectBBEnabled + ")");
             }
             return s_Enabled;
+        }
+
+        public static bool DirectBBEnabled()
+        {
+            return Enabled() && s_DirectBBEnabled;
+        }
+
+        public static bool IsDirectBBActive()
+        {
+            return s_DirectBBActive;
         }
 
         public static int MenuRTWidth()
@@ -224,6 +292,8 @@ namespace SHCompat
                 return 4;
             if (string.Equals(n, "XULM/postprocess/Gamma", StringComparison.Ordinal))
                 return 5;
+            if (string.Equals(n, "XULM/postprocess/Vignette from mask", StringComparison.Ordinal))
+                return 6;
             return 0;
         }
 
@@ -245,6 +315,170 @@ namespace SHCompat
                     return;
             }
             s_BlitSHGUIs.Add(component);
+            s_DirectBBRegistryVersion++;
+        }
+
+        public static void RegisterVignetteEffect(Behaviour component, Texture maskTex, Texture gradTex, float power)
+        {
+            if (component == null)
+                return;
+            bool stdMask = maskTex == null ||
+                           string.Equals(maskTex.name, "vignettteMask", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(maskTex.name, "VignetteMask", StringComparison.OrdinalIgnoreCase);
+            bool stdGrad = gradTex == null ||
+                           string.Equals(gradTex.name, "vignetteGradient", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(gradTex.name, "summaryGradient", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(gradTex.name, "gradientBW", StringComparison.OrdinalIgnoreCase);
+            bool isStd = stdMask && stdGrad;
+            for (int i = 0; i < s_VignetteEntries.Count; i++)
+            {
+                if (s_VignetteEntries[i].Comp == component)
+                {
+                    DirectVignetteEntry e = s_VignetteEntries[i];
+                    e.IsStandard = isStd;
+                    e.Power = power;
+                    s_VignetteEntries[i] = e;
+                    if (component == s_PrimaryVignetteBehaviour)
+                        s_VignettePower = power;
+                    return;
+                }
+            }
+            s_VignetteEntries.Add(new DirectVignetteEntry
+            {
+                Comp = component,
+                IsStandard = isStd,
+                Power = power,
+            });
+            s_DirectBBRegistryVersion++;
+        }
+
+        public static void RegisterSubtitleEffect(
+            Behaviour component,
+            Texture maskTex,
+            Texture gradTex,
+            float power,
+            float upPower,
+            float downPower,
+            float upRange,
+            float downRange)
+        {
+            if (component == null)
+                return;
+            bool stdMask = maskTex == null || string.Equals(maskTex.name, "sciemnianieSubtitleMask", StringComparison.OrdinalIgnoreCase);
+            string gname = gradTex != null ? gradTex.name : null;
+            bool stdGrad = string.IsNullOrEmpty(gname) ||
+                           string.Equals(gname, "vignetteGradient", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(gname, "summaryGradient", StringComparison.OrdinalIgnoreCase) ||
+                           string.Equals(gname, "gradientBW", StringComparison.OrdinalIgnoreCase);
+            bool isStd = stdMask && stdGrad;
+            for (int i = 0; i < s_SubtitleEntries.Count; i++)
+            {
+                if (s_SubtitleEntries[i].Comp == component)
+                {
+                    DirectSubtitleEntry e = s_SubtitleEntries[i];
+                    e.IsStandard = isStd;
+                    e.Power = power;
+                    e.UpPower = upPower;
+                    e.DownPower = downPower;
+                    e.UpRange = upRange;
+                    e.DownRange = downRange;
+                    s_SubtitleEntries[i] = e;
+                    if (component == s_PrimarySubtitleBehaviour)
+                    {
+                        s_SubtitlePower = power;
+                        s_SubtitleUpPower = upPower;
+                        s_SubtitleDownPower = downPower;
+                        s_SubtitleUpRange = upRange;
+                        s_SubtitleDownRange = downRange;
+                    }
+                    return;
+                }
+            }
+            s_SubtitleEntries.Add(new DirectSubtitleEntry
+            {
+                Comp = component,
+                IsStandard = isStd,
+                Power = power,
+                UpPower = upPower,
+                DownPower = downPower,
+                UpRange = upRange,
+                DownRange = downRange,
+            });
+            s_DirectBBRegistryVersion++;
+        }
+
+        public static bool ShouldSuppressForDirectBB(Behaviour component)
+        {
+            if (!s_DirectBBActive || component == null)
+                return false;
+            return component == s_PrimaryVignetteBehaviour ||
+                   component == s_PrimarySubtitleBehaviour ||
+                   component == s_PrimaryBlitBehaviour;
+        }
+
+        public static bool EvaluateVignetteEffect(Behaviour component, float power)
+        {
+            bool active = Math.Abs(power) > 0.0001f;
+            if (component != null && component == s_PrimaryVignetteBehaviour)
+            {
+                s_VignettePower = power;
+                if (s_DirectBBActive)
+                    return false;
+            }
+            else if (component != null)
+            {
+                for (int i = 0; i < s_VignetteEntries.Count; i++)
+                {
+                    if (s_VignetteEntries[i].Comp == component)
+                    {
+                        DirectVignetteEntry e = s_VignetteEntries[i];
+                        e.Power = power;
+                        s_VignetteEntries[i] = e;
+                        break;
+                    }
+                }
+            }
+            return active;
+        }
+
+        public static bool EvaluateSubtitleEffect(
+            Behaviour component,
+            float power,
+            float upPower,
+            float downPower,
+            float upRange,
+            float downRange)
+        {
+            bool active = Math.Abs(power) > 0.0001f &&
+                          (Math.Abs(upPower) > 0.0001f || Math.Abs(downPower) > 0.0001f);
+            if (component != null && component == s_PrimarySubtitleBehaviour)
+            {
+                s_SubtitlePower = power;
+                s_SubtitleUpPower = upPower;
+                s_SubtitleDownPower = downPower;
+                s_SubtitleUpRange = upRange;
+                s_SubtitleDownRange = downRange;
+                if (s_DirectBBActive)
+                    return false;
+            }
+            else if (component != null)
+            {
+                for (int i = 0; i < s_SubtitleEntries.Count; i++)
+                {
+                    if (s_SubtitleEntries[i].Comp == component)
+                    {
+                        DirectSubtitleEntry e = s_SubtitleEntries[i];
+                        e.Power = power;
+                        e.UpPower = upPower;
+                        e.DownPower = downPower;
+                        e.UpRange = upRange;
+                        e.DownRange = downRange;
+                        s_SubtitleEntries[i] = e;
+                        break;
+                    }
+                }
+            }
+            return active;
         }
 
         public static bool IsBlitSHGUINeeded(
@@ -255,6 +489,21 @@ namespace SHCompat
             float guiX,
             float guiY)
         {
+            return IsBlitSHGUINeeded(component, scaleFactor, fishX, fishY, guiX, guiY, 0f, 0f, 0f, 0f);
+        }
+
+        public static bool IsBlitSHGUINeeded(
+            Behaviour component,
+            float scaleFactor,
+            float fishX,
+            float fishY,
+            float guiX,
+            float guiY,
+            float mosaicX,
+            float mosaicY,
+            float overrideRed,
+            float overlayMode)
+        {
             RegisterBlitSHGUI(component);
             if (!Enabled() || !s_SkipEmptyUI)
                 return true;
@@ -263,6 +512,24 @@ namespace SHCompat
             float scale = 1.0f + Math.Abs(scaleFactor);
             s_BlitMaxCenteredX = 0.55f * scale + Math.Abs(guiX) + 0.35f * Math.Abs(fishY);
             s_BlitMaxCenteredY = 0.55f * scale + Math.Abs(guiY) + 0.35f * Math.Abs(fishX);
+
+            if (component == s_PrimaryBlitBehaviour || s_PrimaryBlitBehaviour == null)
+            {
+                s_BlitOverlayMode = overlayMode;
+                // In blit-shgui.frag.cg, _MainTex (3D scene) is always sampled at undistorted UV;
+                // only kaszeta letterbox masks _MainTex. The remaining uniforms distort/tint _MenuTex
+                // only (and _FishEyeIntensityX/Y carry a small resting CRT bend ~0.08..0.10 in normal
+                // gameplay), so only strong GUI distortion/mosaic/red-override requires BlitSHGUI when UI is visible.
+                s_BlitHasSpecialGuiEffect =
+                    Math.Abs(scaleFactor) > 0.05f ||
+                    (Math.Abs(fishX) + Math.Abs(fishY)) > 0.25f ||
+                    (mosaicX + mosaicY) > 0.005f ||
+                    Math.Abs(overrideRed) > 0.01f;
+            }
+
+            if (s_DirectBBActive && component == s_PrimaryBlitBehaviour &&
+                !IsKaszetaOrTransformActive() && !(s_DirectBBHasAnyUI && s_BlitHasSpecialGuiEffect))
+                return false;
 
             return ComputeBlitSHGUINeeded();
         }
@@ -911,6 +1178,11 @@ namespace SHCompat
                 }
             }
 
+            s_DirectBBHasAnyUI = hasAnyUI;
+            EnsureDirectOverlayAttached(activeScene);
+            if (s_DirectBBOverlay != null)
+                s_DirectBBOverlay.SyncInLateUpdate();
+
             bool needBlit = hasAnyUI || IsKaszetaOrTransformActive();
             for (int i = s_BlitSHGUIs.Count - 1; i >= 0; i--)
             {
@@ -920,9 +1192,152 @@ namespace SHCompat
                     s_BlitSHGUIs.RemoveAt(i);
                     continue;
                 }
-                if (b.gameObject.activeInHierarchy && b.enabled != needBlit)
-                    b.enabled = needBlit;
+                bool wantEnabled = needBlit && !(s_DirectBBActive && b == s_PrimaryBlitBehaviour &&
+                    !IsKaszetaOrTransformActive() && !(hasAnyUI && s_BlitHasSpecialGuiEffect));
+                if (b.gameObject.activeInHierarchy && b.enabled != wantEnabled)
+                    b.enabled = wantEnabled;
             }
+        }
+
+        internal static void EnsureDirectOverlayAttached(Scene activeScene)
+        {
+            if (!DirectBBEnabled())
+            {
+                s_DirectBBActive = false;
+                return;
+            }
+            CameraManager cm = CameraManager.Instance;
+            Camera stdCam = cm != null ? cm.StandardCamera : null;
+            if (stdCam == null)
+            {
+                s_DirectBBActive = false;
+                return;
+            }
+            if (stdCam != s_DirectBBCamera || s_DirectBBOverlay == null)
+            {
+                s_DirectBBCamera = stdCam;
+                s_DirectBBOverlay = stdCam.GetComponent<VitaDirectOverlay>();
+                if (s_DirectBBOverlay == null)
+                    s_DirectBBOverlay = stdCam.gameObject.AddComponent<VitaDirectOverlay>();
+                s_DirectBBOverlay.BindCamera(stdCam);
+            }
+        }
+
+        internal static bool IsDirectBBOverlayReadyForScene()
+        {
+            if (!DirectBBEnabled())
+                return false;
+            Scene activeScene = SceneManager.GetActiveScene();
+            if (IsMenuSceneName(activeScene.name))
+                return false;
+            if (IsKaszetaOrTransformActive())
+                return false;
+            if (s_DirectBBHasAnyUI && s_BlitHasSpecialGuiEffect)
+                return false;
+            return true;
+        }
+
+        internal static void SetDirectBBActiveState(bool active, Camera cam)
+        {
+            s_DirectBBActive = active;
+            if (active && !s_DirectBBLogged)
+            {
+                s_DirectBBLogged = true;
+                Debug.Log("SHCompat.VitaPostFX: direct-to-backbuffer active on '" +
+                          (cam != null ? cam.name : "?") + "' (effects=0, on-chip overlays)");
+            }
+        }
+
+        internal static int DirectBBRegistryVersion() { return s_DirectBBRegistryVersion; }
+
+        internal static void BindDirectBBCameraEffects(Behaviour vignette, Behaviour subtitle, Behaviour blit)
+        {
+            s_PrimaryVignetteBehaviour = vignette;
+            s_PrimarySubtitleBehaviour = subtitle;
+            s_PrimaryBlitBehaviour = blit;
+
+            s_VignettePower = 0f;
+            if (vignette != null)
+            {
+                for (int i = 0; i < s_VignetteEntries.Count; i++)
+                {
+                    if (s_VignetteEntries[i].Comp == vignette)
+                    {
+                        s_VignettePower = s_VignetteEntries[i].Power;
+                        break;
+                    }
+                }
+            }
+
+            s_SubtitlePower = 0f;
+            s_SubtitleUpPower = 0f;
+            s_SubtitleDownPower = 0f;
+            s_SubtitleUpRange = 1f;
+            s_SubtitleDownRange = 1f;
+            if (subtitle != null)
+            {
+                for (int i = 0; i < s_SubtitleEntries.Count; i++)
+                {
+                    if (s_SubtitleEntries[i].Comp == subtitle)
+                    {
+                        DirectSubtitleEntry e = s_SubtitleEntries[i];
+                        s_SubtitlePower = e.Power;
+                        s_SubtitleUpPower = e.UpPower;
+                        s_SubtitleDownPower = e.DownPower;
+                        s_SubtitleUpRange = e.UpRange;
+                        s_SubtitleDownRange = e.DownRange;
+                        break;
+                    }
+                }
+            }
+        }
+
+        internal static bool IsStandardVignette(Behaviour b)
+        {
+            for (int i = 0; i < s_VignetteEntries.Count; i++)
+            {
+                if (s_VignetteEntries[i].Comp == b)
+                    return s_VignetteEntries[i].IsStandard;
+            }
+            return false;
+        }
+
+        internal static bool IsStandardSubtitle(Behaviour b)
+        {
+            for (int i = 0; i < s_SubtitleEntries.Count; i++)
+            {
+                if (s_SubtitleEntries[i].Comp == b)
+                    return s_SubtitleEntries[i].IsStandard;
+            }
+            return false;
+        }
+
+        internal static Behaviour GetVignetteBehaviour() { return s_PrimaryVignetteBehaviour; }
+        internal static Behaviour GetSubtitleBehaviour() { return s_PrimarySubtitleBehaviour; }
+        internal static Behaviour GetPrimaryBlitBehaviour() { return s_PrimaryBlitBehaviour; }
+
+        internal static float GetVignettePower() { return s_VignettePower; }
+        internal static float GetSubtitlePower() { return s_SubtitlePower; }
+        internal static float GetSubtitleUpPower() { return s_SubtitleUpPower; }
+        internal static float GetSubtitleDownPower() { return s_SubtitleDownPower; }
+        internal static float GetSubtitleUpRange() { return s_SubtitleUpRange; }
+        internal static float GetSubtitleDownRange() { return s_SubtitleDownRange; }
+        internal static bool HasAnyUIForDirectBB() { return s_DirectBBHasAnyUI; }
+        internal static bool WantVignetteFallback() { return s_PrimaryVignetteBehaviour != null && Math.Abs(s_VignettePower) > 0.0001f; }
+        internal static bool WantSubtitleFallback()
+        {
+            return s_PrimarySubtitleBehaviour != null && Math.Abs(s_SubtitlePower) > 0.0001f &&
+                   (Math.Abs(s_SubtitleUpPower) > 0.0001f || Math.Abs(s_SubtitleDownPower) > 0.0001f);
+        }
+        internal static bool WantBlitFallback() { return s_DirectBBHasAnyUI || IsKaszetaOrTransformActive(); }
+        internal static bool IsRegisteredBlitSHGUI(Behaviour b)
+        {
+            for (int i = 0; i < s_BlitSHGUIs.Count; i++)
+            {
+                if (s_BlitSHGUIs[i] == b)
+                    return true;
+            }
+            return false;
         }
 
         static bool ComputeBlitSHGUINeeded()
@@ -1014,12 +1429,31 @@ namespace SHCompat
             s_CachedUptitleRend = null;
             s_BlitMaxCenteredX = 0.55f;
             s_BlitMaxCenteredY = 0.55f;
+            s_DirectBBActive = false;
+            s_DirectBBCamera = null;
+            s_DirectBBOverlay = null;
+            s_DirectBBHasAnyUI = false;
+            s_PrimaryVignetteBehaviour = null;
+            s_PrimarySubtitleBehaviour = null;
+            s_PrimaryBlitBehaviour = null;
+            s_BlitHasSpecialGuiEffect = false;
+            s_BlitOverlayMode = 0f;
 
-            // Prune destroyed BlitSHGUI references from previous scenes.
+            // Prune destroyed effect references from previous scenes (keep live newly-awoken ones).
             for (int i = s_BlitSHGUIs.Count - 1; i >= 0; i--)
             {
                 if (s_BlitSHGUIs[i] == null)
                     s_BlitSHGUIs.RemoveAt(i);
+            }
+            for (int i = s_VignetteEntries.Count - 1; i >= 0; i--)
+            {
+                if (s_VignetteEntries[i].Comp == null)
+                    s_VignetteEntries.RemoveAt(i);
+            }
+            for (int i = s_SubtitleEntries.Count - 1; i >= 0; i--)
+            {
+                if (s_SubtitleEntries[i].Comp == null)
+                    s_SubtitleEntries.RemoveAt(i);
             }
 
             Canvas[] allCanvases = UnityEngine.Object.FindObjectsOfType<Canvas>();
@@ -1030,7 +1464,7 @@ namespace SHCompat
                 for (int i = 0; i < allCanvases.Length; i++)
                 {
                     Canvas c = allCanvases[i];
-                    if (c == null)
+                    if (c == null || VitaDirectOverlay.IsInternalOverlayCanvas(c))
                         continue;
                     if (uiCam != null && c.renderMode == RenderMode.ScreenSpaceCamera &&
                         c.worldCamera != null && c.worldCamera != uiCam)
@@ -1313,6 +1747,515 @@ namespace SHCompat
                 QualitySettings.vSyncCount = desired;
                 Debug.Log("SHCompat.VitaPostFX: vSyncCount=" + desired + " (scene='" + (sceneName ?? "") + "')");
             }
+        }
+    }
+
+    // Attached to StandardCamera on Vita / SUPERHOT_VITA_POSTFX=1 when SUPERHOT_VITA_DIRECT_BB=1.
+    // SyncInLateUpdate() (and OnPreRender() safety net) verifies no fullscreen distortion,
+    // color-grading, or other image effects are active and suppresses Vignette, Subtitle, and
+    // BlitSHGUI so StandardCamera renders with effects == 0 directly into the native 960x544
+    // hardware backbuffer (zero temp RT, zero GXM scene switch, zero post-process blits).
+    // The vignette, subtitle contrast band, and MenuTexture HUD are composited on-chip onto the
+    // exact same hardware backbuffer GXM scene via a ScreenSpaceOverlay Canvas of RawImages
+    // (UI/Default, ZTest=Always, Blend One OneMinusSrcAlpha, native CanvasDrawCache replay).
+    public sealed class VitaDirectOverlay : MonoBehaviour
+    {
+        static readonly Dictionary<Type, bool> s_HasOnRenderImageCache = new Dictionary<Type, bool>();
+
+        static Texture2D s_VignetteTex;
+        static Texture2D s_SubtitleTex;
+        static bool s_TexturesReady;
+
+        static Canvas s_OverlayCanvas;
+        static GameObject s_OverlayRoot;
+        static RawImage s_VignetteImage;
+        static RectTransform s_VignetteRect;
+        static RawImage s_SubDownImage;
+        static RectTransform s_SubDownRect;
+        static RawImage s_SubUpImage;
+        static RectTransform s_SubUpRect;
+        static RawImage s_MenuImage;
+        static RectTransform s_MenuRect;
+        static RenderTexture s_BoundMenuTex;
+        static float s_LastVigAlpha = -1f;
+        static float s_LastSubDownAlpha = -1f;
+        static float s_LastSubDownRange = -1f;
+        static float s_LastSubUpAlpha = -1f;
+        static float s_LastSubUpRange = -1f;
+        static int s_LastScreenW = -1;
+        static int s_LastScreenH = -1;
+
+        Camera m_Camera;
+        bool m_HasSavedAllowHDR;
+        bool m_SavedAllowHDR;
+        bool m_ActiveThisFrame;
+        int m_LastComponentCount = -1;
+        int m_LastRegistryVersion = -1;
+        Behaviour[] m_OtherEffects;
+
+        public static bool IsInternalOverlayCanvas(Canvas c)
+        {
+            return c != null && object.ReferenceEquals(c, s_OverlayCanvas);
+        }
+
+        public void BindCamera(Camera cam)
+        {
+            if (m_Camera != cam)
+            {
+                m_Camera = cam;
+                m_HasSavedAllowHDR = false;
+                m_LastComponentCount = -1;
+                m_LastRegistryVersion = -1;
+                m_OtherEffects = null;
+            }
+        }
+
+        public void Awake()
+        {
+            m_Camera = GetComponent<Camera>();
+            EnsureOverlayAssets();
+        }
+
+        public void OnDisable()
+        {
+            ExitDirectBB();
+        }
+
+        public void OnDestroy()
+        {
+            ExitDirectBB();
+        }
+
+        public void SyncInLateUpdate()
+        {
+            EvaluateAndApply(true);
+        }
+
+        public void OnPreRender()
+        {
+            EvaluateAndApply(false);
+        }
+
+        public void OnPostRender()
+        {
+            // Keep overlay canvas visibility aligned if anything toggled mid-frame.
+            if (s_OverlayCanvas != null && s_OverlayCanvas.enabled != m_ActiveThisFrame)
+                s_OverlayCanvas.enabled = m_ActiveThisFrame;
+        }
+
+        void EvaluateAndApply(bool updateOverlayWidgets)
+        {
+            if (m_Camera == null)
+                m_Camera = GetComponent<Camera>();
+
+            if (m_Camera == null || !m_Camera.enabled || !m_Camera.gameObject.activeInHierarchy ||
+                m_Camera.targetTexture != null || !EnsureOverlayAssets() ||
+                !VitaPostFX.IsDirectBBOverlayReadyForScene())
+            {
+                ExitDirectBB();
+                return;
+            }
+
+            RefreshEffectListIfNeeded();
+
+            // Fall back to the full OnRenderImage chain whenever ANY non-replaced image effect
+            // (Fade, Gradient Color Correction, Gamma != 1, redPunchEffect, replay/killcam,
+            // redEnding, mosaic, Static, MonitorCapture, VideoPlayer, etc.) is enabled.
+            Behaviour[] others = m_OtherEffects;
+            if (others != null)
+            {
+                for (int i = 0; i < others.Length; i++)
+                {
+                    Behaviour b = others[i];
+                    if (b != null && b.enabled)
+                    {
+                        ExitDirectBB();
+                        return;
+                    }
+                }
+            }
+
+            // Enter / stay in direct-to-backbuffer mode (effects == 0, allowHDR == false).
+            if (!m_HasSavedAllowHDR)
+            {
+                m_SavedAllowHDR = m_Camera.allowHDR;
+                m_HasSavedAllowHDR = true;
+            }
+            if (m_Camera.allowHDR)
+                m_Camera.allowHDR = false;
+
+            Behaviour vig = VitaPostFX.GetVignetteBehaviour();
+            if (vig != null && vig.enabled)
+                vig.enabled = false;
+            Behaviour sub = VitaPostFX.GetSubtitleBehaviour();
+            if (sub != null && sub.enabled)
+                sub.enabled = false;
+            Behaviour blit = VitaPostFX.GetPrimaryBlitBehaviour();
+            if (blit != null && blit.enabled)
+                blit.enabled = false;
+
+            m_ActiveThisFrame = true;
+            VitaPostFX.SetDirectBBActiveState(true, m_Camera);
+
+            if (updateOverlayWidgets)
+                UpdateOverlayWidgets();
+            else if (s_OverlayCanvas != null && !s_OverlayCanvas.enabled)
+                s_OverlayCanvas.enabled = true;
+        }
+
+        void UpdateOverlayWidgets()
+        {
+            if (s_OverlayCanvas == null)
+                return;
+
+            int sw = Screen.width;
+            int sh = Screen.height;
+            bool screenChanged = (sw != s_LastScreenW || sh != s_LastScreenH);
+            if (screenChanged && sw > 0 && sh > 0)
+            {
+                s_LastScreenW = sw;
+                s_LastScreenH = sh;
+                LayoutFullScreenRect(s_VignetteRect, sw, sh);
+                LayoutFullScreenRect(s_MenuRect, sw, sh);
+                if (s_MenuImage != null)
+                    s_MenuImage.uvRect = ComputeMenuUvRect(sw, sh);
+                s_LastSubDownRange = -1f;
+                s_LastSubUpRange = -1f;
+            }
+
+            float vigPower = Mathf.Clamp01(VitaPostFX.GetVignettePower());
+            bool drawVig = vigPower > 0.005f;
+            if (s_VignetteImage != null)
+            {
+                if (s_VignetteImage.enabled != drawVig)
+                    s_VignetteImage.enabled = drawVig;
+                if (drawVig && Math.Abs(vigPower - s_LastVigAlpha) > 0.002f)
+                {
+                    s_LastVigAlpha = vigPower;
+                    s_VignetteImage.color = new Color(1f, 1f, 1f, vigPower);
+                }
+            }
+
+            float subPower = Mathf.Clamp01(VitaPostFX.GetSubtitlePower());
+            float subDownEff = Mathf.Clamp01(VitaPostFX.GetSubtitleDownPower() * subPower);
+            float subUpEff = Mathf.Clamp01(VitaPostFX.GetSubtitleUpPower() * subPower);
+            float subDownRange = Mathf.Clamp01(VitaPostFX.GetSubtitleDownRange());
+            float subUpRange = Mathf.Clamp01(VitaPostFX.GetSubtitleUpRange());
+
+            bool drawSubDown = subDownEff > 0.005f && subDownRange > 0.001f;
+            if (s_SubDownImage != null)
+            {
+                if (s_SubDownImage.enabled != drawSubDown)
+                    s_SubDownImage.enabled = drawSubDown;
+                if (drawSubDown)
+                {
+                    if (Math.Abs(subDownEff - s_LastSubDownAlpha) > 0.002f)
+                    {
+                        s_LastSubDownAlpha = subDownEff;
+                        s_SubDownImage.color = new Color(1f, 1f, 1f, subDownEff);
+                    }
+                    if (s_SubDownRect != null && sw > 0 && sh > 0 && Math.Abs(subDownRange - s_LastSubDownRange) > 0.002f)
+                    {
+                        s_LastSubDownRange = subDownRange;
+                        LayoutStripRect(s_SubDownRect, sw, sh, 0f, subDownRange);
+                    }
+                }
+            }
+
+            bool drawSubUp = subUpEff > 0.005f && subUpRange > 0.001f;
+            if (s_SubUpImage != null)
+            {
+                if (s_SubUpImage.enabled != drawSubUp)
+                    s_SubUpImage.enabled = drawSubUp;
+                if (drawSubUp)
+                {
+                    if (Math.Abs(subUpEff - s_LastSubUpAlpha) > 0.002f)
+                    {
+                        s_LastSubUpAlpha = subUpEff;
+                        s_SubUpImage.color = new Color(1f, 1f, 1f, subUpEff);
+                    }
+                    if (s_SubUpRect != null && sw > 0 && sh > 0 && Math.Abs(subUpRange - s_LastSubUpRange) > 0.002f)
+                    {
+                        s_LastSubUpRange = subUpRange;
+                        LayoutStripRect(s_SubUpRect, sw, sh, 1f - subUpRange, 1f);
+                    }
+                }
+            }
+
+            RenderTexture menuTex = null;
+            bool drawMenu = false;
+            if (VitaPostFX.HasAnyUIForDirectBB())
+            {
+                GlobalShaderValueControl gsvc = GlobalShaderValueControl.Instance;
+                if (gsvc != null && gsvc.MenuTexture != null)
+                {
+                    menuTex = gsvc.MenuTexture;
+                    drawMenu = true;
+                }
+            }
+            if (s_MenuImage != null)
+            {
+                if (s_MenuImage.enabled != drawMenu)
+                    s_MenuImage.enabled = drawMenu;
+                if (drawMenu && !object.ReferenceEquals(s_BoundMenuTex, menuTex))
+                {
+                    s_MenuImage.texture = menuTex;
+                    s_BoundMenuTex = menuTex;
+                }
+            }
+
+            bool anyVisible = drawVig || drawSubDown || drawSubUp || drawMenu;
+            if (s_OverlayCanvas.enabled != anyVisible)
+                s_OverlayCanvas.enabled = anyVisible;
+        }
+
+        static void LayoutFullScreenRect(RectTransform rt, int sw, int sh)
+        {
+            if (rt == null)
+                return;
+            Rect r = rt.rect;
+            float baseW = r.width > 1f ? r.width : 100f;
+            float baseH = r.height > 1f ? r.height : 100f;
+            rt.localPosition = Vector3.zero;
+            rt.localScale = new Vector3((float)sw / baseW, (float)sh / baseH, 1f);
+        }
+
+        static void LayoutStripRect(RectTransform rt, int sw, int sh, float yMinNorm, float yMaxNorm)
+        {
+            if (rt == null)
+                return;
+            Rect r = rt.rect;
+            float baseW = r.width > 1f ? r.width : 100f;
+            float baseH = r.height > 1f ? r.height : 100f;
+            float stripH = Math.Max(1f, (yMaxNorm - yMinNorm) * (float)sh);
+            float centerY = ((yMinNorm + yMaxNorm) * 0.5f - 0.5f) * (float)sh;
+            rt.localPosition = new Vector3(0f, centerY, 0f);
+            rt.localScale = new Vector3((float)sw / baseW, stripH / baseH, 1f);
+        }
+
+        static Rect ComputeMenuUvRect(int swInt, int shInt)
+        {
+            float defRatio = 16f / 9f;
+            float sw = Math.Max(1f, (float)swInt);
+            float sh = Math.Max(1f, (float)shInt);
+            float curRatio = sw / sh;
+            float ratioRatio = defRatio / Math.Max(curRatio, 0.001f);
+            if (ratioRatio <= 1f)
+            {
+                float uvScaleX = curRatio / defRatio;
+                float guiX = (sw - sh * defRatio) * 0.5f / ratioRatio / sw;
+                return new Rect(-guiX, 0f, uvScaleX, 1f);
+            }
+            float uvScaleY = defRatio / curRatio;
+            float guiY = (sh - sw / defRatio) * 0.5f * ratioRatio / sh;
+            return new Rect(0f, -guiY, 1f, uvScaleY);
+        }
+
+        void ExitDirectBB()
+        {
+            if (s_OverlayCanvas != null && s_OverlayCanvas.enabled)
+                s_OverlayCanvas.enabled = false;
+            if (m_ActiveThisFrame || VitaPostFX.IsDirectBBActive())
+                RestoreFallbackState();
+            m_ActiveThisFrame = false;
+            VitaPostFX.SetDirectBBActiveState(false, m_Camera);
+        }
+
+        void RestoreFallbackState()
+        {
+            if (m_Camera != null && m_HasSavedAllowHDR && m_Camera.allowHDR != m_SavedAllowHDR)
+                m_Camera.allowHDR = m_SavedAllowHDR;
+
+            Behaviour vig = VitaPostFX.GetVignetteBehaviour();
+            if (vig != null)
+            {
+                bool want = VitaPostFX.WantVignetteFallback();
+                if (vig.enabled != want)
+                    vig.enabled = want;
+            }
+            Behaviour sub = VitaPostFX.GetSubtitleBehaviour();
+            if (sub != null)
+            {
+                bool want = VitaPostFX.WantSubtitleFallback();
+                if (sub.enabled != want)
+                    sub.enabled = want;
+            }
+            Behaviour blit = VitaPostFX.GetPrimaryBlitBehaviour();
+            if (blit != null)
+            {
+                bool want = VitaPostFX.WantBlitFallback();
+                if (blit.enabled != want)
+                    blit.enabled = want;
+            }
+        }
+
+        void RefreshEffectListIfNeeded()
+        {
+            if (m_Camera == null)
+                return;
+            MonoBehaviour[] all = m_Camera.GetComponents<MonoBehaviour>();
+            if (all == null)
+                return;
+            int regVer = VitaPostFX.DirectBBRegistryVersion();
+            if (m_OtherEffects != null && all.Length == m_LastComponentCount && regVer == m_LastRegistryVersion)
+                return;
+            m_LastComponentCount = all.Length;
+            m_LastRegistryVersion = regVer;
+
+            Behaviour primaryVig = null;
+            Behaviour primarySub = null;
+            Behaviour primaryBlit = null;
+            for (int i = 0; i < all.Length; i++)
+            {
+                MonoBehaviour mb = all[i];
+                if (mb == null)
+                    continue;
+                if (primaryVig == null && VitaPostFX.IsStandardVignette(mb))
+                    primaryVig = mb;
+                else if (primarySub == null && VitaPostFX.IsStandardSubtitle(mb))
+                    primarySub = mb;
+                else if (primaryBlit == null && VitaPostFX.IsRegisteredBlitSHGUI(mb))
+                    primaryBlit = mb;
+            }
+            VitaPostFX.BindDirectBBCameraEffects(primaryVig, primarySub, primaryBlit);
+
+            var others = new List<Behaviour>(all.Length);
+            for (int i = 0; i < all.Length; i++)
+            {
+                MonoBehaviour mb = all[i];
+                if (mb == null || mb == this || mb == primaryVig || mb == primarySub || mb == primaryBlit)
+                    continue;
+                if (HasOnRenderImageMethod(mb.GetType()))
+                    others.Add(mb);
+            }
+            m_OtherEffects = others.ToArray();
+        }
+
+        static bool HasOnRenderImageMethod(Type type)
+        {
+            if (type == null)
+                return false;
+            bool cached;
+            if (s_HasOnRenderImageCache.TryGetValue(type, out cached))
+                return cached;
+
+            bool found = false;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public |
+                                       BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+            for (Type t = type; t != null && t != typeof(MonoBehaviour) && t != typeof(object); t = t.BaseType)
+            {
+                MethodInfo m = t.GetMethod("OnRenderImage", flags);
+                if (m != null)
+                {
+                    found = true;
+                    break;
+                }
+            }
+            s_HasOnRenderImageCache[type] = found;
+            return found;
+        }
+
+        static bool EnsureOverlayAssets()
+        {
+            if (!s_TexturesReady || s_VignetteTex == null || s_SubtitleTex == null)
+            {
+                // Procedural 64x64 radial alpha-vignette matching SUPERHOT's vignettteMask + vignetteGradient.
+                const int vigSize = 64;
+                Texture2D vigTex = new Texture2D(vigSize, vigSize, TextureFormat.RGBA32, false);
+                vigTex.name = "VitaDirectVignette64";
+                vigTex.wrapMode = TextureWrapMode.Clamp;
+                vigTex.filterMode = FilterMode.Bilinear;
+                vigTex.hideFlags = HideFlags.HideAndDontSave;
+                Color32[] vigPixels = new Color32[vigSize * vigSize];
+                for (int y = 0; y < vigSize; y++)
+                {
+                    float ny = ((y + 0.5f) / vigSize - 0.5f) * 2.0f;
+                    for (int x = 0; x < vigSize; x++)
+                    {
+                        float nx = ((x + 0.5f) / vigSize - 0.5f) * 2.0f;
+                        float r2 = nx * nx + ny * ny;
+                        float a = 0.155f * (float)Math.Pow(r2, 1.9);
+                        if (a > 0.65f) a = 0.65f;
+                        if (a < 0f) a = 0f;
+                        byte ab = (byte)(a * 255f + 0.5f);
+                        // Cool dark blue-slate matching vignetteGradient on bright concrete.
+                        vigPixels[y * vigSize + x] = new Color32(13, 26, 33, ab);
+                    }
+                }
+                vigTex.SetPixels32(vigPixels);
+                vigTex.Apply(false, true);
+                s_VignetteTex = vigTex;
+
+                // Procedural 1x32 vertical alpha ramp for subtitle contrast strip (v=0 opaque, v=1 clear).
+                // Smoothly matches post-grad-cc-sub's linear band * sciemnianieSubtitleMask falloff.
+                const int subH = 32;
+                Texture2D subTex = new Texture2D(1, subH, TextureFormat.RGBA32, false);
+                subTex.name = "VitaDirectSubtitleGrad32";
+                subTex.wrapMode = TextureWrapMode.Clamp;
+                subTex.filterMode = FilterMode.Bilinear;
+                subTex.hideFlags = HideFlags.HideAndDontSave;
+                Color32[] subPixels = new Color32[subH];
+                for (int y = 0; y < subH; y++)
+                {
+                    float t = 1.0f - (float)y / (float)(subH - 1);
+                    float w = Mathf.Clamp01(t * (0.35f + 0.65f * t));
+                    byte ab = (byte)(w * 255f + 0.5f);
+                    subPixels[y] = new Color32(20, 38, 48, ab);
+                }
+                subTex.SetPixels32(subPixels);
+                subTex.Apply(false, true);
+                s_SubtitleTex = subTex;
+                s_TexturesReady = true;
+            }
+
+            if (s_OverlayCanvas == null || s_OverlayRoot == null)
+            {
+                GameObject root = new GameObject("VitaDirectOverlayCanvas");
+                UnityEngine.Object.DontDestroyOnLoad(root);
+                // Canvas defaults to RenderMode.ScreenSpaceOverlay; avoid stubbed setters.
+                Canvas canvas = root.AddComponent<Canvas>();
+                canvas.pixelPerfect = false;
+                canvas.enabled = false;
+
+                s_OverlayRoot = root;
+                s_OverlayCanvas = canvas;
+                s_VignetteImage = CreateOverlayRawImage(root.transform, "Vignette", s_VignetteTex, new Rect(0f, 0f, 1f, 1f));
+                s_VignetteRect = s_VignetteImage.rectTransform;
+                s_SubDownImage = CreateOverlayRawImage(root.transform, "SubDown", s_SubtitleTex, new Rect(0f, 0f, 1f, 1f));
+                s_SubDownRect = s_SubDownImage.rectTransform;
+                s_SubUpImage = CreateOverlayRawImage(root.transform, "SubUp", s_SubtitleTex, new Rect(0f, 1f, 1f, -1f));
+                s_SubUpRect = s_SubUpImage.rectTransform;
+                s_MenuImage = CreateOverlayRawImage(root.transform, "MenuHUD", null, new Rect(0f, 0f, 1f, 1f));
+                s_MenuRect = s_MenuImage.rectTransform;
+
+                s_BoundMenuTex = null;
+                s_LastVigAlpha = -1f;
+                s_LastSubDownAlpha = -1f;
+                s_LastSubDownRange = -1f;
+                s_LastSubUpAlpha = -1f;
+                s_LastSubUpRange = -1f;
+                s_LastScreenW = -1;
+                s_LastScreenH = -1;
+            }
+
+            return s_OverlayCanvas != null;
+        }
+
+        static RawImage CreateOverlayRawImage(Transform parent, string name, Texture tex, Rect uvRect)
+        {
+            GameObject go = new GameObject(name);
+            RectTransform rt = go.AddComponent<RectTransform>();
+            rt.SetParent(parent, false);
+            rt.localPosition = Vector3.zero;
+            rt.localScale = Vector3.one;
+
+            RawImage img = go.AddComponent<RawImage>();
+            img.raycastTarget = false;
+            img.texture = tex;
+            img.uvRect = uvRect;
+            img.color = Color.white;
+            img.enabled = false;
+            return img;
         }
     }
 }
