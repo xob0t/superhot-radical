@@ -1686,6 +1686,10 @@ namespace SHCompat
 
         // --- Dynamic Vita vSyncCount (60 FPS menus, locked 30 FPS 3D gameplay) ---
 
+        static bool s_MaxDtConfigParsed;
+        static float s_VitaMaxDt = 0.0334f;
+        static int s_LastAppliedMaxDtSceneHandle = int.MinValue;
+
         static void EnsureVSyncConfigParsed()
         {
             if (s_VSyncConfigParsed)
@@ -1730,6 +1734,7 @@ namespace SHCompat
 
         static void ApplyVitaVSync(Scene scene)
         {
+            ApplyVitaPhysicsPacing(scene);
             EnsureVSyncConfigParsed();
             if (s_VSyncDisabledByEngineEnv)
                 return;
@@ -1748,6 +1753,39 @@ namespace SHCompat
                 Debug.Log("SHCompat.VitaPostFX: vSyncCount=" + desired + " (scene='" + (sceneName ?? "") + "')");
             }
         }
+
+        // Caps Time.maximumDeltaTime on 30 FPS Vita gameplay scenes so a single shatter/GC spike
+        // cannot trigger a 6-8 step FixedUpdate catch-up death spiral. 0.0334s matches 30 FPS
+        // (2 x 60 Hz FixedUpdate steps/frame, full real-time speed during normal 30 FPS play).
+        // Set SUPERHOT_VITA_MAX_DT=0 to disable, or a positive float in seconds to override.
+        static void ApplyVitaPhysicsPacing(Scene scene)
+        {
+            if (!s_MaxDtConfigParsed)
+            {
+                s_MaxDtConfigParsed = true;
+                string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_DT");
+                if (!string.IsNullOrEmpty(env))
+                {
+                    float parsed;
+                    if (float.TryParse(env.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
+                        s_VitaMaxDt = parsed > 0f ? parsed : 0f;
+                }
+            }
+            if (s_VitaMaxDt <= 0f)
+                return;
+            int handle = scene.handle;
+            string sceneName = scene.name;
+            if (IsMenuSceneName(sceneName))
+                return;
+            if (handle == s_LastAppliedMaxDtSceneHandle && Time.maximumDeltaTime <= s_VitaMaxDt + 1e-4f)
+                return;
+            s_LastAppliedMaxDtSceneHandle = handle;
+            if (Time.maximumDeltaTime > s_VitaMaxDt)
+            {
+                Time.maximumDeltaTime = s_VitaMaxDt;
+                Debug.Log("SHCompat.VitaPostFX: maximumDeltaTime=" + s_VitaMaxDt.ToString("0.0000", CultureInfo.InvariantCulture) + " (scene='" + (sceneName ?? "") + "')");
+            }
+        }
     }
 
     // Attached to StandardCamera on Vita / SUPERHOT_VITA_POSTFX=1 when SUPERHOT_VITA_DIRECT_BB=1.
@@ -1764,6 +1802,7 @@ namespace SHCompat
 
         static Texture2D s_VignetteTex;
         static Texture2D s_SubtitleTex;
+        static Material s_MenuMaterial;
         static bool s_TexturesReady;
 
         static Canvas s_OverlayCanvas;
@@ -1915,8 +1954,8 @@ namespace SHCompat
             {
                 s_LastScreenW = sw;
                 s_LastScreenH = sh;
-                LayoutFullScreenRect(s_VignetteRect, sw, sh);
-                LayoutFullScreenRect(s_MenuRect, sw, sh);
+                LayoutFullScreenRect(s_VignetteRect, sw, sh, 0f);
+                LayoutFullScreenRect(s_MenuRect, sw, sh, s_MenuMaterial != null ? 9999f : 0f);
                 if (s_MenuImage != null)
                     s_MenuImage.uvRect = ComputeMenuUvRect(sw, sh);
                 s_LastSubDownRange = -1f;
@@ -2009,14 +2048,14 @@ namespace SHCompat
                 s_OverlayCanvas.enabled = anyVisible;
         }
 
-        static void LayoutFullScreenRect(RectTransform rt, int sw, int sh)
+        static void LayoutFullScreenRect(RectTransform rt, int sw, int sh, float z)
         {
             if (rt == null)
                 return;
             Rect r = rt.rect;
             float baseW = r.width > 1f ? r.width : 100f;
             float baseH = r.height > 1f ? r.height : 100f;
-            rt.localPosition = Vector3.zero;
+            rt.localPosition = new Vector3(0f, 0f, z);
             rt.localScale = new Vector3((float)sw / baseW, (float)sh / baseH, 1f);
         }
 
@@ -2039,6 +2078,10 @@ namespace SHCompat
             float sw = Math.Max(1f, (float)swInt);
             float sh = Math.Max(1f, (float)shInt);
             float curRatio = sw / sh;
+            // On Vita native 960x544 (1.7647 vs 16:9 1.7778, <0.75% delta), map MenuTexture 1:1
+            // so 1px bitmap/UI font strokes are never smeared across scanlines by bilinear resampling.
+            if (Math.Abs(curRatio - defRatio) < 0.02f)
+                return new Rect(0f, 0f, 1f, 1f);
             float ratioRatio = defRatio / Math.Max(curRatio, 0.001f);
             if (ratioRatio <= 1f)
             {
@@ -2198,13 +2241,29 @@ namespace SHCompat
                 for (int y = 0; y < subH; y++)
                 {
                     float t = 1.0f - (float)y / (float)(subH - 1);
-                    float w = Mathf.Clamp01(t * (0.35f + 0.65f * t));
+                    float w = Mathf.Clamp01(t * (0.55f + 0.45f * t));
                     byte ab = (byte)(w * 255f + 0.5f);
-                    subPixels[y] = new Color32(20, 38, 48, ab);
+                    subPixels[y] = new Color32(12, 22, 28, ab);
                 }
                 subTex.SetPixels32(subPixels);
                 subTex.Apply(false, true);
                 s_SubtitleTex = subTex;
+
+                // MenuTexture already stores premultiplied RGB written by UICamera over clear(0,0,0,0).
+                // UI/Default premultiplies color.rgb *= color.a a second time, squaring anti-aliased
+                // glyph edge alpha and washing out thin font strokes. Use premultiplied-alpha blending
+                // without a second RGB*A multiply so white glyphs stay crisp and dark shadows hold.
+                if (s_MenuMaterial == null)
+                {
+                    Shader premul = Shader.Find("Legacy Shaders/Particles/Alpha Blended Premultiply");
+                    if (premul != null)
+                    {
+                        Material m = new Material(premul);
+                        m.name = "VitaDirectMenuPremul";
+                        m.hideFlags = HideFlags.HideAndDontSave;
+                        s_MenuMaterial = m;
+                    }
+                }
                 s_TexturesReady = true;
             }
 
@@ -2226,6 +2285,8 @@ namespace SHCompat
                 s_SubUpImage = CreateOverlayRawImage(root.transform, "SubUp", s_SubtitleTex, new Rect(0f, 1f, 1f, -1f));
                 s_SubUpRect = s_SubUpImage.rectTransform;
                 s_MenuImage = CreateOverlayRawImage(root.transform, "MenuHUD", null, new Rect(0f, 0f, 1f, 1f));
+                if (s_MenuMaterial != null)
+                    s_MenuImage.material = s_MenuMaterial;
                 s_MenuRect = s_MenuImage.rectTransform;
 
                 s_BoundMenuTex = null;
