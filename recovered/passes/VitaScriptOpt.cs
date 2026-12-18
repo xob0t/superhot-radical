@@ -40,6 +40,14 @@
 //          - PiotrThis.StartRecording() / Update(): registers deferred starts when !IsRecording,
 //            renames PiotrThis.Update() to __VitaRemovedUpdate() so Unity does not dispatch ~100
 //            empty Update() callbacks per frame, and flushes pending starts from SHReplays.Update().
+//       9. Vita bullet & trail visibility (Vita-gated via VitaPostFX.Enabled()):
+//          - TrailSimpleStretch.Update(): adjusts trail width via VitaScriptOpt.AdjustTrailStretchScale()
+//            so PentaTrailMesh trails stay continuous at 720x416.
+//          - Bullet.Update() & Bullet.ConfigureBullet(): scales child MeshRenderer transform only
+//            via VitaScriptOpt.UpdateBulletVisualScale() / ResetBulletVisualScale() without touching
+//            root collider scale.
+//          - TrailFade.Awake(): boosts TrailRenderer.widthMultiplier once via
+//            VitaScriptOpt.BoostTrailRendererWidth().
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -92,6 +100,7 @@ static class VitaScriptOpt
             sites += PatchGunPickup(module, changed, log, errors);
             sites += PatchEasyLookAtPlayer(module, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchPiotrThis(module, scriptOptType, changed, log, errors);
+            sites += PatchBulletAndTrailVisibility(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
         }
 
         PlatformStubs.CheckStacks(changed, "VitaScriptOpt", errors);
@@ -1550,6 +1559,227 @@ static class VitaScriptOpt
 
                 sites += 2;
                 log.Add("VitaScriptOpt: centralized PiotrThis.Update() delayed starts into SHReplays.Update()");
+            }
+        }
+
+        return sites;
+    }
+
+    // =========================================================================
+    // 9. Vita distance-adaptive bullet & trail visibility
+    // =========================================================================
+
+    static int PatchBulletAndTrailVisibility(
+        ModuleDefinition module,
+        AssemblyNameReference coreRef,
+        TypeReference scriptOptType,
+        MethodReference enabledRef,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        int sites = 0;
+
+        var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
+        var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
+        var getTransformRef = new MethodReference("get_transform", transformType, componentType) { HasThis = true };
+
+        // 9a. TrailSimpleStretch.Update(): adjust localScale via VitaScriptOpt.AdjustTrailStretchScale()
+        TypeDefinition tss = module.GetType("TrailSimpleStretch");
+        MethodDefinition tssUpdate = tss != null
+            ? tss.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition widthField = tss != null ? tss.Fields.SingleOrDefault(f => f.Name == "width") : null;
+        FieldDefinition fadeField = tss != null ? tss.Fields.SingleOrDefault(f => f.Name == "fade") : null;
+        FieldDefinition otherFadeField = tss != null ? tss.Fields.SingleOrDefault(f => f.Name == "OtherFadingModeTime") : null;
+        FieldDefinition currentLenField = tss != null ? tss.Fields.SingleOrDefault(f => f.Name == "currentLength") : null;
+
+        if (tssUpdate == null || widthField == null || fadeField == null ||
+            otherFadeField == null || currentLenField == null)
+        {
+            errors.Add("VitaScriptOpt: missing TrailSimpleStretch.Update() or width/fade/length fields");
+        }
+        else if (!HasCallTo(tssUpdate, ScriptOptCompatType, "AdjustTrailStretchScale"))
+        {
+            Instruction setScaleIns = null;
+            MethodReference setScaleMr = null;
+            foreach (Instruction ins in tssUpdate.Body.Instructions)
+            {
+                if (ins.OpCode != OpCodes.Callvirt && ins.OpCode != OpCodes.Call)
+                    continue;
+                var mr = ins.Operand as MethodReference;
+                if (mr != null && mr.DeclaringType != null &&
+                    mr.DeclaringType.FullName == "UnityEngine.Transform" &&
+                    mr.Name == "set_localScale" && mr.Parameters.Count == 1)
+                {
+                    setScaleIns = ins;
+                    setScaleMr = mr;
+                    break;
+                }
+            }
+
+            if (setScaleIns == null)
+            {
+                errors.Add("VitaScriptOpt: Transform.set_localScale not found in TrailSimpleStretch.Update()");
+            }
+            else
+            {
+                var adjustRef = new MethodReference("AdjustTrailStretchScale", setScaleMr.Parameters[0].ParameterType, scriptOptType) { HasThis = false };
+                adjustRef.Parameters.Add(new ParameterDefinition(setScaleMr.DeclaringType));
+                adjustRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                adjustRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                adjustRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+                Repairs.Cleanup.LongBranches(tssUpdate.Body);
+                ILProcessor il = tssUpdate.Body.GetILProcessor();
+
+                // Stack before setScaleIns: [Transform tf, Vector3 origScale]
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Call, enabledRef));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Brfalse, setScaleIns));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Pop));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Dup));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldfld, widthField));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldfld, fadeField));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldfld, otherFadeField));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Div));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldfld, currentLenField));
+                il.InsertBefore(setScaleIns, il.Create(OpCodes.Call, adjustRef));
+
+                changed.Add(tssUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: added Vita distance-adaptive width scaling to TrailSimpleStretch.Update()");
+            }
+        }
+
+        // 9b. Bullet.Update() & Bullet.ConfigureBullet(): visual-only child MeshRenderer scaling
+        TypeDefinition bullet = module.GetType("Bullet");
+        FieldDefinition meshRendererField = bullet != null ? bullet.Fields.SingleOrDefault(f => f.Name == "MeshRenderer") : null;
+        MethodDefinition bulletUpdate = bullet != null
+            ? bullet.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        MethodDefinition bulletConfigure = bullet != null
+            ? bullet.Methods.SingleOrDefault(m => m.Name == "ConfigureBullet" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+
+        if (bullet == null || meshRendererField == null || bulletUpdate == null || bulletConfigure == null)
+        {
+            errors.Add("VitaScriptOpt: missing Bullet.Update(), Bullet.ConfigureBullet(), or MeshRenderer field");
+        }
+        else
+        {
+            if (!HasCallTo(bulletUpdate, ScriptOptCompatType, "UpdateBulletVisualScale"))
+            {
+                Instruction showCheckCall = null;
+                foreach (Instruction ins in bulletUpdate.Body.Instructions)
+                {
+                    if (ins.OpCode != OpCodes.Call && ins.OpCode != OpCodes.Callvirt)
+                        continue;
+                    var mr = ins.Operand as MethodReference;
+                    if (mr != null && mr.Name == "BulletShowDelayCheck")
+                    {
+                        showCheckCall = ins;
+                        break;
+                    }
+                }
+
+                if (showCheckCall == null || showCheckCall.Next == null)
+                {
+                    errors.Add("VitaScriptOpt: BulletShowDelayCheck() call not found in Bullet.Update()");
+                }
+                else
+                {
+                    var updateScaleRef = new MethodReference("UpdateBulletVisualScale", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                    updateScaleRef.Parameters.Add(new ParameterDefinition(transformType));
+                    updateScaleRef.Parameters.Add(new ParameterDefinition(meshRendererField.FieldType));
+
+                    Repairs.Cleanup.LongBranches(bulletUpdate.Body);
+                    ILProcessor il = bulletUpdate.Body.GetILProcessor();
+                    Instruction afterShow = showCheckCall.Next;
+
+                    il.InsertBefore(afterShow, il.Create(OpCodes.Call, enabledRef));
+                    il.InsertBefore(afterShow, il.Create(OpCodes.Brfalse, afterShow));
+                    il.InsertBefore(afterShow, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(afterShow, il.Create(OpCodes.Call, getTransformRef));
+                    il.InsertBefore(afterShow, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(afterShow, il.Create(OpCodes.Ldfld, meshRendererField));
+                    il.InsertBefore(afterShow, il.Create(OpCodes.Call, updateScaleRef));
+
+                    changed.Add(bulletUpdate);
+                    sites++;
+                    log.Add("VitaScriptOpt: added Vita distance-adaptive mesh scaling to Bullet.Update()");
+                }
+            }
+
+            if (!HasCallTo(bulletConfigure, ScriptOptCompatType, "ResetBulletVisualScale"))
+            {
+                Instruction lastRet = bulletConfigure.Body.Instructions[bulletConfigure.Body.Instructions.Count - 1];
+                if (lastRet.OpCode != OpCodes.Ret)
+                {
+                    errors.Add("VitaScriptOpt: Bullet.ConfigureBullet() does not end with ret");
+                }
+                else
+                {
+                    var resetScaleRef = new MethodReference("ResetBulletVisualScale", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                    resetScaleRef.Parameters.Add(new ParameterDefinition(transformType));
+                    resetScaleRef.Parameters.Add(new ParameterDefinition(meshRendererField.FieldType));
+
+                    Repairs.Cleanup.LongBranches(bulletConfigure.Body);
+                    ILProcessor il = bulletConfigure.Body.GetILProcessor();
+
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, enabledRef));
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Brfalse, lastRet));
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, getTransformRef));
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldfld, meshRendererField));
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, resetScaleRef));
+
+                    changed.Add(bulletConfigure);
+                    sites++;
+                    log.Add("VitaScriptOpt: added pooled scale reset to Bullet.ConfigureBullet()");
+                }
+            }
+        }
+
+        // 9c. TrailFade.Awake(): boost TrailRenderer.widthMultiplier once on Vita
+        TypeDefinition trailFade = module.GetType("TrailFade");
+        FieldDefinition trailRendField = trailFade != null ? trailFade.Fields.SingleOrDefault(f => f.Name == "trailRenderer") : null;
+        MethodDefinition trailFadeAwake = trailFade != null
+            ? trailFade.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+
+        if (trailFade == null || trailRendField == null || trailFadeAwake == null)
+        {
+            errors.Add("VitaScriptOpt: missing TrailFade.Awake() or trailRenderer field");
+        }
+        else if (!HasCallTo(trailFadeAwake, ScriptOptCompatType, "BoostTrailRendererWidth"))
+        {
+            Instruction lastRet = trailFadeAwake.Body.Instructions[trailFadeAwake.Body.Instructions.Count - 1];
+            if (lastRet.OpCode != OpCodes.Ret)
+            {
+                errors.Add("VitaScriptOpt: TrailFade.Awake() does not end with ret");
+            }
+            else
+            {
+                var boostRef = new MethodReference("BoostTrailRendererWidth", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                boostRef.Parameters.Add(new ParameterDefinition(trailRendField.FieldType));
+
+                Repairs.Cleanup.LongBranches(trailFadeAwake.Body);
+                ILProcessor il = trailFadeAwake.Body.GetILProcessor();
+
+                il.InsertBefore(lastRet, il.Create(OpCodes.Call, enabledRef));
+                il.InsertBefore(lastRet, il.Create(OpCodes.Brfalse, lastRet));
+                il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(lastRet, il.Create(OpCodes.Ldfld, trailRendField));
+                il.InsertBefore(lastRet, il.Create(OpCodes.Call, boostRef));
+
+                changed.Add(trailFadeAwake);
+                sites++;
+                log.Add("VitaScriptOpt: added Vita TrailRenderer width boost to TrailFade.Awake()");
             }
         }
 
