@@ -209,6 +209,7 @@ static class VitaPostFX
         FieldDefinition shaderField = cmos.Fields.SingleOrDefault(f => f.Name == "Shader");
         FieldDefinition powerPropField = cmos.Fields.SingleOrDefault(f => f.Name == "powerProperty");
         TypeDefinition floatPropType = cmos.NestedTypes.SingleOrDefault(t => t.Name == "MaterialFloatProperty");
+        TypeDefinition texPropType = cmos.NestedTypes.SingleOrDefault(t => t.Name == "MaterialTextureProperty");
 
         // Grab the exact closed generic Value field reference from GetEffectBoolPower().
         FieldReference floatValueField = null;
@@ -226,11 +227,14 @@ static class VitaPostFX
         }
 
         if (awake == null || hasPower == null || getPower == null || getProp == null ||
-            shaderField == null || powerPropField == null || floatPropType == null || floatValueField == null)
+            shaderField == null || powerPropField == null || floatPropType == null ||
+            texPropType == null || texPropType.BaseType == null || floatValueField == null)
         {
             errors.Add("VitaPostFX: missing expected CustomMaterialOnScreen members");
             return 0;
         }
+
+        var texValueField = new FieldReference("Value", floatValueField.FieldType, texPropType.BaseType);
 
         // Add private cached fields (zero allocations per frame).
         var vitaKindField = new FieldDefinition("__vitaKind", FieldAttributes.Private, module.TypeSystem.Int32);
@@ -239,12 +243,20 @@ static class VitaPostFX
         var vitaPropC = new FieldDefinition("__vitaPropC", FieldAttributes.Private, floatPropType);
         var vitaPropD = new FieldDefinition("__vitaPropD", FieldAttributes.Private, floatPropType);
         var vitaPropE = new FieldDefinition("__vitaPropE", FieldAttributes.Private, floatPropType);
+        var vitaPropF = new FieldDefinition("__vitaPropF", FieldAttributes.Private, floatPropType);
+        var vitaPropG = new FieldDefinition("__vitaPropG", FieldAttributes.Private, floatPropType);
+        var vitaPropH = new FieldDefinition("__vitaPropH", FieldAttributes.Private, floatPropType);
+        var vitaPropI = new FieldDefinition("__vitaPropI", FieldAttributes.Private, floatPropType);
         cmos.Fields.Add(vitaKindField);
         cmos.Fields.Add(vitaPropA);
         cmos.Fields.Add(vitaPropB);
         cmos.Fields.Add(vitaPropC);
         cmos.Fields.Add(vitaPropD);
         cmos.Fields.Add(vitaPropE);
+        cmos.Fields.Add(vitaPropF);
+        cmos.Fields.Add(vitaPropG);
+        cmos.Fields.Add(vitaPropH);
+        cmos.Fields.Add(vitaPropI);
 
         // Helper: private static float __VitaFloatVal(MaterialFloatProperty p) => p != null ? p.Value : 0f;
         var floatValHelper = new MethodDefinition(
@@ -267,9 +279,58 @@ static class VitaPostFX
         cmos.Methods.Add(floatValHelper);
         changed.Add(floatValHelper);
 
+        // Helper: private static float __VitaFloatValOrOne(MaterialFloatProperty p) => p != null ? p.Value : 1f;
+        var floatValOrOneHelper = new MethodDefinition(
+            "__VitaFloatValOrOne",
+            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+            module.TypeSystem.Single);
+        floatValOrOneHelper.Parameters.Add(new ParameterDefinition("p", ParameterAttributes.None, floatPropType));
+        floatValOrOneHelper.Body.InitLocals = false;
+        {
+            ILProcessor il = floatValOrOneHelper.Body.GetILProcessor();
+            Instruction retOne = il.Create(OpCodes.Ldc_R4, 1f);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Brfalse, retOne);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, floatValueField);
+            il.Emit(OpCodes.Ret);
+            il.Append(retOne);
+            il.Emit(OpCodes.Ret);
+        }
+        cmos.Methods.Add(floatValOrOneHelper);
+        changed.Add(floatValOrOneHelper);
+
         // External SHCompat.VitaPostFX method references.
         var shaderType = new TypeReference("UnityEngine", "Shader", module, coreRef);
+        var textureType = new TypeReference("UnityEngine", "Texture", module, coreRef);
         var behaviourType = new TypeReference("UnityEngine", "Behaviour", module, coreRef);
+
+        // Helper: private Texture __VitaGetTexProp(string name)
+        var getTexPropHelper = new MethodDefinition(
+            "__VitaGetTexProp",
+            MethodAttributes.Private | MethodAttributes.HideBySig,
+            textureType);
+        getTexPropHelper.Parameters.Add(new ParameterDefinition("name", ParameterAttributes.None, module.TypeSystem.String));
+        getTexPropHelper.Body.Variables.Add(new VariableDefinition(texPropType));
+        getTexPropHelper.Body.InitLocals = true;
+        {
+            ILProcessor il = getTexPropHelper.Body.GetILProcessor();
+            Instruction retNull = il.Create(OpCodes.Ldnull);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, getProp);
+            il.Emit(OpCodes.Isinst, texPropType);
+            il.Emit(OpCodes.Stloc_0);
+            il.Emit(OpCodes.Ldloc_0);
+            il.Emit(OpCodes.Brfalse, retNull);
+            il.Emit(OpCodes.Ldloc_0);
+            il.Emit(OpCodes.Ldfld, texValueField);
+            il.Emit(OpCodes.Ret);
+            il.Append(retNull);
+            il.Emit(OpCodes.Ret);
+        }
+        cmos.Methods.Add(getTexPropHelper);
+        changed.Add(getTexPropHelper);
 
         var classifyRef = new MethodReference("ClassifyCustomShader", module.TypeSystem.Int32, compatType) { HasThis = false };
         classifyRef.Parameters.Add(new ParameterDefinition(shaderType));
@@ -277,11 +338,33 @@ static class VitaPostFX
         var registerBlitRef = new MethodReference("RegisterBlitSHGUI", module.TypeSystem.Void, compatType) { HasThis = false };
         registerBlitRef.Parameters.Add(new ParameterDefinition(behaviourType));
 
+        var registerVigRef = new MethodReference("RegisterVignetteEffect", module.TypeSystem.Void, compatType) { HasThis = false };
+        registerVigRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        registerVigRef.Parameters.Add(new ParameterDefinition(textureType));
+        registerVigRef.Parameters.Add(new ParameterDefinition(textureType));
+        registerVigRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+        var registerSubRef = new MethodReference("RegisterSubtitleEffect", module.TypeSystem.Void, compatType) { HasThis = false };
+        registerSubRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        registerSubRef.Parameters.Add(new ParameterDefinition(textureType));
+        registerSubRef.Parameters.Add(new ParameterDefinition(textureType));
+        for (int i = 0; i < 5; i++)
+            registerSubRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+        var evalVigRef = new MethodReference("EvaluateVignetteEffect", module.TypeSystem.Boolean, compatType) { HasThis = false };
+        evalVigRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        evalVigRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+        var evalSubRef = new MethodReference("EvaluateSubtitleEffect", module.TypeSystem.Boolean, compatType) { HasThis = false };
+        evalSubRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        for (int i = 0; i < 5; i++)
+            evalSubRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
         var isGammaRef = new MethodReference("IsGammaNeeded", module.TypeSystem.Boolean, compatType) { HasThis = false };
 
         var isBlitRef = new MethodReference("IsBlitSHGUINeeded", module.TypeSystem.Boolean, compatType) { HasThis = false };
         isBlitRef.Parameters.Add(new ParameterDefinition(behaviourType));
-        for (int i = 0; i < 5; i++)
+        for (int i = 0; i < 9; i++)
             isBlitRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
 
         // 1. Add helper __VitaInit() and call it before Awake() returns.
@@ -296,6 +379,7 @@ static class VitaPostFX
             Instruction check2 = il.Create(OpCodes.Ldarg_0);
             Instruction check3 = il.Create(OpCodes.Ldarg_0);
             Instruction check4 = il.Create(OpCodes.Ldarg_0);
+            Instruction check6 = il.Create(OpCodes.Ldarg_0);
 
             il.Emit(OpCodes.Call, enabledRef);
             il.Emit(OpCodes.Brfalse, done);
@@ -326,20 +410,31 @@ static class VitaPostFX
             EmitCacheFloatProp(il, getProp, floatPropType, "_DarknessTexturePower", vitaPropB);
             il.Emit(OpCodes.Ret);
 
-            // if (__vitaKind == 3) { __vitaPropA = _UpPower; __vitaPropB = _DownPower; return; }
+            // if (__vitaKind == 3) { cache _UpPower/_DownPower/_UpRange/_DownRange; RegisterSubtitleEffect(...); return; }
             il.Append(check3);
             il.Emit(OpCodes.Ldfld, vitaKindField);
             il.Emit(OpCodes.Ldc_I4_3);
             il.Emit(OpCodes.Bne_Un, check4);
             EmitCacheFloatProp(il, getProp, floatPropType, "_UpPower", vitaPropA);
             EmitCacheFloatProp(il, getProp, floatPropType, "_DownPower", vitaPropB);
+            EmitCacheFloatProp(il, getProp, floatPropType, "_UpRange", vitaPropC);
+            EmitCacheFloatProp(il, getProp, floatPropType, "_DownRange", vitaPropD);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldstr, "_MaskTex"); il.Emit(OpCodes.Call, getTexPropHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldstr, "_GradientMap"); il.Emit(OpCodes.Call, getTexPropHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, powerPropField); il.Emit(OpCodes.Call, floatValOrOneHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, vitaPropA); il.Emit(OpCodes.Call, floatValHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, vitaPropB); il.Emit(OpCodes.Call, floatValHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, vitaPropC); il.Emit(OpCodes.Call, floatValOrOneHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, vitaPropD); il.Emit(OpCodes.Call, floatValOrOneHelper);
+            il.Emit(OpCodes.Call, registerSubRef);
             il.Emit(OpCodes.Ret);
 
-            // if (__vitaKind == 4) { RegisterBlitSHGUI(this); cache _ScaleFactor.._GuiYOffset; }
+            // if (__vitaKind == 4) { RegisterBlitSHGUI(this); cache _ScaleFactor.._OverlayMode; return; }
             il.Append(check4);
             il.Emit(OpCodes.Ldfld, vitaKindField);
             il.Emit(OpCodes.Ldc_I4_4);
-            il.Emit(OpCodes.Bne_Un, done);
+            il.Emit(OpCodes.Bne_Un, check6);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Call, registerBlitRef);
             EmitCacheFloatProp(il, getProp, floatPropType, "_ScaleFactor", vitaPropA);
@@ -347,6 +442,22 @@ static class VitaPostFX
             EmitCacheFloatProp(il, getProp, floatPropType, "_FishEyeIntensityY", vitaPropC);
             EmitCacheFloatProp(il, getProp, floatPropType, "_GuiXOffset", vitaPropD);
             EmitCacheFloatProp(il, getProp, floatPropType, "_GuiYOffset", vitaPropE);
+            EmitCacheFloatProp(il, getProp, floatPropType, "_MosaicFactorX", vitaPropF);
+            EmitCacheFloatProp(il, getProp, floatPropType, "_MosaicFactorY", vitaPropG);
+            EmitCacheFloatProp(il, getProp, floatPropType, "_OverrideWithRed", vitaPropH);
+            EmitCacheFloatProp(il, getProp, floatPropType, "_OverlayMode", vitaPropI);
+            il.Emit(OpCodes.Ret);
+
+            // if (__vitaKind == 6) { RegisterVignetteEffect(this, _VignetteMask, _GradientMap, power); }
+            il.Append(check6);
+            il.Emit(OpCodes.Ldfld, vitaKindField);
+            il.Emit(OpCodes.Ldc_I4_6);
+            il.Emit(OpCodes.Bne_Un, done);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldstr, "_VignetteMask"); il.Emit(OpCodes.Call, getTexPropHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldstr, "_GradientMap"); il.Emit(OpCodes.Call, getTexPropHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, powerPropField); il.Emit(OpCodes.Call, floatValOrOneHelper);
+            il.Emit(OpCodes.Call, registerVigRef);
             il.Append(done);
         }
         cmos.Methods.Add(vitaInit);
@@ -391,14 +502,16 @@ static class VitaPostFX
             changed.Add(hasPower);
         }
 
-        // 4. Patch GetEffectBoolPower(): dispatch Vita no-op checks for kinds 1..5.
+        // 4. Patch GetEffectBoolPower(): dispatch Vita no-op & direct-BB checks for kinds 1..6.
         {
             Repairs.Cleanup.LongBranches(getPower.Body);
             ILProcessor il = getPower.Body.GetILProcessor();
             Instruction orig = getPower.Body.Instructions[0];
 
+            Instruction check6 = il.Create(OpCodes.Ldarg_0);
             Instruction check5 = il.Create(OpCodes.Ldarg_0);
             Instruction check4 = il.Create(OpCodes.Ldarg_0);
+            Instruction check3 = il.Create(OpCodes.Ldarg_0);
             Instruction checkGrad = il.Create(OpCodes.Ldarg_0);
             Instruction checkAux = il.Create(OpCodes.Ldarg_0);
             Instruction retTrue = il.Create(OpCodes.Ldc_I4_1);
@@ -415,8 +528,18 @@ static class VitaPostFX
                 il.Create(OpCodes.Ldarg_0),
                 il.Create(OpCodes.Ldfld, vitaKindField),
                 il.Create(OpCodes.Ldc_I4_1),
-                il.Create(OpCodes.Bne_Un, check5),
+                il.Create(OpCodes.Bne_Un, check6),
                 il.Create(OpCodes.Ldc_I4_0),
+                il.Create(OpCodes.Ret),
+
+                // if (__vitaKind == 6) return VitaPostFX.EvaluateVignetteEffect(this, power);
+                check6,
+                il.Create(OpCodes.Ldfld, vitaKindField),
+                il.Create(OpCodes.Ldc_I4_6),
+                il.Create(OpCodes.Bne_Un, check5),
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, powerPropField), il.Create(OpCodes.Call, floatValOrOneHelper),
+                il.Create(OpCodes.Call, evalVigRef),
                 il.Create(OpCodes.Ret),
 
                 // if (__vitaKind == 5) return VitaPostFX.IsGammaNeeded();
@@ -427,21 +550,39 @@ static class VitaPostFX
                 il.Create(OpCodes.Call, isGammaRef),
                 il.Create(OpCodes.Ret),
 
-                // if (__vitaKind == 4) return VitaPostFX.IsBlitSHGUINeeded(this, A, B, C, D, E);
+                // if (__vitaKind == 4) return VitaPostFX.IsBlitSHGUINeeded(this, A..I);
                 check4,
                 il.Create(OpCodes.Ldfld, vitaKindField),
                 il.Create(OpCodes.Ldc_I4_4),
-                il.Create(OpCodes.Bne_Un, checkGrad),
+                il.Create(OpCodes.Bne_Un, check3),
                 il.Create(OpCodes.Ldarg_0),
                 il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropA), il.Create(OpCodes.Call, floatValHelper),
                 il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropB), il.Create(OpCodes.Call, floatValHelper),
                 il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropC), il.Create(OpCodes.Call, floatValHelper),
                 il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropD), il.Create(OpCodes.Call, floatValHelper),
                 il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropE), il.Create(OpCodes.Call, floatValHelper),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropF), il.Create(OpCodes.Call, floatValHelper),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropG), il.Create(OpCodes.Call, floatValHelper),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropH), il.Create(OpCodes.Call, floatValHelper),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropI), il.Create(OpCodes.Call, floatValHelper),
                 il.Create(OpCodes.Call, isBlitRef),
                 il.Create(OpCodes.Ret),
 
-                // Kind 2 (Gradient Color Correction) & Kind 3 (Gradient Color Correction Subtitle):
+                // if (__vitaKind == 3) return VitaPostFX.EvaluateSubtitleEffect(this, power, up, down, upRange, downRange);
+                check3,
+                il.Create(OpCodes.Ldfld, vitaKindField),
+                il.Create(OpCodes.Ldc_I4_3),
+                il.Create(OpCodes.Bne_Un, checkGrad),
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, powerPropField), il.Create(OpCodes.Call, floatValOrOneHelper),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropA), il.Create(OpCodes.Call, floatValHelper),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropB), il.Create(OpCodes.Call, floatValHelper),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropC), il.Create(OpCodes.Call, floatValOrOneHelper),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropD), il.Create(OpCodes.Call, floatValOrOneHelper),
+                il.Create(OpCodes.Call, evalSubRef),
+                il.Create(OpCodes.Ret),
+
+                // Kind 2 (Gradient Color Correction):
                 // if (powerProperty != null && Math.Abs(powerProperty.Value) <= 1e-4f) return false;
                 checkGrad,
                 il.Create(OpCodes.Ldfld, powerPropField),
