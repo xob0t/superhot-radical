@@ -29,7 +29,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertEqual(vita["env"]["RADICAL_AUDIO_MEMORY_BUFFER_MS"], "500")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_CACHE"], "12")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_SECONDS"], "6.0")
-        self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "16")
+        self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "40")
         self.assertEqual(vita["env"]["RADICAL_RENDER_SCALE"], "1.0")
         self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.008")
 
@@ -250,6 +250,8 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added exact dirty-field skip to GlobalShaderValueControl.updateSometimes()",
             "VitaScriptOpt: cached 11 AudioMixer.SetFloat call sites in AudioManager",
             "VitaMusic: limited death music lookup to audio source owners on Vita",
+            "VitaTextWarmup: sample gameplay font atlases after TextManager.LoadFonts on Vita",
+            "VitaTextBounds: reuse projected box bounds within TypogenicText.GetScreenRect on Vita",
             "VitaScriptOpt: cached the hierarchy per PejAiAnimator.ChangeLayerToDead() call",
             "VitaScriptOpt: added zero-weight early return to PejAiPoser.UpdateBones()",
             "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverAim.OnUpdate() (minTol=0.5)",
@@ -269,7 +271,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added Vita ragdoll budget hook to BodyMeshCutter.EnableBodyMeshCutting()",
             "VitaScriptOpt: added Vita ragdoll budget hook to PejAiBody.Kill()",
             "VitaScriptOpt: added Vita debris budget hook to BodyPartMeshCutter.AddForceToSlices()",
-            "VitaScriptOpt: added Vita debris budget hook to GunPickup.ShatterInternal()",
+            "VitaShatter: prepare inactive gun wrappers and play one glass fly-by per scatter on Vita",
             "VitaScriptOpt: added Vita debris budget hook to CustomEnemyHead.Shatter()",
             "VitaScriptOpt: capped 7 ConstantForce Destroy durations in PejAiBodyPart",
             "VitaScriptOpt: added Vita debris budget hook to BreakGlass.SetupShard()",

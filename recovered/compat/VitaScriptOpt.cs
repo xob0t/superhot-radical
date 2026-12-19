@@ -431,6 +431,7 @@ namespace SHCompat
 
         public static void FlushPendingPiotrStarts()
         {
+            VitaShatter.PrepareNextWrapper();
             int count = s_PendingPiotrStarts.Count;
             if (count == 0)
                 return;
