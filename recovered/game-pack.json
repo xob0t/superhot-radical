@@ -150,6 +150,7 @@
           "UnityEngine.CoreModule.dll",
           "UnityEngine.AudioModule.dll",
           "UnityEngine.InputLegacyModule.dll",
+          "UnityEngine.PhysicsModule.dll",
           "UnityEngine.UIModule.dll",
           "UnityEngine.UI.dll",
           "Assembly-CSharp.dll"

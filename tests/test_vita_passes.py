@@ -47,6 +47,7 @@ class VitaPackAndPassTests(unittest.TestCase):
 
         shcompat = next(a for a in doc["assemblies"] if a["name"] == "SHCompat")
         self.assertIn("UnityEngine.AudioModule.dll", shcompat["replacement"]["references"])
+        self.assertIn("UnityEngine.PhysicsModule.dll", shcompat["replacement"]["references"])
 
     def test_vita_postfx_sources_and_cg_invariants(self):
         compat_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
@@ -129,6 +130,15 @@ class VitaPackAndPassTests(unittest.TestCase):
             "UpdateBulletVisualScale",
             "BoostTrailRendererWidth",
             "meshTf == bulletRoot",
+            "SUPERHOT_VITA_DEBRIS_BUDGET",
+            "SUPERHOT_VITA_RAGDOLL_BUDGET",
+            "SetDebrisCollisionMode",
+            "EffectiveConstantForceDuration",
+            "RegisterVitaDebrisObjects",
+            "RegisterVitaDebrisList",
+            "RegisterVitaDebrisRoot",
+            "RegisterVitaRagdoll",
+            "TickVitaPhysicsBudgets",
         ):
             self.assertIn(sym, compat_src)
 
@@ -159,6 +169,14 @@ class VitaPackAndPassTests(unittest.TestCase):
             "ResetBulletVisualScale",
             "TrailFade",
             "BoostTrailRendererWidth",
+            "PatchCombatShatterPhysics",
+            "SetDebrisCollisionMode",
+            "RegisterVitaRagdoll",
+            "RegisterVitaDebrisObjects",
+            "RegisterVitaDebrisRoot",
+            "RegisterVitaDebrisList",
+            "EffectiveConstantForceDuration",
+            "StripEmptyPhysicsCallbacks",
         ):
             self.assertIn(sym, pass_src)
 
@@ -210,6 +228,14 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added Vita distance-adaptive mesh scaling to Bullet.Update()",
             "VitaScriptOpt: added pooled scale reset to Bullet.ConfigureBullet()",
             "VitaScriptOpt: added Vita TrailRenderer width boost to TrailFade.Awake()",
+            "VitaScriptOpt: routed 4 debris/ragdoll CCD sites through SetDebrisCollisionMode()",
+            "VitaScriptOpt: added Vita ragdoll budget hook to BodyMeshCutter.EnableBodyMeshCutting()",
+            "VitaScriptOpt: added Vita ragdoll budget hook to PejAiBody.Kill()",
+            "VitaScriptOpt: added Vita debris budget hook to BodyPartMeshCutter.AddForceToSlices()",
+            "VitaScriptOpt: added Vita debris budget hook to GunPickup.ShatterInternal()",
+            "VitaScriptOpt: added Vita debris budget hook to CustomEnemyHead.Shatter()",
+            "VitaScriptOpt: capped 7 ConstantForce Destroy durations in PejAiBodyPart",
+            "VitaScriptOpt: stripped 3 empty no-op physics callbacks",
         ):
             self.assertIn(line, acs_log)
         self.assertIn("ReflectionPreserve: Assembly-CSharp: preserved", acs_log)

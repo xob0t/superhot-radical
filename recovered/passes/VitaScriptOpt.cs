@@ -101,6 +101,8 @@ static class VitaScriptOpt
             sites += PatchEasyLookAtPlayer(module, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchPiotrThis(module, scriptOptType, changed, log, errors);
             sites += PatchBulletAndTrailVisibility(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
+            sites += PatchCombatShatterPhysics(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
+            sites += StripEmptyPhysicsCallbacks(module, log);
         }
 
         PlatformStubs.CheckStacks(changed, "VitaScriptOpt", errors);
@@ -1784,6 +1786,370 @@ static class VitaScriptOpt
         }
 
         return sites;
+    }
+
+    // =========================================================================
+    // 10. Vita combat shatter / debris / ragdoll physics budget & CCD downgrade
+    // =========================================================================
+
+    static int PatchCombatShatterPhysics(
+        ModuleDefinition module, AssemblyNameReference coreRef, TypeReference scriptOptType,
+        MethodReference enabledRef, List<MethodDefinition> changed, List<string> log, List<string> errors)
+    {
+        int sites = 0;
+        AssemblyNameReference physicsRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.PhysicsModule", StringComparison.OrdinalIgnoreCase));
+        if (physicsRef == null)
+        {
+            errors.Add("VitaScriptOpt: UnityEngine.PhysicsModule reference not found");
+            return 0;
+        }
+
+        var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
+        var gameObjectType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
+        var rigidbodyType = new TypeReference("UnityEngine", "Rigidbody", module, physicsRef);
+        var ccdModeType = new TypeReference("UnityEngine", "CollisionDetectionMode", module, physicsRef) { IsValueType = true };
+
+        var setDebrisModeRef = new MethodReference("SetDebrisCollisionMode", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+        setDebrisModeRef.Parameters.Add(new ParameterDefinition(rigidbodyType));
+        setDebrisModeRef.Parameters.Add(new ParameterDefinition(ccdModeType));
+
+        var effCfDurRef = new MethodReference("EffectiveConstantForceDuration", module.TypeSystem.Single, scriptOptType) { HasThis = false };
+        effCfDurRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+        var regRagdollRef = new MethodReference("RegisterVitaRagdoll", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+        regRagdollRef.Parameters.Add(new ParameterDefinition(componentType));
+
+        var regDebrisArrayRef = new MethodReference("RegisterVitaDebrisObjects", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+        regDebrisArrayRef.Parameters.Add(new ParameterDefinition(new ArrayType(gameObjectType)));
+
+        var regDebrisRootRef = new MethodReference("RegisterVitaDebrisRoot", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+        regDebrisRootRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+
+        // 10a. Downgrade debris/ragdoll CCD on Vita via SetDebrisCollisionMode()
+        var ccdTargets = new[]
+        {
+            new { Type = "BodyMeshCutter", Method = "EnableBodyMeshCutting" },
+            new { Type = "BodyPartMeshCutter", Method = "PrepareFragmentGameObject" },
+            new { Type = "BodyPartMeshCutter", Method = "SetupFragmentGameObject" },
+            new { Type = "CustomEnemyHead", Method = "Shatter" },
+        };
+        int ccdSites = 0;
+        foreach (var target in ccdTargets)
+        {
+            TypeDefinition td = module.GetType(target.Type);
+            MethodDefinition md = td != null
+                ? td.Methods.FirstOrDefault(m => m.Name == target.Method && m.HasBody)
+                : null;
+            if (md == null)
+            {
+                errors.Add("VitaScriptOpt: missing " + target.Type + "." + target.Method + "()");
+                continue;
+            }
+            if (HasCallTo(md, ScriptOptCompatType, "SetDebrisCollisionMode"))
+                continue;
+
+            int methodHits = 0;
+            foreach (Instruction ins in md.Body.Instructions)
+            {
+                if (ins.OpCode != OpCodes.Call && ins.OpCode != OpCodes.Callvirt)
+                    continue;
+                var mr = ins.Operand as MethodReference;
+                if (mr != null && mr.DeclaringType != null &&
+                    mr.DeclaringType.FullName == "UnityEngine.Rigidbody" &&
+                    mr.Name == "set_collisionDetectionMode" &&
+                    mr.Parameters.Count == 1)
+                {
+                    ins.OpCode = OpCodes.Call;
+                    ins.Operand = setDebrisModeRef;
+                    methodHits++;
+                }
+            }
+            if (methodHits == 0)
+            {
+                errors.Add("VitaScriptOpt: set_collisionDetectionMode not found in " + target.Type + "." + target.Method + "()");
+            }
+            else
+            {
+                changed.Add(md);
+                ccdSites += methodHits;
+                sites += methodHits;
+            }
+        }
+        if (ccdSites > 0)
+            log.Add("VitaScriptOpt: routed " + ccdSites + " debris/ragdoll CCD sites through SetDebrisCollisionMode()");
+
+        // 10b. Register dead ragdolls for Vita solver/FIFO budget (BodyMeshCutter.EnableBodyMeshCutting & PejAiBody.Kill)
+        var ragdollTargets = new[]
+        {
+            new { Type = "BodyMeshCutter", Method = "EnableBodyMeshCutting", Params = 0 },
+            new { Type = "PejAiBody", Method = "Kill", Params = 2 },
+        };
+        foreach (var target in ragdollTargets)
+        {
+            TypeDefinition td = module.GetType(target.Type);
+            MethodDefinition md = td != null
+                ? td.Methods.SingleOrDefault(m => m.Name == target.Method && m.HasBody && m.Parameters.Count == target.Params)
+                : null;
+            if (md == null)
+            {
+                errors.Add("VitaScriptOpt: missing " + target.Type + "." + target.Method + "()");
+                continue;
+            }
+            if (HasCallTo(md, ScriptOptCompatType, "RegisterVitaRagdoll"))
+                continue;
+
+            Instruction lastRet = md.Body.Instructions[md.Body.Instructions.Count - 1];
+            if (lastRet.OpCode != OpCodes.Ret)
+            {
+                errors.Add("VitaScriptOpt: " + target.Type + "." + target.Method + "() does not end with ret");
+                continue;
+            }
+            Repairs.Cleanup.LongBranches(md.Body);
+            ILProcessor il = md.Body.GetILProcessor();
+            Instruction newRet = il.Create(OpCodes.Ret);
+            lastRet.OpCode = OpCodes.Call;
+            lastRet.Operand = enabledRef;
+            Instruction cur = lastRet;
+            Instruction br = il.Create(OpCodes.Brfalse, newRet);
+            il.InsertAfter(cur, br); cur = br;
+            Instruction ld0 = il.Create(OpCodes.Ldarg_0);
+            il.InsertAfter(cur, ld0); cur = ld0;
+            Instruction callReg = il.Create(OpCodes.Call, regRagdollRef);
+            il.InsertAfter(cur, callReg); cur = callReg;
+            il.InsertAfter(cur, newRet);
+
+            changed.Add(md);
+            sites++;
+            log.Add("VitaScriptOpt: added Vita ragdoll budget hook to " + target.Type + "." + target.Method + "()");
+        }
+
+        // 10c. Register shattered body-part shards (BodyPartMeshCutter.AddForceToSlices(GameObject[]))
+        TypeDefinition bpmc = module.GetType("BodyPartMeshCutter");
+        MethodDefinition addForceToSlices = bpmc != null
+            ? bpmc.Methods.SingleOrDefault(m => m.Name == "AddForceToSlices" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        if (addForceToSlices == null)
+        {
+            errors.Add("VitaScriptOpt: missing BodyPartMeshCutter.AddForceToSlices()");
+        }
+        else if (!HasCallTo(addForceToSlices, ScriptOptCompatType, "RegisterVitaDebrisObjects"))
+        {
+            Instruction lastRet = addForceToSlices.Body.Instructions[addForceToSlices.Body.Instructions.Count - 1];
+            if (lastRet.OpCode != OpCodes.Ret)
+            {
+                errors.Add("VitaScriptOpt: BodyPartMeshCutter.AddForceToSlices() does not end with ret");
+            }
+            else
+            {
+                Repairs.Cleanup.LongBranches(addForceToSlices.Body);
+                ILProcessor il = addForceToSlices.Body.GetILProcessor();
+                Instruction newRet = il.Create(OpCodes.Ret);
+                lastRet.OpCode = OpCodes.Call;
+                lastRet.Operand = enabledRef;
+                Instruction cur = lastRet;
+                Instruction br = il.Create(OpCodes.Brfalse, newRet);
+                il.InsertAfter(cur, br); cur = br;
+                Instruction ld1 = il.Create(OpCodes.Ldarg_1);
+                il.InsertAfter(cur, ld1); cur = ld1;
+                Instruction callReg = il.Create(OpCodes.Call, regDebrisArrayRef);
+                il.InsertAfter(cur, callReg); cur = callReg;
+                il.InsertAfter(cur, newRet);
+
+                changed.Add(addForceToSlices);
+                sites++;
+                log.Add("VitaScriptOpt: added Vita debris budget hook to BodyPartMeshCutter.AddForceToSlices()");
+            }
+        }
+
+        // 10d. Register shattered gun shards (GunPickup.ShatterInternal(Vector3))
+        TypeDefinition gunPickup = module.GetType("GunPickup");
+        FieldDefinition shatteredInstanceField = gunPickup != null
+            ? gunPickup.Fields.SingleOrDefault(f => f.Name == "shatteredInstance")
+            : null;
+        MethodDefinition gunShatter = gunPickup != null
+            ? gunPickup.Methods.SingleOrDefault(m => m.Name == "ShatterInternal" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        if (gunPickup == null || shatteredInstanceField == null || gunShatter == null)
+        {
+            errors.Add("VitaScriptOpt: missing GunPickup.ShatterInternal() or shatteredInstance field");
+        }
+        else if (!HasCallTo(gunShatter, ScriptOptCompatType, "RegisterVitaDebrisRoot"))
+        {
+            Instruction lastRet = gunShatter.Body.Instructions[gunShatter.Body.Instructions.Count - 1];
+            if (lastRet.OpCode != OpCodes.Ret)
+            {
+                errors.Add("VitaScriptOpt: GunPickup.ShatterInternal() does not end with ret");
+            }
+            else
+            {
+                Repairs.Cleanup.LongBranches(gunShatter.Body);
+                ILProcessor il = gunShatter.Body.GetILProcessor();
+                Instruction newRet = il.Create(OpCodes.Ret);
+                lastRet.OpCode = OpCodes.Call;
+                lastRet.Operand = enabledRef;
+                Instruction cur = lastRet;
+                Instruction br = il.Create(OpCodes.Brfalse, newRet);
+                il.InsertAfter(cur, br); cur = br;
+                Instruction ld0 = il.Create(OpCodes.Ldarg_0);
+                il.InsertAfter(cur, ld0); cur = ld0;
+                Instruction ldf = il.Create(OpCodes.Ldfld, shatteredInstanceField);
+                il.InsertAfter(cur, ldf); cur = ldf;
+                Instruction callReg = il.Create(OpCodes.Call, regDebrisRootRef);
+                il.InsertAfter(cur, callReg); cur = callReg;
+                il.InsertAfter(cur, newRet);
+
+                changed.Add(gunShatter);
+                sites++;
+                log.Add("VitaScriptOpt: added Vita debris budget hook to GunPickup.ShatterInternal()");
+            }
+        }
+
+        // 10e. Register CustomEnemyHead.Shatter() return list (List<GameObject>)
+        TypeDefinition customHead = module.GetType("CustomEnemyHead");
+        MethodDefinition headShatter = customHead != null
+            ? customHead.Methods.SingleOrDefault(m => m.Name == "Shatter" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (headShatter == null)
+        {
+            errors.Add("VitaScriptOpt: missing CustomEnemyHead.Shatter()");
+        }
+        else if (!HasCallTo(headShatter, ScriptOptCompatType, "RegisterVitaDebrisList"))
+        {
+            Instruction lastRet = headShatter.Body.Instructions[headShatter.Body.Instructions.Count - 1];
+            if (lastRet.OpCode != OpCodes.Ret || headShatter.ReturnType.MetadataType == MetadataType.Void)
+            {
+                errors.Add("VitaScriptOpt: CustomEnemyHead.Shatter() unexpected signature or end instruction");
+            }
+            else
+            {
+                var regDebrisListRef = new MethodReference("RegisterVitaDebrisList", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                regDebrisListRef.Parameters.Add(new ParameterDefinition(headShatter.ReturnType));
+
+                Repairs.Cleanup.LongBranches(headShatter.Body);
+                ILProcessor il = headShatter.Body.GetILProcessor();
+                Instruction newRet = il.Create(OpCodes.Ret);
+                lastRet.OpCode = OpCodes.Call;
+                lastRet.Operand = enabledRef;
+                Instruction cur = lastRet;
+                Instruction br = il.Create(OpCodes.Brfalse, newRet);
+                il.InsertAfter(cur, br); cur = br;
+                Instruction dup = il.Create(OpCodes.Dup);
+                il.InsertAfter(cur, dup); cur = dup;
+                Instruction callReg = il.Create(OpCodes.Call, regDebrisListRef);
+                il.InsertAfter(cur, callReg); cur = callReg;
+                il.InsertAfter(cur, newRet);
+
+                changed.Add(headShatter);
+                sites++;
+                log.Add("VitaScriptOpt: added Vita debris budget hook to CustomEnemyHead.Shatter()");
+            }
+        }
+
+        // 10f. Cap ConstantForce lifetime on shattered shards & hit body parts in PejAiBodyPart
+        TypeDefinition bodyPart = module.GetType("PejAiBodyPart");
+        if (bodyPart == null)
+        {
+            errors.Add("VitaScriptOpt: missing PejAiBodyPart");
+        }
+        else
+        {
+            int cfSites = 0;
+            foreach (MethodDefinition md in bodyPart.Methods)
+            {
+                if (!md.HasBody)
+                    continue;
+                if (HasCallTo(md, ScriptOptCompatType, "EffectiveConstantForceDuration"))
+                    continue;
+
+                bool usesConstantForce = false;
+                foreach (Instruction ins in md.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if (mr != null && mr.DeclaringType != null && mr.DeclaringType.FullName == "UnityEngine.ConstantForce")
+                    {
+                        usesConstantForce = true;
+                        break;
+                    }
+                }
+                if (!usesConstantForce)
+                    continue;
+
+                var destroyCalls = new List<Instruction>();
+                foreach (Instruction ins in md.Body.Instructions)
+                {
+                    if (ins.OpCode != OpCodes.Call)
+                        continue;
+                    var mr = ins.Operand as MethodReference;
+                    if (mr == null || mr.DeclaringType == null ||
+                        mr.DeclaringType.FullName != "UnityEngine.Object" ||
+                        mr.Name != "Destroy" || mr.Parameters.Count != 2 ||
+                        mr.Parameters[1].ParameterType.MetadataType != MetadataType.Single)
+                        continue;
+                    Instruction prev = ins.Previous;
+                    if (prev != null && prev.OpCode == OpCodes.Ldc_R4 && prev.Operand is float && (float)prev.Operand > 0.25f)
+                        destroyCalls.Add(ins);
+                }
+
+                if (destroyCalls.Count > 0)
+                {
+                    Repairs.Cleanup.LongBranches(md.Body);
+                    ILProcessor il = md.Body.GetILProcessor();
+                    foreach (Instruction callIns in destroyCalls)
+                    {
+                        il.InsertBefore(callIns, il.Create(OpCodes.Call, effCfDurRef));
+                        cfSites++;
+                        sites++;
+                    }
+                    changed.Add(md);
+                }
+            }
+            if (cfSites > 0)
+                log.Add("VitaScriptOpt: capped " + cfSites + " ConstantForce Destroy durations in PejAiBodyPart");
+        }
+
+        return sites;
+    }
+
+    static int StripEmptyPhysicsCallbacks(ModuleDefinition module, List<string> log)
+    {
+        int stripped = 0;
+        foreach (TypeDefinition td in module.Types)
+            stripped += StripEmptyPhysicsCallbacksInType(td);
+        if (stripped > 0)
+            log.Add("VitaScriptOpt: stripped " + stripped + " empty no-op physics callbacks");
+        return stripped;
+    }
+
+    static int StripEmptyPhysicsCallbacksInType(TypeDefinition td)
+    {
+        int count = 0;
+        foreach (MethodDefinition md in td.Methods)
+        {
+            if (!md.HasBody || md.IsVirtual || md.IsStatic || !md.IsPrivate)
+                continue;
+            if (md.Name != "OnCollisionStay" && md.Name != "OnTriggerStay" && md.Name != "OnTriggerExit")
+                continue;
+            if (md.Body.ExceptionHandlers.Count != 0)
+                continue;
+
+            bool empty = true;
+            foreach (Instruction ins in md.Body.Instructions)
+            {
+                if (ins.OpCode == OpCodes.Nop || ins.OpCode == OpCodes.Ret)
+                    continue;
+                empty = false;
+                break;
+            }
+            if (!empty)
+                continue;
+
+            md.Name = "__VitaRemoved" + md.Name;
+            count++;
+        }
+        foreach (TypeDefinition nested in td.NestedTypes)
+            count += StripEmptyPhysicsCallbacksInType(nested);
+        return count;
     }
 
     // =========================================================================
