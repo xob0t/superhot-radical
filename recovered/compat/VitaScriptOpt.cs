@@ -681,5 +681,310 @@ namespace SHCompat
             if (mult > 0f)
                 tr.widthMultiplier = mult * 1.8f;
         }
+
+        // --- Vita combat shatter / debris / ragdoll physics budget ---
+        static bool s_PhysConfigParsed;
+        static int s_MaxActiveDebris = 20;
+        static int s_HardMaxActiveDebris = 36;
+        static int s_MaxActiveRagdolls = 2;
+        static bool s_KeepDebrisCCD;
+        static float s_MaxShardConstantForceTime = 0.25f;
+        static float s_DebrisGraceTime = 0.20f;
+        static float s_RagdollGraceTime = 0.35f;
+
+        struct DebrisEntry
+        {
+            public Rigidbody Body;
+            public GameObject Go;
+            public float SpawnTime;
+        }
+
+        struct RagdollEntry
+        {
+            public int RootId;
+            public Rigidbody[] Bodies;
+            public float SpawnTime;
+        }
+
+        static int s_PhysSceneHandle = int.MinValue;
+        static readonly List<DebrisEntry> s_ActiveDebris = new List<DebrisEntry>();
+        static readonly HashSet<int> s_TrackedDebrisIds = new HashSet<int>();
+        static readonly List<RagdollEntry> s_ActiveRagdolls = new List<RagdollEntry>();
+        static readonly HashSet<int> s_TrackedRagdollIds = new HashSet<int>();
+
+        static void EnsurePhysConfig()
+        {
+            if (s_PhysConfigParsed)
+                return;
+            s_PhysConfigParsed = true;
+
+            string debrisEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_DEBRIS_BUDGET");
+            int parsedInt;
+            if (!string.IsNullOrEmpty(debrisEnv) && int.TryParse(debrisEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
+            {
+                s_MaxActiveDebris = parsedInt < 0 ? 0 : parsedInt;
+                s_HardMaxActiveDebris = s_MaxActiveDebris + 16;
+            }
+            string ragdollEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_RAGDOLL_BUDGET");
+            if (!string.IsNullOrEmpty(ragdollEnv) && int.TryParse(ragdollEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
+                s_MaxActiveRagdolls = parsedInt < 0 ? 0 : parsedInt;
+
+            string ccdEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_DEBRIS_CCD");
+            s_KeepDebrisCCD = ccdEnv == "1" || string.Equals(ccdEnv, "true", StringComparison.OrdinalIgnoreCase);
+
+            string cfEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_SHARD_CF_TIME");
+            float parsedFloat;
+            if (!string.IsNullOrEmpty(cfEnv) && float.TryParse(cfEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedFloat) && parsedFloat > 0f)
+                s_MaxShardConstantForceTime = parsedFloat;
+        }
+
+        static void ResetPhysQueuesIfSceneChanged(int sceneHandle)
+        {
+            if (s_PhysSceneHandle == sceneHandle)
+                return;
+            s_PhysSceneHandle = sceneHandle;
+            s_ActiveDebris.Clear();
+            s_TrackedDebrisIds.Clear();
+            s_ActiveRagdolls.Clear();
+            s_TrackedRagdollIds.Clear();
+        }
+
+        public static void SetDebrisCollisionMode(Rigidbody rb, CollisionDetectionMode mode)
+        {
+            if (rb == null)
+                return;
+            if (!VitaPostFX.Enabled())
+            {
+                rb.collisionDetectionMode = mode;
+                return;
+            }
+            EnsurePhysConfig();
+            rb.collisionDetectionMode = s_KeepDebrisCCD ? mode : CollisionDetectionMode.Discrete;
+            rb.sleepThreshold = 0.08f;
+        }
+
+        public static float EffectiveConstantForceDuration(float originalDuration)
+        {
+            if (!VitaPostFX.Enabled())
+                return originalDuration;
+            EnsurePhysConfig();
+            return originalDuration > s_MaxShardConstantForceTime ? s_MaxShardConstantForceTime : originalDuration;
+        }
+
+        static void FreezeDebrisEntry(DebrisEntry entry)
+        {
+            Rigidbody rb = entry.Body;
+            if (rb != null)
+            {
+                if (!rb.isKinematic)
+                {
+                    rb.velocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                    rb.isKinematic = true;
+                }
+                rb.interpolation = RigidbodyInterpolation.None;
+            }
+            GameObject go = entry.Go;
+            if (go != null)
+            {
+                Collider col = go.GetComponent<Collider>();
+                if (col != null && col.enabled)
+                    col.enabled = false;
+            }
+        }
+
+        static void FreezeRagdollEntry(RagdollEntry entry)
+        {
+            Rigidbody[] bodies = entry.Bodies;
+            if (bodies == null)
+                return;
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                Rigidbody rb = bodies[i];
+                if (rb == null)
+                    continue;
+                if (!rb.isKinematic)
+                {
+                    rb.velocity = Vector3.zero;
+                    rb.angularVelocity = Vector3.zero;
+                    rb.isKinematic = true;
+                }
+                rb.interpolation = RigidbodyInterpolation.None;
+            }
+        }
+
+        static void AddDebrisBody(Rigidbody rb, GameObject go, float now)
+        {
+            if (rb == null || go == null)
+                return;
+            int id = rb.GetInstanceID();
+            if (!s_TrackedDebrisIds.Add(id))
+                return;
+            rb.collisionDetectionMode = s_KeepDebrisCCD ? rb.collisionDetectionMode : CollisionDetectionMode.Discrete;
+            rb.solverIterations = 1;
+            rb.sleepThreshold = 0.08f;
+            if (rb.angularDrag < 0.25f)
+                rb.angularDrag = 0.25f;
+            DebrisEntry entry;
+            entry.Body = rb;
+            entry.Go = go;
+            entry.SpawnTime = now;
+            s_ActiveDebris.Add(entry);
+        }
+
+        static void PruneDebrisQueue(float now, bool enforceSoftCap)
+        {
+            int idx = 0;
+            while (idx < s_ActiveDebris.Count)
+            {
+                DebrisEntry e = s_ActiveDebris[idx];
+                if (e.Body == null || e.Go == null || !e.Go.activeInHierarchy || e.Body.isKinematic)
+                {
+                    s_ActiveDebris.RemoveAt(idx);
+                    continue;
+                }
+                int count = s_ActiveDebris.Count;
+                bool overHard = count > s_HardMaxActiveDebris;
+                bool overSoft = enforceSoftCap && count > s_MaxActiveDebris && (now - e.SpawnTime) >= s_DebrisGraceTime;
+                if (overHard || overSoft)
+                {
+                    FreezeDebrisEntry(e);
+                    s_ActiveDebris.RemoveAt(idx);
+                    continue;
+                }
+                if (!overSoft && count <= s_HardMaxActiveDebris)
+                    break;
+                idx++;
+            }
+        }
+
+        static void PruneRagdollQueue(float now)
+        {
+            int idx = 0;
+            while (idx < s_ActiveRagdolls.Count)
+            {
+                RagdollEntry e = s_ActiveRagdolls[idx];
+                if (e.Bodies == null || e.Bodies.Length == 0)
+                {
+                    s_ActiveRagdolls.RemoveAt(idx);
+                    continue;
+                }
+                if (s_ActiveRagdolls.Count > s_MaxActiveRagdolls && (now - e.SpawnTime) >= s_RagdollGraceTime)
+                {
+                    FreezeRagdollEntry(e);
+                    s_ActiveRagdolls.RemoveAt(idx);
+                    continue;
+                }
+                break;
+            }
+        }
+
+        public static void RegisterVitaDebrisObjects(GameObject[] objects)
+        {
+            if (!VitaPostFX.Enabled() || objects == null || objects.Length == 0)
+                return;
+            EnsurePhysConfig();
+            ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
+            float now = Time.time;
+            for (int i = 0; i < objects.Length; i++)
+            {
+                GameObject go = objects[i];
+                if (go == null)
+                    continue;
+                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now);
+            }
+            PruneDebrisQueue(now, true);
+        }
+
+        public static void RegisterVitaDebrisList(List<GameObject> objects)
+        {
+            if (!VitaPostFX.Enabled() || objects == null || objects.Count == 0)
+                return;
+            EnsurePhysConfig();
+            ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
+            float now = Time.time;
+            for (int i = 0; i < objects.Count; i++)
+            {
+                GameObject go = objects[i];
+                if (go == null)
+                    continue;
+                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now);
+            }
+            PruneDebrisQueue(now, true);
+        }
+
+        public static void RegisterVitaDebrisRoot(GameObject root)
+        {
+            if (!VitaPostFX.Enabled() || root == null)
+                return;
+            EnsurePhysConfig();
+            ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
+            Rigidbody[] rbs = root.GetComponentsInChildren<Rigidbody>(false);
+            if (rbs == null || rbs.Length == 0)
+                return;
+            float now = Time.time;
+            for (int i = 0; i < rbs.Length; i++)
+            {
+                Rigidbody rb = rbs[i];
+                if (rb == null)
+                    continue;
+                AddDebrisBody(rb, rb.gameObject, now);
+            }
+            PruneDebrisQueue(now, true);
+        }
+
+        public static void RegisterVitaRagdoll(Component root)
+        {
+            if (!VitaPostFX.Enabled() || root == null)
+                return;
+            EnsurePhysConfig();
+            ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
+            int rootId = root.gameObject.GetInstanceID();
+            if (!s_TrackedRagdollIds.Add(rootId))
+                return;
+
+            Rigidbody[] all = root.GetComponentsInChildren<Rigidbody>(false);
+            if (all == null || all.Length == 0)
+                return;
+
+            var kept = new List<Rigidbody>(all.Length);
+            for (int i = 0; i < all.Length; i++)
+            {
+                Rigidbody rb = all[i];
+                if (rb == null)
+                    continue;
+                if (rb.gameObject.GetComponent<GunPickup>() != null)
+                    continue;
+                if (!s_KeepDebrisCCD)
+                    rb.collisionDetectionMode = CollisionDetectionMode.Discrete;
+                rb.solverIterations = 3;
+                rb.sleepThreshold = 0.08f;
+                kept.Add(rb);
+            }
+            if (kept.Count == 0)
+                return;
+
+            float now = Time.time;
+            RagdollEntry entry;
+            entry.RootId = rootId;
+            entry.Bodies = kept.ToArray();
+            entry.SpawnTime = now;
+            s_ActiveRagdolls.Add(entry);
+            PruneRagdollQueue(now);
+        }
+
+        public static void TickVitaPhysicsBudgets(int sceneHandle)
+        {
+            if (!VitaPostFX.Enabled())
+                return;
+            ResetPhysQueuesIfSceneChanged(sceneHandle);
+            if (s_ActiveDebris.Count <= s_MaxActiveDebris && s_ActiveRagdolls.Count <= s_MaxActiveRagdolls)
+                return;
+            float now = Time.time;
+            if (s_ActiveDebris.Count > s_MaxActiveDebris)
+                PruneDebrisQueue(now, true);
+            if (s_ActiveRagdolls.Count > s_MaxActiveRagdolls)
+                PruneRagdollQueue(now);
+        }
     }
 }

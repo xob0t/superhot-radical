@@ -1047,6 +1047,7 @@ namespace SHCompat
 
             Scene activeScene = SceneManager.GetActiveScene();
             ApplyVitaVSync(activeScene);
+            VitaScriptOpt.TickVitaPhysicsBudgets(activeScene.handle);
 
             if (!s_SkipEmptyUI)
                 return;
