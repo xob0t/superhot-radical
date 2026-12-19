@@ -1,7 +1,6 @@
 // Cleanroom XULM/Generic Crystal 0.8 postbeta & fovindepepndent single-pass FP16 fragment program.
 // Renders SUPERHOT's iconic faceted crimson crystal enemies and glossy obsidian weapons with
-// zero per-pixel rsqrt/pow, 0 dependent reads, uniform math folded into the secondary program,
-// and <= 21 cycles / 2 temps in parallel mode on SGX543MP4+.
+// zero per-pixel rsqrt/pow, no dependent reads and uniform math in the secondary program.
 uniform sampler2D _MainTex;
 
 #ifdef HAS__Color
@@ -31,6 +30,11 @@ uniform float _ReceivedLightPower;
 uniform float4 _SpecColor;
 #else
 #define _SpecColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__SuperSpecColor
+uniform float4 _SuperSpecColor;
+#else
+#define _SuperSpecColor _SpecColor
 #endif
 #ifdef HAS__SpecularPower
 uniform float _SpecularPower;
@@ -86,7 +90,10 @@ half4 main(float2 uv0 : TEXCOORD0,
 
     half s2 = ndh * ndh;
     half s4 = s2 * s2;
-    half spec_s = s4 * s4;
+    // Tight highlights leave room for the diffuse facets on the LDR target.
+    // The material supplies a separate, warmer colour for the narrow lobe.
+    half s8 = s4 * s4;
+    half spec_s = s8 * s8;
     half f1 = half(1.0) - ndv;
     half rim_s = f1 * f1 * f1;
 
@@ -109,9 +116,8 @@ half4 main(float2 uv0 : TEXCOORD0,
     half diff_gain = max((half)_AlbedoPower, half(0.15)) * max((half)_ReceivedLightPower, half(0.35));
     half3 diff_tint = color_tint * (lcol * (diff_gain * gscale));
     half3 const_add = ((half3)_EmissionColor.rgb + half3(0.22, 0.22, 0.22) * saturate((half)_Focus)) * gscale;
-    half3 spec_col = (half3)_SpecColor.rgb * gscale;
-    half spec_p = max((half)_SpecularPower, half(0.0));
-    half super_p = max((half)_SuperSpecularPower, half(0.0));
+    half3 spec_col = (half3)_SpecColor.rgb * (gscale * max((half)_SpecularPower, half(0.0)));
+    half3 super_col = (half3)_SuperSpecColor.rgb * (gscale * max((half)_SuperSpecularPower, half(0.0)));
     half3 rim_col = (half3)_PrimaryRimColor.rgb * (saturate((half)_RimPower) * gscale);
     half refl_gain = saturate((half)_ReflectionPower) * (half(0.65) * gscale);
     half3 env_base = (color_tint * half(0.45)) * refl_gain;
@@ -120,7 +126,8 @@ half4 main(float2 uv0 : TEXCOORD0,
 
     half facet = wnormal_fbase.w + half(0.16) * ndv;
     half3 col = tex_rgb * (diff_tint * facet + env_base * v_env.w) + (const_add + env_sky * v_env.w);
-    col += spec_col * (spec_s * (spec_p + super_p * spec_s));
+    col += spec_s * spec_col;
+    col += spec_s * spec_s * super_col;
     col += rim_col * rim_s;
     col = min(col, half3(clamp_cap, clamp_cap, clamp_cap));
     col = col * hv_fmul.w + fog_add.xyz;

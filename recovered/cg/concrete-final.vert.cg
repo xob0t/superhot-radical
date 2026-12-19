@@ -107,7 +107,7 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
 #else
     o_uv1 = uv1;
 #endif
-    float ndl_scale = 0.84 + 0.28 * ndl;
+    float ndl_scale = 0.84 + 0.40 * ndl;
     o_lm_scale_red = float4(alb_scale * ndl_scale, red_add);
     o_amb_scaled = float4(amb_off * alb_scale, 0.0);
 #else

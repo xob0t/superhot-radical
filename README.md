@@ -122,7 +122,7 @@ The check reports the worst single frame and the slowest rolling nine and thirty
 
 After a Windows build, run `python -I tools/check_vita_replay.py` with Pillow installed. The hidden offline run enables the Vita pad and effects, loads scene 3 on frame 60 and uses only controller inputs to win the room. It checks the live enemy, fall and settled body against five 960×544 readbacks, and requires three enemy deaths, playback and a clean 930-frame report. The captures stay under `work/`. Use `--check <capture>` to inspect an existing run.
 
-For a visual check on a test-controls Vita, use the locked runner with `scripts/vita/replay-calls.txt`, `scripts/vita/replay-input.txt`, 930 frames, `RADICAL_FIXED_DT=30` and `RADICAL_RENDER_SHOT=505,785,795,805,815,825,835`. The right-hand enemy should fall and stay visible while the second enemy falls. These fixed-step captures test playback only. Measure frame pacing in a separate real-time run.
+For a visual check on a test-controls Vita, use the locked runner with `scripts/vita/replay-calls.txt`, `scripts/vita/replay-input.txt`, 930 frames, `RADICAL_FIXED_DT=30` and `RADICAL_RENDER_SHOT=505,785,795,805,815,825,835`. Run `python -I tools/check_vita_replay.py --vita <console-output-directory>` to check the native readbacks. The right-hand enemy should fall and stay visible while the second enemy falls. The check also samples the wall above and inside the U in SUPER and the H in HOT. A brightness jump there catches opaque glyph padding, and an adjacent white stroke confirms the text was drawn. These fixed-step captures test playback only. Measure frame pacing in a separate real-time run.
 
 ## ARMv7 code generation
 

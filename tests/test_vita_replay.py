@@ -48,6 +48,27 @@ class ReplayTests(unittest.TestCase):
             with self.subTest(missing=missing), self.assertRaises(ValueError):
                 replay.check_route(LOG, REPORT.replace(missing, ""))
 
+    def test_glyph_background_and_missing_stroke(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("requires Pillow")
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(StringIO()):
+            render = Path(temp)
+            image = Image.new("L", (960, 544), 160)
+            image.paste(255, (216, 190, 220, 225))
+            image.paste(255, (50, 170, 80, 200))
+            for frame in (805, 835):
+                image.save(render / f"shot-{frame}-backbuffer.png")
+            replay.check_glyphs(render)
+            image.paste(188, (230, 147, 345, 335))
+            image.save(render / "shot-805-backbuffer.png")
+            with self.assertRaisesRegex(ValueError, "visible glyph background"):
+                replay.check_glyphs(render)
+            Image.new("L", image.size, 160).save(render / "shot-805-backbuffer.png")
+            with self.assertRaisesRegex(ValueError, "missing text"):
+                replay.check_glyphs(render)
+
     def test_body_survives_and_moves(self):
         try:
             from PIL import Image
