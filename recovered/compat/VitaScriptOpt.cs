@@ -688,9 +688,19 @@ namespace SHCompat
         static int s_HardMaxActiveDebris = 36;
         static int s_MaxActiveRagdolls = 2;
         static bool s_KeepDebrisCCD;
+        static bool s_RecordDebrisShards;
         static float s_MaxShardConstantForceTime = 0.25f;
         static float s_DebrisGraceTime = 0.20f;
         static float s_RagdollGraceTime = 0.35f;
+
+        // --- Vita combat update / replay / burst-particle budgets ---
+        static bool s_CombatConfigParsed;
+        static int s_AIProbesPerFrame = 1;
+        static int s_AISlowMoStride = 4;
+        static int s_ReplayStrideOverride = -1;
+        static int s_MaxBurstParticles = 24;
+        static int s_ParticleSceneHandle = int.MinValue;
+        static readonly HashSet<int> s_CappedParticleIds = new HashSet<int>();
 
         struct DebrisEntry
         {
@@ -702,6 +712,7 @@ namespace SHCompat
         struct RagdollEntry
         {
             public int RootId;
+            public GameObject Root;
             public Rigidbody[] Bodies;
             public float SpawnTime;
         }
@@ -732,10 +743,102 @@ namespace SHCompat
             string ccdEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_DEBRIS_CCD");
             s_KeepDebrisCCD = ccdEnv == "1" || string.Equals(ccdEnv, "true", StringComparison.OrdinalIgnoreCase);
 
+            string recShardEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_RECORD_SHARDS");
+            s_RecordDebrisShards = recShardEnv == "1" || string.Equals(recShardEnv, "true", StringComparison.OrdinalIgnoreCase);
+
             string cfEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_SHARD_CF_TIME");
             float parsedFloat;
             if (!string.IsNullOrEmpty(cfEnv) && float.TryParse(cfEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedFloat) && parsedFloat > 0f)
                 s_MaxShardConstantForceTime = parsedFloat;
+        }
+
+        static void EnsureCombatConfig()
+        {
+            if (s_CombatConfigParsed)
+                return;
+            s_CombatConfigParsed = true;
+
+            int parsedInt;
+            string probesEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_AI_PROBES_PER_FRAME");
+            if (!string.IsNullOrEmpty(probesEnv) && int.TryParse(probesEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
+                s_AIProbesPerFrame = parsedInt < 1 ? 1 : parsedInt;
+
+            string strideEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_AI_SLOWMO_STRIDE");
+            if (!string.IsNullOrEmpty(strideEnv) && int.TryParse(strideEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
+                s_AISlowMoStride = parsedInt < 1 ? 1 : parsedInt;
+
+            string replayEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_REPLAY_STRIDE");
+            if (!string.IsNullOrEmpty(replayEnv) && int.TryParse(replayEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
+                s_ReplayStrideOverride = parsedInt < 0 ? 0 : parsedInt;
+
+            string partEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_BURST_PARTICLES");
+            if (!string.IsNullOrEmpty(partEnv) && int.TryParse(partEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
+                s_MaxBurstParticles = parsedInt < 0 ? 0 : parsedInt;
+        }
+
+        public static bool ShouldSkipAIEnvironmentUpdate()
+        {
+            if (!VitaPostFX.Enabled())
+                return false;
+            EnsureCombatConfig();
+            if (s_AISlowMoStride <= 1)
+                return false;
+            if (Time.timeScale >= 0.25f)
+                return false;
+            return (Time.frameCount % s_AISlowMoStride) != 0;
+        }
+
+        public static int EffectiveAIProbesPerFrame(int originalProbes)
+        {
+            if (!VitaPostFX.Enabled())
+                return originalProbes;
+            EnsureCombatConfig();
+            return originalProbes > s_AIProbesPerFrame ? s_AIProbesPerFrame : originalProbes;
+        }
+
+        public static int EffectivePiotrStride(int originalStride)
+        {
+            if (!VitaPostFX.Enabled())
+                return originalStride;
+            EnsureCombatConfig();
+            if (s_ReplayStrideOverride == 0)
+                return originalStride;
+            if (s_ReplayStrideOverride > 0)
+                return s_ReplayStrideOverride;
+            return originalStride >= 6 ? 12 : 9;
+        }
+
+        public static void CapVitaBurstParticles(GameObject go)
+        {
+            if (!VitaPostFX.Enabled() || go == null)
+                return;
+            EnsureCombatConfig();
+            if (s_MaxBurstParticles <= 0)
+                return;
+
+            int handle = SceneManager.GetActiveScene().handle;
+            if (handle != s_ParticleSceneHandle)
+            {
+                s_ParticleSceneHandle = handle;
+                s_CappedParticleIds.Clear();
+            }
+
+            int id = go.GetInstanceID();
+            if (!s_CappedParticleIds.Add(id))
+                return;
+
+            ParticleSystem[] systems = go.GetComponentsInChildren<ParticleSystem>(true);
+            if (systems == null)
+                return;
+            for (int i = 0; i < systems.Length; i++)
+            {
+                ParticleSystem ps = systems[i];
+                if (ps == null)
+                    continue;
+                ParticleSystem.MainModule main = ps.main;
+                if (main.maxParticles > s_MaxBurstParticles)
+                    main.maxParticles = s_MaxBurstParticles;
+            }
         }
 
         static void ResetPhysQueuesIfSceneChanged(int sceneHandle)
@@ -790,26 +893,47 @@ namespace SHCompat
                 Collider col = go.GetComponent<Collider>();
                 if (col != null && col.enabled)
                     col.enabled = false;
+                PiotrThis piotr = go.GetComponent<PiotrThis>();
+                if (piotr != null && piotr.enabled)
+                    piotr.enabled = false;
             }
         }
 
         static void FreezeRagdollEntry(RagdollEntry entry)
         {
             Rigidbody[] bodies = entry.Bodies;
-            if (bodies == null)
-                return;
-            for (int i = 0; i < bodies.Length; i++)
+            if (bodies != null)
             {
-                Rigidbody rb = bodies[i];
-                if (rb == null)
-                    continue;
-                if (!rb.isKinematic)
+                for (int i = 0; i < bodies.Length; i++)
                 {
-                    rb.velocity = Vector3.zero;
-                    rb.angularVelocity = Vector3.zero;
-                    rb.isKinematic = true;
+                    Rigidbody rb = bodies[i];
+                    if (rb == null)
+                        continue;
+                    if (!rb.isKinematic)
+                    {
+                        rb.velocity = Vector3.zero;
+                        rb.angularVelocity = Vector3.zero;
+                        rb.isKinematic = true;
+                    }
+                    rb.interpolation = RigidbodyInterpolation.None;
                 }
-                rb.interpolation = RigidbodyInterpolation.None;
+            }
+            GameObject root = entry.Root;
+            if (root != null)
+            {
+                PiotrThis[] recorders = root.GetComponentsInChildren<PiotrThis>(false);
+                if (recorders != null)
+                {
+                    for (int i = 0; i < recorders.Length; i++)
+                    {
+                        PiotrThis p = recorders[i];
+                        if (p == null || !p.enabled)
+                            continue;
+                        if (p.gameObject.GetComponent<GunPickup>() != null)
+                            continue;
+                        p.enabled = false;
+                    }
+                }
             }
         }
 
@@ -825,6 +949,12 @@ namespace SHCompat
             rb.sleepThreshold = 0.08f;
             if (rb.angularDrag < 0.25f)
                 rb.angularDrag = 0.25f;
+            if (!s_RecordDebrisShards)
+            {
+                PiotrThis piotr = go.GetComponent<PiotrThis>();
+                if (piotr != null && piotr.enabled)
+                    piotr.enabled = false;
+            }
             DebrisEntry entry;
             entry.Body = rb;
             entry.Go = go;
@@ -967,6 +1097,7 @@ namespace SHCompat
             float now = Time.time;
             RagdollEntry entry;
             entry.RootId = rootId;
+            entry.Root = root.gameObject;
             entry.Bodies = kept.ToArray();
             entry.SpawnTime = now;
             s_ActiveRagdolls.Add(entry);

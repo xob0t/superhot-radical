@@ -131,9 +131,14 @@
     "env": {
       "RADICAL_AUDIO_PRELOAD": "0",
       "RADICAL_AUDIO_KEEP_COMPRESSED": "1",
+      "RADICAL_AUDIO_RATE": "24000",
+      "RADICAL_AUDIO_REAL_VOICES": "10",
+      "RADICAL_AUDIO_MEMORY_BUFFER_MS": "500",
+      "RADICAL_AUDIO_DECODE_CACHE": "12",
+      "RADICAL_AUDIO_DECODE_SECONDS": "6.0",
       "RADICAL_VITA_GXM_PREWARM_LPDDR_MIB": "16",
       "RADICAL_RENDER_SCALE": "1.0",
-      "RADICAL_SKIN_POSE_EPS": "0.002"
+      "RADICAL_SKIN_POSE_EPS": "0.008"
     }
   },
   "assemblies": [
@@ -150,6 +155,7 @@
           "UnityEngine.CoreModule.dll",
           "UnityEngine.AudioModule.dll",
           "UnityEngine.InputLegacyModule.dll",
+          "UnityEngine.ParticleSystemModule.dll",
           "UnityEngine.PhysicsModule.dll",
           "UnityEngine.UIModule.dll",
           "UnityEngine.UI.dll",
