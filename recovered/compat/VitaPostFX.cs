@@ -1689,6 +1689,7 @@ namespace SHCompat
 
         static bool s_MaxDtConfigParsed;
         static float s_VitaMaxDt = 0.0334f;
+        static float s_VitaFixedDt = 0.03333333f;
         static int s_LastAppliedMaxDtSceneHandle = int.MinValue;
 
         static void EnsureVSyncConfigParsed()
@@ -1755,10 +1756,10 @@ namespace SHCompat
             }
         }
 
-        // Caps Time.maximumDeltaTime on 30 FPS Vita gameplay scenes so a single shatter/GC spike
-        // cannot trigger a 6-8 step FixedUpdate catch-up death spiral. 0.0334s matches 30 FPS
-        // (2 x 60 Hz FixedUpdate steps/frame, full real-time speed during normal 30 FPS play).
-        // Set SUPERHOT_VITA_MAX_DT=0 to disable, or a positive float in seconds to override.
+        // Caps Time.maximumDeltaTime and sets a 30 Hz Time.fixedDeltaTime on 30 FPS Vita gameplay
+        // scenes so moving frames run at most 1 PhysX step/frame (matching PC's 1:1 60 Hz cadence
+        // at 60 FPS and cutting moving-frame physics CPU in half).
+        // Set SUPERHOT_VITA_MAX_DT=0 or SUPERHOT_VITA_FIXED_DT=0 to disable, or positive seconds to override.
         static void ApplyVitaPhysicsPacing(Scene scene)
         {
             if (!s_MaxDtConfigParsed)
@@ -1771,20 +1772,34 @@ namespace SHCompat
                     if (float.TryParse(env.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
                         s_VitaMaxDt = parsed > 0f ? parsed : 0f;
                 }
+                string fdtEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_FIXED_DT");
+                if (!string.IsNullOrEmpty(fdtEnv))
+                {
+                    float parsed;
+                    if (float.TryParse(fdtEnv.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
+                        s_VitaFixedDt = parsed > 0f ? parsed : 0f;
+                }
             }
-            if (s_VitaMaxDt <= 0f)
+            if (s_VitaMaxDt <= 0f && s_VitaFixedDt <= 0f)
                 return;
             int handle = scene.handle;
             string sceneName = scene.name;
             if (IsMenuSceneName(sceneName))
                 return;
-            if (handle == s_LastAppliedMaxDtSceneHandle && Time.maximumDeltaTime <= s_VitaMaxDt + 1e-4f)
+            bool maxOk = s_VitaMaxDt <= 0f || Time.maximumDeltaTime <= s_VitaMaxDt + 1e-4f;
+            bool fdtOk = s_VitaFixedDt <= 0f || Math.Abs(Time.fixedDeltaTime - s_VitaFixedDt) < 1e-4f;
+            if (handle == s_LastAppliedMaxDtSceneHandle && maxOk && fdtOk)
                 return;
             s_LastAppliedMaxDtSceneHandle = handle;
-            if (Time.maximumDeltaTime > s_VitaMaxDt)
+            if (s_VitaMaxDt > 0f && Time.maximumDeltaTime > s_VitaMaxDt)
             {
                 Time.maximumDeltaTime = s_VitaMaxDt;
                 Debug.Log("SHCompat.VitaPostFX: maximumDeltaTime=" + s_VitaMaxDt.ToString("0.0000", CultureInfo.InvariantCulture) + " (scene='" + (sceneName ?? "") + "')");
+            }
+            if (s_VitaFixedDt > 0f && Math.Abs(Time.fixedDeltaTime - s_VitaFixedDt) >= 1e-4f)
+            {
+                Time.fixedDeltaTime = s_VitaFixedDt;
+                Debug.Log("SHCompat.VitaPostFX: fixedDeltaTime=" + s_VitaFixedDt.ToString("0.0000", CultureInfo.InvariantCulture) + " (scene='" + (sceneName ?? "") + "')");
             }
         }
     }

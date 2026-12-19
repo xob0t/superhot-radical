@@ -66,8 +66,11 @@ namespace SHCompat
         static float s_LookAtDt;
         static bool s_LookAtHasPlayer;
 
-        // --- Pending PiotrThis.StartRecording() queue (when !SHReplaysManager.Instance.IsRecording) ---
+        // --- Pending PiotrThis.StartRecording() and LateUpdate Record() queues ---
         static readonly List<PiotrThis> s_PendingPiotrStarts = new List<PiotrThis>();
+        static readonly List<PiotrThis> s_PendingPiotrRecords = new List<PiotrThis>();
+        static readonly HashSet<int> s_PendingPiotrRecordIds = new HashSet<int>();
+        static int s_PendingPiotrRecordScene = int.MinValue;
 
         // --- Vita distance-adaptive bullet & trail visibility ---
         static bool s_VisConfigParsed;
@@ -446,6 +449,52 @@ namespace SHCompat
             }
         }
 
+        public static void RegisterPendingPiotrRecord(PiotrThis p)
+        {
+            if (p == null)
+                return;
+            int handle = SceneManager.GetActiveScene().handle;
+            if (handle != s_PendingPiotrRecordScene)
+            {
+                s_PendingPiotrRecordScene = handle;
+                s_PendingPiotrRecords.Clear();
+                s_PendingPiotrRecordIds.Clear();
+            }
+            int id = p.GetInstanceID();
+            if (!s_PendingPiotrRecordIds.Add(id))
+                return;
+            s_PendingPiotrRecords.Add(p);
+        }
+
+        public static void FlushPendingPiotrRecords()
+        {
+            int count = s_PendingPiotrRecords.Count;
+            if (count == 0)
+                return;
+
+            int handle = SceneManager.GetActiveScene().handle;
+            if (handle != s_PendingPiotrRecordScene)
+            {
+                s_PendingPiotrRecordScene = handle;
+                s_PendingPiotrRecords.Clear();
+                s_PendingPiotrRecordIds.Clear();
+                return;
+            }
+
+            SHReplays.SHReplaysManager mgr = SHReplays.SHReplaysManager.Instance;
+            if (mgr == null || !mgr.IsRecording)
+                return;
+
+            for (int i = 0; i < count; i++)
+            {
+                PiotrThis p = s_PendingPiotrRecords[i];
+                if (p != null && p.isActiveAndEnabled)
+                    p.Record();
+            }
+            s_PendingPiotrRecords.Clear();
+            s_PendingPiotrRecordIds.Clear();
+        }
+
         // --- Vita distance-adaptive bullet & trail visibility ---
 
         static void EnsureVisConfig()
@@ -682,16 +731,23 @@ namespace SHCompat
                 tr.widthMultiplier = mult * 1.8f;
         }
 
-        // --- Vita combat shatter / debris / ragdoll physics budget ---
+        // --- Vita combat shatter / debris / ragdoll physics & visual budget ---
         static bool s_PhysConfigParsed;
-        static int s_MaxActiveDebris = 20;
-        static int s_HardMaxActiveDebris = 36;
-        static int s_MaxActiveRagdolls = 2;
+        static int s_MaxActiveDebris = 10;
+        static int s_HardMaxActiveDebris = 16;
+        static int s_MaxActiveRagdolls = 1;
+        static int s_MaxVisibleFrozenDebris = 12;
+        static int s_MaxVisibleFrozenRagdolls = 2;
         static bool s_KeepDebrisCCD;
         static bool s_RecordDebrisShards;
         static float s_MaxShardConstantForceTime = 0.25f;
-        static float s_DebrisGraceTime = 0.20f;
-        static float s_RagdollGraceTime = 0.35f;
+        static float s_DebrisGraceTime = 0.16f;
+        static float s_DebrisUnscaledGraceTime = 1.2f;
+        static float s_DebrisAutoFreezeTime = 0.65f;
+        static float s_RagdollGraceTime = 0.25f;
+        static float s_RagdollUnscaledGraceTime = 1.5f;
+        static float s_RagdollAutoFreezeTime = 1.0f;
+        static float s_VisibleDebrisGraceTime = 0.8f;
 
         // --- Vita combat update / replay / burst-particle budgets ---
         static bool s_CombatConfigParsed;
@@ -701,12 +757,17 @@ namespace SHCompat
         static int s_MaxBurstParticles = 24;
         static int s_ParticleSceneHandle = int.MinValue;
         static readonly HashSet<int> s_CappedParticleIds = new HashSet<int>();
+        static int s_AnimHdrSceneHandle = int.MinValue;
+        static readonly HashSet<int> s_AnimHdrInitialized = new HashSet<int>();
+        static readonly List<PejAiController> s_LodSorted = new List<PejAiController>();
+        static Vector3 s_LodPlayerPos;
 
         struct DebrisEntry
         {
             public Rigidbody Body;
             public GameObject Go;
             public float SpawnTime;
+            public float SpawnUnscaledTime;
         }
 
         struct RagdollEntry
@@ -715,13 +776,16 @@ namespace SHCompat
             public GameObject Root;
             public Rigidbody[] Bodies;
             public float SpawnTime;
+            public float SpawnUnscaledTime;
         }
 
         static int s_PhysSceneHandle = int.MinValue;
         static readonly List<DebrisEntry> s_ActiveDebris = new List<DebrisEntry>();
         static readonly HashSet<int> s_TrackedDebrisIds = new HashSet<int>();
+        static readonly List<DebrisEntry> s_FrozenDebris = new List<DebrisEntry>();
         static readonly List<RagdollEntry> s_ActiveRagdolls = new List<RagdollEntry>();
         static readonly HashSet<int> s_TrackedRagdollIds = new HashSet<int>();
+        static readonly List<RagdollEntry> s_FrozenRagdolls = new List<RagdollEntry>();
 
         static void EnsurePhysConfig()
         {
@@ -739,6 +803,14 @@ namespace SHCompat
             string ragdollEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_RAGDOLL_BUDGET");
             if (!string.IsNullOrEmpty(ragdollEnv) && int.TryParse(ragdollEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
                 s_MaxActiveRagdolls = parsedInt < 0 ? 0 : parsedInt;
+
+            string visDebrisEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_VISIBLE_SHARDS");
+            if (!string.IsNullOrEmpty(visDebrisEnv) && int.TryParse(visDebrisEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
+                s_MaxVisibleFrozenDebris = parsedInt < 0 ? 0 : parsedInt;
+
+            string visCorpseEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_VISIBLE_CORPSES");
+            if (!string.IsNullOrEmpty(visCorpseEnv) && int.TryParse(visCorpseEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
+                s_MaxVisibleFrozenRagdolls = parsedInt < 0 ? 0 : parsedInt;
 
             string ccdEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_DEBRIS_CCD");
             s_KeepDebrisCCD = ccdEnv == "1" || string.Equals(ccdEnv, "true", StringComparison.OrdinalIgnoreCase);
@@ -805,7 +877,213 @@ namespace SHCompat
                 return originalStride;
             if (s_ReplayStrideOverride > 0)
                 return s_ReplayStrideOverride;
+            // At 30 Hz fixedDeltaTime (0.0333s), 6/8 keeps smooth ~4-5 Hz interpolated replay keyframes.
+            if (Time.fixedDeltaTime >= 0.025f)
+                return originalStride >= 6 ? 8 : 6;
             return originalStride >= 6 ? 12 : 9;
+        }
+
+        static bool IsDescendantOf(Transform t, Transform root)
+        {
+            if (t == null || root == null)
+                return false;
+            for (Transform cur = t; cur != null; cur = cur.parent)
+            {
+                if (cur == root)
+                    return true;
+            }
+            return false;
+        }
+
+        // Fast line-of-sight check for PejAiController.CanSeeTarget() on Vita:
+        // checks FOV angle and distance before physics, runs a cheap 0-radius Physics.Raycast
+        // (~0.19 ms on Vita vs ~4.8 ms for a 0.2m SphereCast across a full level MeshCollider),
+        // steps past the enemy's own capsule on self-hit, and falls back to SphereCastNonAlloc
+        // only if the offset ray still hits self.
+        public static bool FastCanSeeTarget(
+            Transform eyes,
+            Transform body,
+            Transform target,
+            bool ignoreSightAngle,
+            float sightDistance,
+            float sightAngle,
+            int layerMask,
+            RaycastHit[] cachedHits)
+        {
+            if (eyes == null || target == null)
+                return false;
+
+            Vector3 eyesPos = eyes.position;
+            Vector3 diff = target.position - eyesPos;
+            float sqrDist = diff.sqrMagnitude;
+            float maxCheck = sightDistance + 1.5f;
+            if (sqrDist > maxCheck * maxCheck)
+                return false;
+
+            float dist = (float)Math.Sqrt(sqrDist);
+            Vector3 dir = dist > 1e-5f ? (diff / dist) : Vector3.zero;
+
+            if (!ignoreSightAngle)
+            {
+                Vector3 fwd = eyes.forward;
+                if (Vector3.Dot(fwd, dir) < 0f)
+                    return false;
+                if (Vector3.Angle(fwd, dir) > sightAngle)
+                    return false;
+            }
+
+            float castDist = dist + 1.5f;
+            if (castDist > sightDistance)
+                castDist = sightDistance;
+            if (castDist <= 0f)
+                return false;
+
+            RaycastHit hit;
+            if (!Physics.Raycast(eyesPos, dir, out hit, castDist, layerMask))
+                return false;
+
+            Collider hitCol = hit.collider;
+            if (hitCol == null)
+                return false;
+
+            bool isSelf = body != null && IsDescendantOf(hitCol.transform, body);
+            if (!isSelf)
+                return hitCol.transform.GetInstanceID() == target.GetInstanceID();
+
+            // Step past the enemy's own head/shoulder collider and re-test with a cheap Raycast.
+            const float selfStep = 0.45f;
+            if (castDist > selfStep + 0.05f)
+            {
+                Vector3 offsetOrigin = eyesPos + dir * selfStep;
+                if (!Physics.Raycast(offsetOrigin, dir, out hit, castDist - selfStep, layerMask))
+                    return false;
+                hitCol = hit.collider;
+                if (hitCol == null)
+                    return false;
+                if (body == null || !IsDescendantOf(hitCol.transform, body))
+                    return hitCol.transform.GetInstanceID() == target.GetInstanceID();
+            }
+
+            if (cachedHits == null || cachedHits.Length == 0)
+                return false;
+
+            Ray ray = new Ray(eyesPos, dir);
+            int count = Physics.SphereCastNonAlloc(ray, 0.2f, cachedHits, castDist, layerMask);
+            float bestDist = float.MaxValue;
+            int bestIdx = -1;
+            for (int i = 0; i < count; i++)
+            {
+                Collider c = cachedHits[i].collider;
+                if (c == null)
+                    continue;
+                if (body != null && IsDescendantOf(c.transform, body))
+                    continue;
+                float d = cachedHits[i].distance;
+                if (d < bestDist)
+                {
+                    bestDist = d;
+                    bestIdx = i;
+                }
+            }
+            if (bestIdx < 0)
+                return false;
+            Collider bestCol = cachedHits[bestIdx].collider;
+            return bestCol != null && bestCol.transform.GetInstanceID() == target.GetInstanceID();
+        }
+
+        // Throttles TakedownWeapon.Update() passive crosshair hover raycast (onlyCheck=true) on Vita;
+        // actual player attack/grab clicks (onlyCheck=false) always run immediately.
+        public static bool ShouldSkipTakedownHoverCheck()
+        {
+            if (!VitaPostFX.Enabled())
+                return false;
+            int stride = Time.timeScale < 0.25f ? 5 : 3;
+            return (Time.frameCount % stride) != 0;
+        }
+
+        // Reduces redundant AnimHDRPhase curve/matrix/material churn during UnscaledTimeDelay and slow-mo
+        // while always allowing the first write and final Stop()/DestroyOnAnimEnd frame to run on time.
+        public static bool ShouldSkipAnimHDRPhaseUpdate(AnimHDRPhase anim, float t, float duration)
+        {
+            if (!VitaPostFX.Enabled() || anim == null)
+                return false;
+            if (t >= duration)
+                return false;
+
+            int sceneHandle = SceneManager.GetActiveScene().handle;
+            if (sceneHandle != s_AnimHdrSceneHandle)
+            {
+                s_AnimHdrSceneHandle = sceneHandle;
+                s_AnimHdrInitialized.Clear();
+            }
+
+            int id = anim.GetInstanceID();
+            if (s_AnimHdrInitialized.Add(id))
+                return false;
+
+            // While still inside UnscaledTimeDelay, t stays identically 0.0f.
+            if (t <= 0f)
+                return true;
+
+            if (Time.timeScale < 0.25f)
+                return ((Time.frameCount + (id & 3)) & 3) != 0;
+            return false;
+        }
+
+        static int CompareControllersByPlayerDist(PejAiController a, PejAiController b)
+        {
+            if (object.ReferenceEquals(a, b)) return 0;
+            if (a == null) return 1;
+            if (b == null) return -1;
+            Vector3 da = a.transform.position - s_LodPlayerPos;
+            Vector3 db = b.transform.position - s_LodPlayerPos;
+            float sa = da.sqrMagnitude;
+            float sb = db.sqrMagnitude;
+            return sa < sb ? -1 : (sa > sb ? 1 : 0);
+        }
+
+        // Exact single-pass replacement for PejAiManager.UpdateEnemiesLODs() (fixes O(N^2) FindClosestEnemies loop).
+        public static void UpdateEnemiesLODsFast(List<PejAiController> controllers, Transform player)
+        {
+            if (controllers == null)
+                return;
+            int count = controllers.Count;
+            if (count == 0)
+                return;
+
+            if (count <= 12)
+            {
+                for (int i = 0; i < count; i++)
+                {
+                    PejAiController c = controllers[i];
+                    if (c != null && c._animator != null)
+                        c._animator.CurrentLOD = (PejAiAnimator.LODLevel)0;
+                }
+                return;
+            }
+
+            for (int i = 0; i < count; i++)
+            {
+                PejAiController c = controllers[i];
+                if (c != null && c._animator != null)
+                    c._animator.CurrentLOD = (PejAiAnimator.LODLevel)2;
+            }
+            if (player == null)
+                return;
+
+            s_LodPlayerPos = player.position;
+            s_LodSorted.Clear();
+            for (int i = 0; i < count; i++)
+                s_LodSorted.Add(controllers[i]);
+            s_LodSorted.Sort(CompareControllersByPlayerDist);
+            int highCount = count < 12 ? count : 12;
+            for (int i = 0; i < highCount; i++)
+            {
+                PejAiController c = s_LodSorted[i];
+                if (c != null && c._animator != null)
+                    c._animator.CurrentLOD = (PejAiAnimator.LODLevel)0;
+            }
+            s_LodSorted.Clear();
         }
 
         public static void CapVitaBurstParticles(GameObject go)
@@ -848,8 +1126,10 @@ namespace SHCompat
             s_PhysSceneHandle = sceneHandle;
             s_ActiveDebris.Clear();
             s_TrackedDebrisIds.Clear();
+            s_FrozenDebris.Clear();
             s_ActiveRagdolls.Clear();
             s_TrackedRagdollIds.Clear();
+            s_FrozenRagdolls.Clear();
         }
 
         public static void SetDebrisCollisionMode(Rigidbody rb, CollisionDetectionMode mode)
@@ -893,9 +1173,27 @@ namespace SHCompat
                 Collider col = go.GetComponent<Collider>();
                 if (col != null && col.enabled)
                     col.enabled = false;
-                PiotrThis piotr = go.GetComponent<PiotrThis>();
-                if (piotr != null && piotr.enabled)
-                    piotr.enabled = false;
+                MonoBehaviour[] mbs = go.GetComponents<MonoBehaviour>();
+                if (mbs != null)
+                {
+                    for (int i = 0; i < mbs.Length; i++)
+                    {
+                        MonoBehaviour mb = mbs[i];
+                        if (mb == null || !mb.enabled)
+                            continue;
+                        if (mb is PiotrThis || mb is GlassBreaker)
+                        {
+                            mb.enabled = false;
+                        }
+                        else
+                        {
+                            string tn = mb.GetType().Name;
+                            if (tn == "HDRChainReaction" || tn == "SimpleHDRAnim")
+                                mb.enabled = false;
+                        }
+                    }
+                }
+                s_FrozenDebris.Add(entry);
             }
         }
 
@@ -916,28 +1214,97 @@ namespace SHCompat
                         rb.isKinematic = true;
                     }
                     rb.interpolation = RigidbodyInterpolation.None;
+                    Collider col = rb.GetComponent<Collider>();
+                    if (col != null && col.enabled && rb.gameObject.GetComponent<GunPickup>() == null)
+                        col.enabled = false;
                 }
             }
             GameObject root = entry.Root;
             if (root != null)
             {
-                PiotrThis[] recorders = root.GetComponentsInChildren<PiotrThis>(false);
-                if (recorders != null)
+                MonoBehaviour[] mbs = root.GetComponentsInChildren<MonoBehaviour>(false);
+                if (mbs != null)
                 {
-                    for (int i = 0; i < recorders.Length; i++)
+                    for (int i = 0; i < mbs.Length; i++)
                     {
-                        PiotrThis p = recorders[i];
-                        if (p == null || !p.enabled)
+                        MonoBehaviour mb = mbs[i];
+                        if (mb == null || !mb.enabled)
                             continue;
-                        if (p.gameObject.GetComponent<GunPickup>() != null)
-                            continue;
-                        p.enabled = false;
+                        if (mb is PiotrThis)
+                        {
+                            if (mb.gameObject.GetComponent<GunPickup>() == null)
+                                mb.enabled = false;
+                        }
+                        else if (mb is GlassBreaker)
+                        {
+                            mb.enabled = false;
+                        }
+                        else
+                        {
+                            string tn = mb.GetType().Name;
+                            if (tn == "HDRChainReaction" || tn == "SimpleHDRAnim")
+                                mb.enabled = false;
+                        }
                     }
                 }
+                s_FrozenRagdolls.Add(entry);
             }
         }
 
-        static void AddDebrisBody(Rigidbody rb, GameObject go, float now)
+        static void PruneVisibleFrozenQueues(float now, float unscaledNow)
+        {
+            int idx = 0;
+            while (idx < s_FrozenDebris.Count)
+            {
+                DebrisEntry e = s_FrozenDebris[idx];
+                if (e.Go == null || !e.Go.activeInHierarchy)
+                {
+                    s_FrozenDebris.RemoveAt(idx);
+                    continue;
+                }
+                if (s_FrozenDebris.Count > s_MaxVisibleFrozenDebris &&
+                    ((now - e.SpawnTime) >= s_VisibleDebrisGraceTime || (unscaledNow - e.SpawnUnscaledTime) >= 2.5f))
+                {
+                    e.Go.SetActive(false);
+                    s_FrozenDebris.RemoveAt(idx);
+                    continue;
+                }
+                break;
+            }
+
+            idx = 0;
+            while (idx < s_FrozenRagdolls.Count)
+            {
+                RagdollEntry e = s_FrozenRagdolls[idx];
+                if (e.Root == null || !e.Root.activeInHierarchy)
+                {
+                    s_FrozenRagdolls.RemoveAt(idx);
+                    continue;
+                }
+                if (s_FrozenRagdolls.Count > s_MaxVisibleFrozenRagdolls &&
+                    ((now - e.SpawnTime) >= s_VisibleDebrisGraceTime || (unscaledNow - e.SpawnUnscaledTime) >= 2.5f))
+                {
+                    MeshRenderer[] mrs = e.Root.GetComponentsInChildren<MeshRenderer>(false);
+                    if (mrs != null)
+                    {
+                        for (int i = 0; i < mrs.Length; i++)
+                        {
+                            MeshRenderer mr = mrs[i];
+                            if (mr == null || !mr.enabled)
+                                continue;
+                            if (mr.gameObject.GetComponentInParent<GunPickup>() != null)
+                                continue;
+                            mr.enabled = false;
+                        }
+                    }
+                    s_FrozenRagdolls.RemoveAt(idx);
+                    continue;
+                }
+                break;
+            }
+        }
+
+        static void AddDebrisBody(Rigidbody rb, GameObject go, float now, float unscaledNow)
         {
             if (rb == null || go == null)
                 return;
@@ -946,7 +1313,7 @@ namespace SHCompat
                 return;
             rb.collisionDetectionMode = s_KeepDebrisCCD ? rb.collisionDetectionMode : CollisionDetectionMode.Discrete;
             rb.solverIterations = 1;
-            rb.sleepThreshold = 0.08f;
+            rb.sleepThreshold = 0.12f;
             if (rb.angularDrag < 0.25f)
                 rb.angularDrag = 0.25f;
             if (!s_RecordDebrisShards)
@@ -959,10 +1326,11 @@ namespace SHCompat
             entry.Body = rb;
             entry.Go = go;
             entry.SpawnTime = now;
+            entry.SpawnUnscaledTime = unscaledNow;
             s_ActiveDebris.Add(entry);
         }
 
-        static void PruneDebrisQueue(float now, bool enforceSoftCap)
+        static void PruneDebrisQueue(float now, float unscaledNow, bool enforceSoftCap)
         {
             int idx = 0;
             while (idx < s_ActiveDebris.Count)
@@ -974,21 +1342,23 @@ namespace SHCompat
                     continue;
                 }
                 int count = s_ActiveDebris.Count;
+                float age = now - e.SpawnTime;
+                float uAge = unscaledNow - e.SpawnUnscaledTime;
+                bool settled = age >= s_DebrisAutoFreezeTime;
                 bool overHard = count > s_HardMaxActiveDebris;
-                bool overSoft = enforceSoftCap && count > s_MaxActiveDebris && (now - e.SpawnTime) >= s_DebrisGraceTime;
-                if (overHard || overSoft)
+                bool overSoft = enforceSoftCap && count > s_MaxActiveDebris &&
+                    (age >= s_DebrisGraceTime || uAge >= s_DebrisUnscaledGraceTime);
+                if (settled || overHard || overSoft)
                 {
                     FreezeDebrisEntry(e);
                     s_ActiveDebris.RemoveAt(idx);
                     continue;
                 }
-                if (!overSoft && count <= s_HardMaxActiveDebris)
-                    break;
-                idx++;
+                break;
             }
         }
 
-        static void PruneRagdollQueue(float now)
+        static void PruneRagdollQueue(float now, float unscaledNow)
         {
             int idx = 0;
             while (idx < s_ActiveRagdolls.Count)
@@ -999,7 +1369,12 @@ namespace SHCompat
                     s_ActiveRagdolls.RemoveAt(idx);
                     continue;
                 }
-                if (s_ActiveRagdolls.Count > s_MaxActiveRagdolls && (now - e.SpawnTime) >= s_RagdollGraceTime)
+                float age = now - e.SpawnTime;
+                float uAge = unscaledNow - e.SpawnUnscaledTime;
+                bool settled = age >= s_RagdollAutoFreezeTime;
+                bool overCap = s_ActiveRagdolls.Count > s_MaxActiveRagdolls &&
+                    (age >= s_RagdollGraceTime || uAge >= s_RagdollUnscaledGraceTime);
+                if (settled || overCap)
                 {
                     FreezeRagdollEntry(e);
                     s_ActiveRagdolls.RemoveAt(idx);
@@ -1016,14 +1391,16 @@ namespace SHCompat
             EnsurePhysConfig();
             ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
             float now = Time.time;
+            float unscaledNow = Time.unscaledTime;
             for (int i = 0; i < objects.Length; i++)
             {
                 GameObject go = objects[i];
                 if (go == null)
                     continue;
-                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now);
+                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, unscaledNow);
             }
-            PruneDebrisQueue(now, true);
+            PruneDebrisQueue(now, unscaledNow, true);
+            PruneVisibleFrozenQueues(now, unscaledNow);
         }
 
         public static void RegisterVitaDebrisList(List<GameObject> objects)
@@ -1033,14 +1410,32 @@ namespace SHCompat
             EnsurePhysConfig();
             ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
             float now = Time.time;
+            float unscaledNow = Time.unscaledTime;
             for (int i = 0; i < objects.Count; i++)
             {
                 GameObject go = objects[i];
                 if (go == null)
                     continue;
-                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now);
+                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, unscaledNow);
             }
-            PruneDebrisQueue(now, true);
+            PruneDebrisQueue(now, unscaledNow, true);
+            PruneVisibleFrozenQueues(now, unscaledNow);
+        }
+
+        public static void RegisterVitaDebrisTransform(Transform tf)
+        {
+            if (!VitaPostFX.Enabled() || tf == null)
+                return;
+            EnsurePhysConfig();
+            ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
+            GameObject go = tf.gameObject;
+            if (go == null)
+                return;
+            float now = Time.time;
+            float unscaledNow = Time.unscaledTime;
+            AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, unscaledNow);
+            PruneDebrisQueue(now, unscaledNow, true);
+            PruneVisibleFrozenQueues(now, unscaledNow);
         }
 
         public static void RegisterVitaDebrisRoot(GameObject root)
@@ -1053,14 +1448,16 @@ namespace SHCompat
             if (rbs == null || rbs.Length == 0)
                 return;
             float now = Time.time;
+            float unscaledNow = Time.unscaledTime;
             for (int i = 0; i < rbs.Length; i++)
             {
                 Rigidbody rb = rbs[i];
                 if (rb == null)
                     continue;
-                AddDebrisBody(rb, rb.gameObject, now);
+                AddDebrisBody(rb, rb.gameObject, now, unscaledNow);
             }
-            PruneDebrisQueue(now, true);
+            PruneDebrisQueue(now, unscaledNow, true);
+            PruneVisibleFrozenQueues(now, unscaledNow);
         }
 
         public static void RegisterVitaRagdoll(Component root)
@@ -1087,21 +1484,24 @@ namespace SHCompat
                     continue;
                 if (!s_KeepDebrisCCD)
                     rb.collisionDetectionMode = CollisionDetectionMode.Discrete;
-                rb.solverIterations = 3;
-                rb.sleepThreshold = 0.08f;
+                rb.solverIterations = 2;
+                rb.sleepThreshold = 0.12f;
                 kept.Add(rb);
             }
             if (kept.Count == 0)
                 return;
 
             float now = Time.time;
+            float unscaledNow = Time.unscaledTime;
             RagdollEntry entry;
             entry.RootId = rootId;
             entry.Root = root.gameObject;
             entry.Bodies = kept.ToArray();
             entry.SpawnTime = now;
+            entry.SpawnUnscaledTime = unscaledNow;
             s_ActiveRagdolls.Add(entry);
-            PruneRagdollQueue(now);
+            PruneRagdollQueue(now, unscaledNow);
+            PruneVisibleFrozenQueues(now, unscaledNow);
         }
 
         public static void TickVitaPhysicsBudgets(int sceneHandle)
@@ -1109,13 +1509,20 @@ namespace SHCompat
             if (!VitaPostFX.Enabled())
                 return;
             ResetPhysQueuesIfSceneChanged(sceneHandle);
-            if (s_ActiveDebris.Count <= s_MaxActiveDebris && s_ActiveRagdolls.Count <= s_MaxActiveRagdolls)
+            if (s_ActiveDebris.Count == 0 &&
+                s_ActiveRagdolls.Count == 0 &&
+                s_FrozenDebris.Count <= s_MaxVisibleFrozenDebris &&
+                s_FrozenRagdolls.Count <= s_MaxVisibleFrozenRagdolls)
                 return;
             float now = Time.time;
-            if (s_ActiveDebris.Count > s_MaxActiveDebris)
-                PruneDebrisQueue(now, true);
-            if (s_ActiveRagdolls.Count > s_MaxActiveRagdolls)
-                PruneRagdollQueue(now);
+            float unscaledNow = Time.unscaledTime;
+            if (s_ActiveDebris.Count > 0)
+                PruneDebrisQueue(now, unscaledNow, true);
+            if (s_ActiveRagdolls.Count > 0)
+                PruneRagdollQueue(now, unscaledNow);
+            if (s_FrozenDebris.Count > s_MaxVisibleFrozenDebris ||
+                s_FrozenRagdolls.Count > s_MaxVisibleFrozenRagdolls)
+                PruneVisibleFrozenQueues(now, unscaledNow);
         }
     }
 }
