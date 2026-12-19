@@ -44,14 +44,13 @@ def capture(game, package):
     return root
 
 
-def check_route(log, report, shots=SHOTS):
+def check_playthrough(log, report):
     frames, callbacks, _ = check_boot.parse_report(report)
     if frames != FRAMES or "NATIVE CRASH:" in report:
         raise ValueError(f"expected a clean {FRAMES}-frame run, got {frames} frames")
     if "Managed exceptions (0 distinct)" not in report or any(threw for _, threw in callbacks.values()):
         raise ValueError("managed exception during route")
-    for marker in ("deterministic time (RADICAL_FIXED_DT): 0.033333",
-                   "SHCompat.Pad: native PS Vita InControl device enabled",
+    for marker in ("SHCompat.Pad: native PS Vita InControl device enabled",
                    "SHCompat.VitaPostFX: fixedDeltaTime=0.0333",
                    "end of run: active scene 'CezaryAddictIntro_P'",
                    "AddComponent(SHReplays.SHMimicComponent)"):
@@ -65,6 +64,12 @@ def check_route(log, report, shots=SHOTS):
     deaths = log.count("AddComponent(GlassBreaker) on 'Hips'")
     if deaths != 3:
         raise ValueError(f"expected three enemy deaths, got {deaths}")
+
+
+def check_route(log, report, shots=SHOTS):
+    check_playthrough(log, report)
+    if "deterministic time (RADICAL_FIXED_DT): 0.033333" not in log:
+        raise ValueError("expected fixed 30 Hz playback for image comparison")
     written = {int(n) for n in re.findall(r"^PASS render: wrote .*?shot-(\d+)-backbuffer\.png ",
                                            report, re.MULTILINE)}
     if not written.issuperset(shots):

@@ -1,6 +1,6 @@
 """Synthetic first-room replay evidence. No game files or player required."""
 
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 import sys
@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_vita_replay as replay
+import check_vita_pacing as pacing
 
 DEATH = "I objects  AddComponent(GlassBreaker) on 'Hips'\n"
 LOG = """I time     deterministic time (RADICAL_FIXED_DT): 0.033333 s per frame, no pacing
@@ -39,6 +40,32 @@ STUB System.Void Example::One()
 
 
 class ReplayTests(unittest.TestCase):
+    def test_realtime_requires_clean_three_kill_route_and_counts_transition(self):
+        log = LOG.split("\n", 1)[1]
+        report = "".join(line for line in REPORT.splitlines(True) if not line.startswith("PASS render:"))
+        for invalid in (LOG, log + "env RADICAL_PROFILE=1", log + "env RADICAL_RENDER_SHOT=505",
+                        log.replace(DEATH, "", 1), log.replace("SHMimicComponent", "")):
+            with self.assertRaises(ValueError):
+                pacing.first_room_windows(invalid, report)
+        with self.assertRaises(ValueError):
+            pacing.first_room_windows(log, REPORT)
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            root = Path(temp)
+            (root / "radical.log").write_text(log, encoding="utf-8")
+            (root / "icall-report.txt").write_text(report, encoding="utf-8")
+            frames = root / "frames.tsv"
+            rows = ["frame\tframe_ms\tdisp_flips\tdisp_missed\tdisp_max_ms\n"]
+            rows.extend(f"{i}\t33.37\t1\t0\t33.37\n" for i in range(replay.FRAMES))
+            args = [str(frames), "--first-room"]
+            frames.write_text("".join(rows), encoding="utf-8")
+            self.assertEqual(pacing.main(args), 0)
+            rows[575] = "574\t33.37\t1\t1\t50.05\n"
+            frames.write_text("".join(rows), encoding="utf-8")
+            self.assertEqual(pacing.main(args), 1)
+            frames.write_text("".join(rows[:1] + rows[2:]), encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                pacing.main(args)
+
     def test_rejects_incomplete_or_unrelated_runs(self):
         replay.check_route(LOG, REPORT)
         for missing in (DEATH, "SHMimicComponent", "joystick1", "frame 60", "0.033333"):

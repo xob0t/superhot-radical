@@ -4,7 +4,11 @@ import argparse
 import csv
 import math
 import re
+import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import check_vita_replay as replay
 
 
 def window(value):
@@ -56,6 +60,23 @@ def read_frames(stream, display=None):
     return frames
 
 
+def require_realtime(line):
+    if any(marker in line for marker in ("deterministic time (RADICAL_FIXED_DT)",
+                                         "env RADICAL_FIXED_DT=", "env RADICAL_PROFILE=1",
+                                         "env RADICAL_RENDER_SHOT=")):
+        raise ValueError("pacing requires real time without profiling or screenshots")
+
+
+def first_room_windows(log, report):
+    require_realtime(log)
+    replay.check_playthrough(log, report)
+    if "PASS render: wrote " in report:
+        raise ValueError("readbacks invalidate pacing evidence")
+    # Movement starts at 180. Keep a continuous range including the switch
+    # to replay so a stall across a reporting boundary cannot be missed.
+    return [(180, 540), (600, replay.FRAMES - 1), (180, replay.FRAMES - 1)]
+
+
 def subway_windows(lines):
     """Group death markers by scene, even on fast frames with no slow-frame log."""
     starts = (150, 560, 970)
@@ -63,9 +84,7 @@ def subway_windows(lines):
     ends = {}
     active = None
     for line in lines:
-        if any(marker in line for marker in ("deterministic time (RADICAL_FIXED_DT)",
-                                             "env RADICAL_PROFILE=1", "env RADICAL_RENDER_SHOT=")):
-            raise ValueError("subway pacing requires real time without profiling or screenshots")
+        require_realtime(line)
         load = re.search(r"\bLoadScene\((\d+) '.*\[frame (\d+)\]", line)
         if load:
             scene, frame = map(int, load.groups())
@@ -136,17 +155,27 @@ def main(argv=None):
                       help="inclusive gameplay frames, at least 30 consecutive rows per window")
     mode.add_argument("--subway", action="store_true",
                       help="check the three subway attempts using the adjacent radical.log")
+    mode.add_argument("--first-room", action="store_true",
+                      help="require real-time combat and replay, including the transition, at 30 FPS")
     parser.add_argument("--max-ms", type=positive, default=100, help="maximum single frame time in ms")
     parser.add_argument("--require-30", action="store_true",
                         help="also require zero missed refreshes and at most two refreshes per displayed picture")
     parser.add_argument("--min-fps-9", type=positive, default=24, help="minimum FPS over any 9 frames")
     parser.add_argument("--min-fps-30", type=positive, default=27, help="minimum FPS over any 30 frames")
     args = parser.parse_args(argv)
+    if args.first_room:
+        args.require_30 = True
     try:
         display = {} if args.require_30 else None
         with args.frames.open(encoding="utf-8-sig", newline="") as stream:
             frames = read_frames(stream, display)
         windows = args.window
+        if args.first_room:
+            log = args.frames.with_name("radical.log").read_text(encoding="utf-8", errors="replace")
+            report = args.frames.with_name("icall-report.txt").read_text(encoding="utf-8", errors="replace")
+            windows = first_room_windows(log, report)
+            if len(frames) != replay.FRAMES or min(frames) != 0 or max(frames) != replay.FRAMES - 1:
+                raise ValueError("expected the complete 930-frame first-room capture")
         if args.subway:
             with args.frames.with_name("radical.log").open(encoding="utf-8", errors="replace") as log:
                 windows = subway_windows(log)
