@@ -110,13 +110,19 @@ The table above describes typical frame times. A subway playtest on the build fr
 Use a test-controls VPK and Radical's locked console runner with a sandbox save, screen off, 1,250 frames, `--env RADICAL_AUDIO=device-silent`, `--calls scripts/vita/subway-calls.txt` and `--input scripts/vita/subway-input.txt` (pass absolute paths from this port). The three attempts load scene 8 and use controller movement and attacks. There is no invulnerability or scripted damage. Restore the player VPK after the test.
 
 ```sh
-python -I tools/check_vita_pacing.py <run>/frames.tsv --subway
+python -I tools/check_vita_pacing.py <run>/frames.tsv --subway --require-30
 python -I tools/check_vita_pacing.py <playtest>/frames.tsv --window 1300-2916 --window 2940-3599
 ```
 
 The first command reads the adjacent `radical.log`. It measures each attempt from the start of movement until the save and scene transition. At least one attempt must record two enemy deaths. The marker counts establish coverage per attempt, without identifying the exact frames of the deaths. Repeat real-time runs because enemies can miss the player or die at different times. The second command illustrates selecting inclusive gameplay ranges from a manual capture. Use its own scene boundaries.
 
-The check reports the worst single frame and the slowest rolling nine and thirty frames. The default limits (100 ms, 24 FPS and 27 FPS respectively) catch major stalls. A pass still allows visible hitches. Exit codes are 0 for within budget, 1 for a timing failure and 2 for insufficient evidence.
+The check reports the worst single frame and the slowest rolling nine and thirty frames. The default limits (100 ms, 24 FPS and 27 FPS respectively) catch major stalls. Add `--require-30` to check the Vita display queue as well. Every measured window needs actual flips, zero missed refreshes and a maximum hold of two refresh intervals (33.37 ms, with a 34 ms cutoff). CPU submission times can vary even when the display queue stays on time. Keep screenshots, profiling and fixed timesteps off during timing runs. Exit codes are 0 for within budget, 1 for a timing failure and 2 for insufficient evidence.
+
+### Vita replay regression
+
+After a Windows build, run `python -I tools/check_vita_replay.py` with Pillow installed. The hidden offline run enables the Vita pad and effects, loads scene 3 on frame 60 and uses only controller inputs to win the room. It checks the live enemy, fall and settled body against five 960×544 readbacks, and requires three enemy deaths, playback and a clean 930-frame report. The captures stay under `work/`. Use `--check <capture>` to inspect an existing run.
+
+For a visual check on a test-controls Vita, use the locked runner with `scripts/vita/replay-calls.txt`, `scripts/vita/replay-input.txt`, 930 frames, `RADICAL_FIXED_DT=30` and `RADICAL_RENDER_SHOT=505,785,795,805,815,825,835`. The right-hand enemy should fall and stay visible while the second enemy falls. These fixed-step captures test playback only. Measure frame pacing in a separate real-time run.
 
 ## ARMv7 code generation
 

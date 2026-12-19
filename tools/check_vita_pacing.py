@@ -24,10 +24,12 @@ def positive(value):
     return number
 
 
-def read_frames(stream):
+def read_frames(stream, display=None):
     rows = csv.DictReader(stream, delimiter="\t")
     if not {"frame", "frame_ms"}.issubset(rows.fieldnames or []):
         raise ValueError("expected frame and frame_ms columns")
+    if display is not None and not {"disp_flips", "disp_missed", "disp_max_ms"}.issubset(rows.fieldnames):
+        raise ValueError("30 FPS requires Vita display counters")
     frames = {}
     previous = -1
     for row in rows:
@@ -38,6 +40,18 @@ def read_frames(stream):
         if frame <= previous or not math.isfinite(ms) or ms <= 0:
             raise ValueError(f"out-of-order frame or invalid timing on line {rows.line_num}")
         frames[frame] = ms
+        if display is not None:
+            try:
+                flips, missed = int(row["disp_flips"]), int(row["disp_missed"])
+                longest = float(row["disp_max_ms"])
+            except (TypeError, ValueError):
+                raise ValueError(f"invalid display counters on frame {frame}") from None
+            # The very first flip establishes the clock and has no elapsed time.
+            first_flip = frame == 0 and flips == 1 and missed == 0 and longest == 0
+            if (min(flips, missed, longest) < 0 or not math.isfinite(longest)
+                    or (bool(flips) != bool(longest) and not first_flip) or (missed and not flips)):
+                raise ValueError(f"inconsistent display counters on frame {frame}")
+            display[frame] = flips, missed, longest
         previous = frame
     return frames
 
@@ -49,8 +63,9 @@ def subway_windows(lines):
     ends = {}
     active = None
     for line in lines:
-        if "deterministic time (RADICAL_FIXED_DT)" in line or "env RADICAL_PROFILE=1" in line:
-            raise ValueError("subway pacing requires real time without profiling")
+        if any(marker in line for marker in ("deterministic time (RADICAL_FIXED_DT)",
+                                             "env RADICAL_PROFILE=1", "env RADICAL_RENDER_SHOT=")):
+            raise ValueError("subway pacing requires real time without profiling or screenshots")
         load = re.search(r"\bLoadScene\((\d+) '.*\[frame (\d+)\]", line)
         if load:
             scene, frame = map(int, load.groups())
@@ -72,7 +87,7 @@ def subway_windows(lines):
     return [(start + 70, ends.get(start, 1249)) for start in starts]
 
 
-def check(frames, first, last, args):
+def check(frames, first, last, args, display=None):
     try:
         times = [frames[i] for i in range(first, last + 1)]
     except KeyError as error:
@@ -92,6 +107,18 @@ def check(frames, first, last, args):
         passed &= fps >= minimum
         print(f"  Worst {length} frames {first + start}-{first + start + length - 1}  "
               f"{elapsed:.2f} ms  {fps:.2f} FPS (minimum {minimum:g})")
+    if display is not None:
+        # The display queue can present several pictures during one CPU frame
+        # and none during another. Measure the actual time on screen.
+        segments = [display[i] for i in range(first, last + 1)]
+        flips = sum(s[0] for s in segments)
+        missed = sum(s[1] for s in segments)
+        hold = max(s[2] for s in segments)
+        if not flips:
+            raise ValueError(f"no displayed frames in {first}-{last}")
+        print(f"  Display {flips} flips, {missed} missed refreshes, longest hold {hold:.2f} ms")
+        # Two 59.94 Hz refreshes are 33.37 ms. A third is already 50.05 ms.
+        passed &= missed == 0 and hold <= 34.0
     print("PASS" if passed else "FAIL")
     return passed
 
@@ -110,17 +137,20 @@ def main(argv=None):
     mode.add_argument("--subway", action="store_true",
                       help="check the three subway attempts using the adjacent radical.log")
     parser.add_argument("--max-ms", type=positive, default=100, help="maximum single frame time in ms")
+    parser.add_argument("--require-30", action="store_true",
+                        help="also require zero missed refreshes and at most two refreshes per displayed picture")
     parser.add_argument("--min-fps-9", type=positive, default=24, help="minimum FPS over any 9 frames")
     parser.add_argument("--min-fps-30", type=positive, default=27, help="minimum FPS over any 30 frames")
     args = parser.parse_args(argv)
     try:
+        display = {} if args.require_30 else None
         with args.frames.open(encoding="utf-8-sig", newline="") as stream:
-            frames = read_frames(stream)
+            frames = read_frames(stream, display)
         windows = args.window
         if args.subway:
             with args.frames.with_name("radical.log").open(encoding="utf-8", errors="replace") as log:
                 windows = subway_windows(log)
-        results = [check(frames, first, last, args) for first, last in windows]
+        results = [check(frames, first, last, args, display) for first, last in windows]
     except (OSError, ValueError, csv.Error) as error:
         parser.error(str(error))
     return 0 if all(results) else 1

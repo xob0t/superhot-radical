@@ -198,6 +198,22 @@ class VitaPackAndPassTests(unittest.TestCase):
         ):
             self.assertIn(sym, pass_src)
 
+    def test_vita_ragdoll_recorder_lifetime(self):
+        src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        # OnDisable releases the whole mimic, including each skinned part. Both
+        # physics freeze paths must hold the last pose until a real disable.
+        for method in ("FreezeRagdollEntry", "FreezeDebrisEntry"):
+            freeze = src.split(f"static void {method}(", 1)[1].split("\n        }", 1)[0]
+            self.assertIn("HoldSettledPose((PiotrThis)mb)", freeze)
+        hold = src.split("static void HoldSettledPose(", 1)[1].split("\n        }", 1)[0]
+        self.assertLess(hold.index("RegisterPendingPiotrRecord(p)"), hold.index("s_SettledRecorderIds.Add"))
+        self.assertNotIn(".enabled = false", hold)
+        self.assertIn("s_SettledRecorderIds.Remove(p.GetInstanceID())", src)
+        self.assertIn("s_SettledRecorderIds.Clear()", src)
+        self.assertIn("RegisterPendingPiotrRecord(entry.Recorder)", src)
+        self.assertIn("!bodyFragment && !s_RecordDebrisShards", src)
+        self.assertEqual(src.count("bodyFragment: true"), 2)
+
     @unittest.skipUnless(IL.is_dir(), "requires a repair build")
     def test_repair_logs_record_vita_passes(self):
         self.assertTrue((IL / "SHCompat.dll").is_file())
@@ -233,6 +249,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added Vita full-fade bypass & FastRandom01 to SHGUI.DrawTextSkipSpaces()",
             "VitaScriptOpt: added exact dirty-field skip to GlobalShaderValueControl.updateSometimes()",
             "VitaScriptOpt: cached 11 AudioMixer.SetFloat call sites in AudioManager",
+            "VitaMusic: limited death music lookup to audio source owners on Vita",
             "VitaScriptOpt: cached the hierarchy per PejAiAnimator.ChangeLayerToDead() call",
             "VitaScriptOpt: added zero-weight early return to PejAiPoser.UpdateBones()",
             "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverAim.OnUpdate() (minTol=0.5)",
@@ -241,6 +258,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added zero-intensity early return to GunPickup.AvailablePickupEffectFadeOut()",
             "VitaScriptOpt: eliminated duplicate Rigidbody.get_velocity() in GunPickup.Update()",
             "VitaScriptOpt: added Vita fast path to EasyLookAtPlayer.Update()",
+            "VitaScriptOpt: clear settled replay poses on PiotrThis.OnDisable()",
             "VitaScriptOpt: centralized PiotrThis.LateUpdate() recording into SHReplays.LateUpdate()",
             "VitaScriptOpt: centralized PiotrThis.Update() delayed starts into SHReplays.Update()",
             "VitaScriptOpt: added Vita distance-adaptive width scaling to TrailSimpleStretch.Update()",

@@ -39,7 +39,7 @@ class PacingTests(unittest.TestCase):
             self.assertEqual(pacing.subway_windows(lines + [scene(1, 1238)])[-1], (1040, 1236))
             self.assertEqual(pacing.subway_windows(lines + [scene(1, 1191)])[-1], (1040, 1189))
             for bad in (lines[1:], lines + [scene(1, 1060)], lines + ["env RADICAL_PROFILE=1"],
-                        lines + ["deterministic time (RADICAL_FIXED_DT)"]):
+                        lines + ["env RADICAL_RENDER_SHOT=340"], lines + ["deterministic time (RADICAL_FIXED_DT)"]):
                 with self.assertRaises(ValueError):
                     pacing.subway_windows(bad)
 
@@ -68,3 +68,28 @@ class PacingTests(unittest.TestCase):
                 with self.assertRaises(SystemExit) as exc:
                     self.run_check(data, "--window", window)
                 self.assertEqual(exc.exception.code, 2)
+
+    def test_display_queue_and_dropped_refresh(self):
+        for event, expected in (("2\t0\t33.37", 0), ("2\t1\t50.05", 1),
+                                ("2\t0\t50.05", 1), ("2\t1\t33.37", 1)):
+            rows = ["frame\tframe_ms\tdisp_flips\tdisp_missed\tdisp_max_ms",
+                    "0\t33.37\t0\t0\t0", "1\t33.37\t" + event]
+            rows.extend(f"{i}\t33.37\t1\t0\t33.37" for i in range(2, 30))
+            with self.subTest(event=event), patch.object(Path, "open", return_value=StringIO("\n".join(rows))), \
+                    redirect_stdout(StringIO()):
+                self.assertEqual(pacing.main(["frames.tsv", "--window", "0-29", "--require-30"]), expected)
+
+    def test_first_flip_establishes_clock_only_on_frame_zero(self):
+        header = "frame\tframe_ms\tdisp_flips\tdisp_missed\tdisp_max_ms\n"
+        display = {}
+        pacing.read_frames(StringIO(header + "0\t114.21\t1\t0\t0\n"), display)
+        self.assertEqual(display, {0: (1, 0, 0.0)})
+        for row in ("1\t33\t1\t0\t0", "0\t33\t1\t1\t0", "0\t33\t2\t0\t0",
+                    "1\t33\t0\t0\t33.37", "1\t33\t0\t1\t0", "1\t33\t1\t0\tnan"):
+            with self.subTest(row=row), self.assertRaises(ValueError):
+                pacing.read_frames(StringIO(header + row + "\n"), {})
+
+    def test_display_evidence_required(self):
+        with self.assertRaises(SystemExit) as error, redirect_stderr(StringIO()):
+            self.run_check(enumerate([33] * 30), "--window", "0-29", "--require-30")
+        self.assertEqual(error.exception.code, 2)

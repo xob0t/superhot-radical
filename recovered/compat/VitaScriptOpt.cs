@@ -70,6 +70,7 @@ namespace SHCompat
         static readonly List<PiotrThis> s_PendingPiotrStarts = new List<PiotrThis>();
         static readonly List<PiotrThis> s_PendingPiotrRecords = new List<PiotrThis>();
         static readonly HashSet<int> s_PendingPiotrRecordIds = new HashSet<int>();
+        static readonly HashSet<int> s_SettledRecorderIds = new HashSet<int>();
         static int s_PendingPiotrRecordScene = int.MinValue;
 
         // --- Vita distance-adaptive bullet & trail visibility ---
@@ -451,7 +452,8 @@ namespace SHCompat
 
         public static void RegisterPendingPiotrRecord(PiotrThis p)
         {
-            if (p == null)
+            // Only the master records the skeleton. Record() on a slave is a no-op.
+            if (p == null || p.mode == PiotrThis.PiotringMode.EnemySlave)
                 return;
             int handle = SceneManager.GetActiveScene().handle;
             if (handle != s_PendingPiotrRecordScene)
@@ -461,9 +463,26 @@ namespace SHCompat
                 s_PendingPiotrRecordIds.Clear();
             }
             int id = p.GetInstanceID();
-            if (!s_PendingPiotrRecordIds.Add(id))
+            if (s_SettledRecorderIds.Contains(id) || !s_PendingPiotrRecordIds.Add(id))
                 return;
             s_PendingPiotrRecords.Add(p);
+        }
+
+        // A frozen body is still visible. Disabling its recorder calls ReleaseMimic
+        // and writes a hidden key for every body part. Queue the settled pose once,
+        // then skip periodic samples until the real disable ends this lifetime.
+        static void HoldSettledPose(PiotrThis p)
+        {
+            if (!p.AutoRecording || p.mode == PiotrThis.PiotringMode.EnemySlave)
+                return;
+            RegisterPendingPiotrRecord(p);
+            s_SettledRecorderIds.Add(p.GetInstanceID());
+        }
+
+        public static void ForgetSettledPose(PiotrThis p)
+        {
+            if (s_SettledRecorderIds.Count != 0)
+                s_SettledRecorderIds.Remove(p.GetInstanceID());
         }
 
         public static void FlushPendingPiotrRecords()
@@ -775,6 +794,7 @@ namespace SHCompat
             public int RootId;
             public GameObject Root;
             public Rigidbody[] Bodies;
+            public PiotrThis Recorder;
             public float SpawnTime;
             public float SpawnUnscaledTime;
         }
@@ -868,7 +888,7 @@ namespace SHCompat
             return originalProbes > s_AIProbesPerFrame ? s_AIProbesPerFrame : originalProbes;
         }
 
-        public static int EffectivePiotrStride(int originalStride)
+        public static int EffectivePiotrStride(int originalStride, PiotrThis recorder)
         {
             if (!VitaPostFX.Enabled())
                 return originalStride;
@@ -877,6 +897,12 @@ namespace SHCompat
                 return originalStride;
             if (s_ReplayStrideOverride > 0)
                 return s_ReplayStrideOverride;
+            // A fall may last only a quarter of a second before the FIFO freezes
+            // it. Keep the authored cadence for moving ragdolls.
+            if (recorder.mode == PiotrThis.PiotringMode.EnemyMaster)
+                for (int i = 0; i < s_ActiveRagdolls.Count; i++)
+                    if (object.ReferenceEquals(s_ActiveRagdolls[i].Recorder, recorder))
+                        return originalStride;
             // At 30 Hz fixedDeltaTime (0.0333s), 6/8 keeps smooth ~4-5 Hz interpolated replay keyframes.
             if (Time.fixedDeltaTime >= 0.025f)
                 return originalStride >= 6 ? 8 : 6;
@@ -1130,6 +1156,7 @@ namespace SHCompat
             s_ActiveRagdolls.Clear();
             s_TrackedRagdollIds.Clear();
             s_FrozenRagdolls.Clear();
+            s_SettledRecorderIds.Clear();
         }
 
         public static void SetDebrisCollisionMode(Rigidbody rb, CollisionDetectionMode mode)
@@ -1181,7 +1208,11 @@ namespace SHCompat
                         MonoBehaviour mb = mbs[i];
                         if (mb == null || !mb.enabled)
                             continue;
-                        if (mb is PiotrThis || mb is GlassBreaker)
+                        if (mb is PiotrThis)
+                        {
+                            HoldSettledPose((PiotrThis)mb);
+                        }
+                        else if (mb is GlassBreaker)
                         {
                             mb.enabled = false;
                         }
@@ -1233,7 +1264,7 @@ namespace SHCompat
                         if (mb is PiotrThis)
                         {
                             if (mb.gameObject.GetComponent<GunPickup>() == null)
-                                mb.enabled = false;
+                                HoldSettledPose((PiotrThis)mb);
                         }
                         else if (mb is GlassBreaker)
                         {
@@ -1304,7 +1335,7 @@ namespace SHCompat
             }
         }
 
-        static void AddDebrisBody(Rigidbody rb, GameObject go, float now, float unscaledNow)
+        static void AddDebrisBody(Rigidbody rb, GameObject go, float now, float unscaledNow, bool bodyFragment = false)
         {
             if (rb == null || go == null)
                 return;
@@ -1316,7 +1347,9 @@ namespace SHCompat
             rb.sleepThreshold = 0.12f;
             if (rb.angularDrag < 0.25f)
                 rb.angularDrag = 0.25f;
-            if (!s_RecordDebrisShards)
+            // RemoveBodyPart explicitly starts recording after AddForceToSlices.
+            // A disabled recorder would acquire a mimic stuck at its spawn pose.
+            if (!bodyFragment && !s_RecordDebrisShards)
             {
                 PiotrThis piotr = go.GetComponent<PiotrThis>();
                 if (piotr != null && piotr.enabled)
@@ -1397,7 +1430,7 @@ namespace SHCompat
                 GameObject go = objects[i];
                 if (go == null)
                     continue;
-                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, unscaledNow);
+                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, unscaledNow, bodyFragment: true);
             }
             PruneDebrisQueue(now, unscaledNow, true);
             PruneVisibleFrozenQueues(now, unscaledNow);
@@ -1416,7 +1449,7 @@ namespace SHCompat
                 GameObject go = objects[i];
                 if (go == null)
                     continue;
-                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, unscaledNow);
+                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, unscaledNow, bodyFragment: true);
             }
             PruneDebrisQueue(now, unscaledNow, true);
             PruneVisibleFrozenQueues(now, unscaledNow);
@@ -1497,6 +1530,9 @@ namespace SHCompat
             entry.RootId = rootId;
             entry.Root = root.gameObject;
             entry.Bodies = kept.ToArray();
+            entry.Recorder = root.GetComponent<PiotrThis>();
+            if (entry.Recorder != null && entry.Recorder.AutoRecording && entry.Recorder.isActiveAndEnabled)
+                RegisterPendingPiotrRecord(entry.Recorder);
             entry.SpawnTime = now;
             entry.SpawnUnscaledTime = unscaledNow;
             s_ActiveRagdolls.Add(entry);
