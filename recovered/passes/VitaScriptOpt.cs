@@ -96,6 +96,8 @@ static class VitaScriptOpt
             sites += PatchGlobalShaderValueControl(module, scriptOptType, changed, log, errors);
             sites += PatchAudioMixerCache(module, scriptOptType, changed, log, errors);
             sites += VitaMusic.Patch(module, FindOrMakeCompatType(module, "VitaMusic"), changed, log, errors);
+            sites += VitaTextWarmup.Patch(module, FindOrMakeCompatType(module, "VitaTextWarmup"), changed, log, errors);
+            sites += VitaTextBounds.Patch(module, FindOrMakeCompatType(module, "VitaTextBounds"), changed, log, errors);
             sites += PatchFinalIKAndPoser(module, scriptOptType, changed, log, errors);
             sites += PatchCameraEffectsManager(module, coreRef, changed, log, errors);
             sites += PatchGunPickup(module, changed, log, errors);
@@ -104,6 +106,7 @@ static class VitaScriptOpt
             sites += PatchBulletAndTrailVisibility(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += CacheDeathHierarchy(module, changed, log, errors);
             sites += PatchCombatShatterPhysics(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
+            sites += VitaShatter.Patch(module, FindOrMakeCompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
             sites += PatchVitaCombatUpdateBudget(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchCombatMultiWavePerf(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += StripEmptyPhysicsCallbacks(module, log);
@@ -2084,49 +2087,6 @@ static class VitaScriptOpt
                 changed.Add(addForceToSlices);
                 sites++;
                 log.Add("VitaScriptOpt: added Vita debris budget hook to BodyPartMeshCutter.AddForceToSlices()");
-            }
-        }
-
-        // 10d. Register shattered gun shards (GunPickup.ShatterInternal(Vector3))
-        TypeDefinition gunPickup = module.GetType("GunPickup");
-        FieldDefinition shatteredInstanceField = gunPickup != null
-            ? gunPickup.Fields.SingleOrDefault(f => f.Name == "shatteredInstance")
-            : null;
-        MethodDefinition gunShatter = gunPickup != null
-            ? gunPickup.Methods.SingleOrDefault(m => m.Name == "ShatterInternal" && m.HasBody && m.Parameters.Count == 1)
-            : null;
-        if (gunPickup == null || shatteredInstanceField == null || gunShatter == null)
-        {
-            errors.Add("VitaScriptOpt: missing GunPickup.ShatterInternal() or shatteredInstance field");
-        }
-        else if (!HasCallTo(gunShatter, ScriptOptCompatType, "RegisterVitaDebrisRoot"))
-        {
-            Instruction lastRet = gunShatter.Body.Instructions[gunShatter.Body.Instructions.Count - 1];
-            if (lastRet.OpCode != OpCodes.Ret)
-            {
-                errors.Add("VitaScriptOpt: GunPickup.ShatterInternal() does not end with ret");
-            }
-            else
-            {
-                Repairs.Cleanup.LongBranches(gunShatter.Body);
-                ILProcessor il = gunShatter.Body.GetILProcessor();
-                Instruction newRet = il.Create(OpCodes.Ret);
-                lastRet.OpCode = OpCodes.Call;
-                lastRet.Operand = enabledRef;
-                Instruction cur = lastRet;
-                Instruction br = il.Create(OpCodes.Brfalse, newRet);
-                il.InsertAfter(cur, br); cur = br;
-                Instruction ld0 = il.Create(OpCodes.Ldarg_0);
-                il.InsertAfter(cur, ld0); cur = ld0;
-                Instruction ldf = il.Create(OpCodes.Ldfld, shatteredInstanceField);
-                il.InsertAfter(cur, ldf); cur = ldf;
-                Instruction callReg = il.Create(OpCodes.Call, regDebrisRootRef);
-                il.InsertAfter(cur, callReg); cur = callReg;
-                il.InsertAfter(cur, newRet);
-
-                changed.Add(gunShatter);
-                sites++;
-                log.Add("VitaScriptOpt: added Vita debris budget hook to GunPickup.ShatterInternal()");
             }
         }
 
