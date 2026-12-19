@@ -24,9 +24,14 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertEqual(vita["gc_time_slice_ms"], 3)
         self.assertEqual(vita["env"]["RADICAL_AUDIO_PRELOAD"], "0")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_KEEP_COMPRESSED"], "1")
+        self.assertEqual(vita["env"]["RADICAL_AUDIO_RATE"], "24000")
+        self.assertEqual(vita["env"]["RADICAL_AUDIO_REAL_VOICES"], "10")
+        self.assertEqual(vita["env"]["RADICAL_AUDIO_MEMORY_BUFFER_MS"], "500")
+        self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_CACHE"], "12")
+        self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_SECONDS"], "6.0")
         self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "16")
         self.assertEqual(vita["env"]["RADICAL_RENDER_SCALE"], "1.0")
-        self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.002")
+        self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.008")
 
         names = [a["name"] for a in doc["assemblies"]]
         self.assertIn("SHCompat", names)
@@ -47,6 +52,7 @@ class VitaPackAndPassTests(unittest.TestCase):
 
         shcompat = next(a for a in doc["assemblies"] if a["name"] == "SHCompat")
         self.assertIn("UnityEngine.AudioModule.dll", shcompat["replacement"]["references"])
+        self.assertIn("UnityEngine.ParticleSystemModule.dll", shcompat["replacement"]["references"])
         self.assertIn("UnityEngine.PhysicsModule.dll", shcompat["replacement"]["references"])
 
     def test_vita_postfx_sources_and_cg_invariants(self):
@@ -139,6 +145,13 @@ class VitaPackAndPassTests(unittest.TestCase):
             "RegisterVitaDebrisRoot",
             "RegisterVitaRagdoll",
             "TickVitaPhysicsBudgets",
+            "ShouldSkipAIEnvironmentUpdate",
+            "EffectiveAIProbesPerFrame",
+            "EffectivePiotrStride",
+            "CapVitaBurstParticles",
+            "SUPERHOT_VITA_AI_PROBES_PER_FRAME",
+            "SUPERHOT_VITA_REPLAY_STRIDE",
+            "SUPERHOT_VITA_MAX_BURST_PARTICLES",
         ):
             self.assertIn(sym, compat_src)
 
@@ -176,6 +189,11 @@ class VitaPackAndPassTests(unittest.TestCase):
             "RegisterVitaDebrisRoot",
             "RegisterVitaDebrisList",
             "EffectiveConstantForceDuration",
+            "PatchVitaCombatUpdateBudget",
+            "ShouldSkipAIEnvironmentUpdate",
+            "EffectiveAIProbesPerFrame",
+            "EffectivePiotrStride",
+            "CapVitaBurstParticles",
             "StripEmptyPhysicsCallbacks",
         ):
             self.assertIn(sym, pass_src)
@@ -235,6 +253,9 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added Vita debris budget hook to GunPickup.ShatterInternal()",
             "VitaScriptOpt: added Vita debris budget hook to CustomEnemyHead.Shatter()",
             "VitaScriptOpt: capped 7 ConstantForce Destroy durations in PejAiBodyPart",
+            "VitaScriptOpt: added Vita slow-mo stride and probe budget to AIEnvironment.Update()",
+            "VitaScriptOpt: routed 2 PiotrThis.FixedUpdate() stride stores through EffectivePiotrStride()",
+            "VitaScriptOpt: added Vita burst particle cap to StaticParticles.InstantiateParticles()",
             "VitaScriptOpt: stripped 3 empty no-op physics callbacks",
         ):
             self.assertIn(line, acs_log)

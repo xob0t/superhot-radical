@@ -102,6 +102,7 @@ static class VitaScriptOpt
             sites += PatchPiotrThis(module, scriptOptType, changed, log, errors);
             sites += PatchBulletAndTrailVisibility(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchCombatShatterPhysics(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
+            sites += PatchVitaCombatUpdateBudget(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += StripEmptyPhysicsCallbacks(module, log);
         }
 
@@ -2106,6 +2107,178 @@ static class VitaScriptOpt
             }
             if (cfSites > 0)
                 log.Add("VitaScriptOpt: capped " + cfSites + " ConstantForce Destroy durations in PejAiBodyPart");
+        }
+
+        return sites;
+    }
+
+    // =========================================================================
+    // 11. Vita combat update budget (AIEnvironment, PiotrThis stride, burst particles)
+    // =========================================================================
+
+    static bool TryGetIntLiteral(Instruction ins, out int value)
+    {
+        value = 0;
+        if (ins == null)
+            return false;
+        OpCode op = ins.OpCode;
+        if (op == OpCodes.Ldc_I4_0) { value = 0; return true; }
+        if (op == OpCodes.Ldc_I4_1) { value = 1; return true; }
+        if (op == OpCodes.Ldc_I4_2) { value = 2; return true; }
+        if (op == OpCodes.Ldc_I4_3) { value = 3; return true; }
+        if (op == OpCodes.Ldc_I4_4) { value = 4; return true; }
+        if (op == OpCodes.Ldc_I4_5) { value = 5; return true; }
+        if (op == OpCodes.Ldc_I4_6) { value = 6; return true; }
+        if (op == OpCodes.Ldc_I4_7) { value = 7; return true; }
+        if (op == OpCodes.Ldc_I4_8) { value = 8; return true; }
+        if (op == OpCodes.Ldc_I4_S && ins.Operand is sbyte) { value = (sbyte)ins.Operand; return true; }
+        if (op == OpCodes.Ldc_I4 && ins.Operand is int) { value = (int)ins.Operand; return true; }
+        return false;
+    }
+
+    static int PatchVitaCombatUpdateBudget(
+        ModuleDefinition module, AssemblyNameReference coreRef, TypeReference scriptOptType,
+        MethodReference enabledRef, List<MethodDefinition> changed, List<string> log, List<string> errors)
+    {
+        int sites = 0;
+
+        // 11a. AIEnvironment.Update(): slow-mo frame stride + per-frame probe budget on Vita.
+        TypeDefinition aiEnv = module.GetType("AIEnvironment");
+        MethodDefinition aiUpdate = aiEnv != null
+            ? aiEnv.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (aiEnv == null || aiUpdate == null)
+        {
+            errors.Add("VitaScriptOpt: missing AIEnvironment.Update()");
+        }
+        else if (!HasCallTo(aiUpdate, ScriptOptCompatType, "ShouldSkipAIEnvironmentUpdate"))
+        {
+            var skipRef = new MethodReference("ShouldSkipAIEnvironmentUpdate", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+            var probesRef = new MethodReference("EffectiveAIProbesPerFrame", module.TypeSystem.Int32, scriptOptType) { HasThis = false };
+            probesRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+
+            Repairs.Cleanup.LongBranches(aiUpdate.Body);
+            ILProcessor il = aiUpdate.Body.GetILProcessor();
+
+            int probeLoads = 0;
+            var probeLoadIns = new List<Instruction>();
+            foreach (Instruction ins in aiUpdate.Body.Instructions)
+            {
+                if (ins.OpCode == OpCodes.Ldfld && ins.Operand is FieldReference &&
+                    ((FieldReference)ins.Operand).Name == "ProbesUpdatedPerFrame")
+                {
+                    probeLoadIns.Add(ins);
+                }
+            }
+            if (probeLoadIns.Count == 0)
+            {
+                errors.Add("VitaScriptOpt: ProbesUpdatedPerFrame load not found in AIEnvironment.Update()");
+            }
+            else
+            {
+                foreach (Instruction ld in probeLoadIns)
+                {
+                    il.InsertAfter(ld, il.Create(OpCodes.Call, probesRef));
+                    probeLoads++;
+                }
+
+                Instruction first = aiUpdate.Body.Instructions[0];
+                il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
+                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+                il.InsertBefore(first, il.Create(OpCodes.Call, skipRef));
+                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+                il.InsertBefore(first, il.Create(OpCodes.Ret));
+
+                changed.Add(aiUpdate);
+                sites += 1 + probeLoads;
+                log.Add("VitaScriptOpt: added Vita slow-mo stride and probe budget to AIEnvironment.Update()");
+            }
+        }
+
+        // 11b. PiotrThis.FixedUpdate(): scale replay recording stride (3 -> 9, 6 -> 12) on Vita.
+        TypeDefinition piotr = module.GetType("PiotrThis");
+        MethodDefinition piotrFixed = piotr != null
+            ? piotr.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (piotr == null || piotrFixed == null)
+        {
+            errors.Add("VitaScriptOpt: missing PiotrThis.FixedUpdate()");
+        }
+        else if (!HasCallTo(piotrFixed, ScriptOptCompatType, "EffectivePiotrStride"))
+        {
+            var strideRef = new MethodReference("EffectivePiotrStride", module.TypeSystem.Int32, scriptOptType) { HasThis = false };
+            strideRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+
+            var counterStores = new List<Instruction>();
+            foreach (Instruction ins in piotrFixed.Body.Instructions)
+            {
+                if (ins.OpCode != OpCodes.Stfld || !(ins.Operand is FieldReference))
+                    continue;
+                if (((FieldReference)ins.Operand).Name != "counter")
+                    continue;
+                int lit;
+                if (TryGetIntLiteral(ins.Previous, out lit) && lit >= 3)
+                    counterStores.Add(ins);
+            }
+
+            if (counterStores.Count == 0)
+            {
+                errors.Add("VitaScriptOpt: counter stride stores not found in PiotrThis.FixedUpdate()");
+            }
+            else
+            {
+                Repairs.Cleanup.LongBranches(piotrFixed.Body);
+                ILProcessor il = piotrFixed.Body.GetILProcessor();
+                foreach (Instruction st in counterStores)
+                {
+                    il.InsertBefore(st, il.Create(OpCodes.Call, strideRef));
+                    sites++;
+                }
+                changed.Add(piotrFixed);
+                log.Add("VitaScriptOpt: routed " + counterStores.Count + " PiotrThis.FixedUpdate() stride stores through EffectivePiotrStride()");
+            }
+        }
+
+        // 11c. StaticParticles.InstantiateParticles(): cap burst ParticleSystem maxParticles on Vita.
+        TypeDefinition staticParticles = module.GetType("StaticParticles");
+        MethodDefinition instParticles = staticParticles != null
+            ? staticParticles.Methods.SingleOrDefault(m => m.Name == "InstantiateParticles" && m.HasBody && m.Parameters.Count == 4)
+            : null;
+        if (staticParticles == null || instParticles == null)
+        {
+            errors.Add("VitaScriptOpt: missing StaticParticles.InstantiateParticles()");
+        }
+        else if (!HasCallTo(instParticles, ScriptOptCompatType, "CapVitaBurstParticles"))
+        {
+            Instruction lastRet = instParticles.Body.Instructions[instParticles.Body.Instructions.Count - 1];
+            if (lastRet.OpCode != OpCodes.Ret || instParticles.ReturnType.MetadataType == MetadataType.Void)
+            {
+                errors.Add("VitaScriptOpt: StaticParticles.InstantiateParticles() unexpected signature or end instruction");
+            }
+            else
+            {
+                var gameObjectType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
+                var capRef = new MethodReference("CapVitaBurstParticles", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                capRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+
+                Repairs.Cleanup.LongBranches(instParticles.Body);
+                ILProcessor il = instParticles.Body.GetILProcessor();
+                Instruction newRet = il.Create(OpCodes.Ret);
+                lastRet.OpCode = OpCodes.Call;
+                lastRet.Operand = enabledRef;
+                Instruction cur = lastRet;
+                Instruction br = il.Create(OpCodes.Brfalse, newRet);
+                il.InsertAfter(cur, br); cur = br;
+                Instruction dup = il.Create(OpCodes.Dup);
+                il.InsertAfter(cur, dup); cur = dup;
+                Instruction callCap = il.Create(OpCodes.Call, capRef);
+                il.InsertAfter(cur, callCap); cur = callCap;
+                il.InsertAfter(cur, newRet);
+
+                changed.Add(instParticles);
+                sites++;
+                log.Add("VitaScriptOpt: added Vita burst particle cap to StaticParticles.InstantiateParticles()");
+            }
         }
 
         return sites;
