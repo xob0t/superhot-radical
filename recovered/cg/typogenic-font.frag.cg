@@ -6,7 +6,7 @@ uniform sampler2D _MainTex;
 #ifdef HAS__Smoothness
 uniform float _Smoothness;
 #else
-#define _Smoothness 0.08
+#define _Smoothness 0.85
 #endif
 #ifdef HAS__Thickness
 uniform float _Thickness;
@@ -22,7 +22,7 @@ uniform float4 _OutlineColor;
 #ifdef HAS__OutlineThickness
 uniform float _OutlineThickness;
 #else
-#define _OutlineThickness 0.1
+#define _OutlineThickness 0.25
 #endif
 #endif
 #ifdef GLOW_ON
@@ -34,12 +34,12 @@ uniform float4 _GlowColor;
 #ifdef HAS__GlowStart
 uniform float _GlowStart;
 #else
-#define _GlowStart 0.5
+#define _GlowStart 0.1
 #endif
 #ifdef HAS__GlowEnd
 uniform float _GlowEnd;
 #else
-#define _GlowEnd 0.1
+#define _GlowEnd 0.9
 #endif
 #endif
 #ifdef GLOBAL_MULTIPLIER_ON
@@ -52,27 +52,25 @@ uniform float4 _GlobalMultiplierColor;
 
 half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
     float dist = tex2D(_MainTex, uv).a;
-    float sm = max(_Smoothness, 0.001);
-    float edge = 1.0 - _Thickness;
-    float face_a = smoothstep(edge - sm, edge + sm, dist);
+    // Smoothness scales a screen pixel in the sampled distance field. An
+    // absolute width of 0.85 would give the empty atlas a visible alpha.
+    float pixel = abs(ddx(dist)) + abs(ddy(dist));
+    float slope = 0.5 / max(_Smoothness * pixel, 1e-4);
+    float face_a = smoothstep(0.0, 1.0, (dist - _Thickness) * slope + 0.5);
 
     half4 col = half4(color.rgb, color.a * (half)face_a);
 
 #ifdef OUTLINED_ON
-    float out_edge = edge - _OutlineThickness;
-    float out_a = smoothstep(out_edge - sm, out_edge + sm, dist);
-    half3 out_rgb = (half3)_OutlineColor.rgb;
-    col.rgb = lerp(out_rgb, color.rgb, (half)face_a);
-    col.a = max(col.a, color.a * (half)(out_a * _OutlineColor.a));
+    float out_a = smoothstep(0.0, 1.0, (dist - _OutlineThickness) * slope + 0.5);
+    half4 outline = (half4)_OutlineColor;
+    outline.a *= (half)out_a;
+    col = lerp(outline, col, (half)face_a);
 #endif
 
 #ifdef GLOW_ON
-    float glow_lo = min(_GlowEnd, _GlowStart);
-    float glow_hi = max(_GlowEnd, _GlowStart) + 1e-4;
-    float glow = smoothstep(glow_lo, glow_hi, dist) * (1.0 - face_a);
-    half ga = (half)(glow * _GlowColor.a);
-    col.rgb = lerp(col.rgb, (half3)_GlowColor.rgb, ga);
-    col.a = max(col.a, color.a * ga);
+    half4 glow = (half4)_GlowColor;
+    glow.a *= (half)smoothstep(_GlowStart, max(_GlowEnd, _GlowStart + 1e-4), dist);
+    col = lerp(glow, col, col.a);
 #endif
 
 #ifdef GLOBAL_MULTIPLIER_ON

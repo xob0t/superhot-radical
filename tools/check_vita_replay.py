@@ -15,6 +15,7 @@ LIVE = 505
 FALL = 800
 SETTLED = (810, 815, 820)
 SHOTS = (LIVE, FALL, *SETTLED)
+VITA_SHOTS = (LIVE, 795, 805, 815, 825, 835)
 
 
 def capture(game, package):
@@ -43,7 +44,7 @@ def capture(game, package):
     return root
 
 
-def check_route(log, report):
+def check_route(log, report, shots=SHOTS):
     frames, callbacks, _ = check_boot.parse_report(report)
     if frames != FRAMES or "NATIVE CRASH:" in report:
         raise ValueError(f"expected a clean {FRAMES}-frame run, got {frames} frames")
@@ -66,8 +67,8 @@ def check_route(log, report):
         raise ValueError(f"expected three enemy deaths, got {deaths}")
     written = {int(n) for n in re.findall(r"^PASS render: wrote .*?shot-(\d+)-backbuffer\.png ",
                                            report, re.MULTILINE)}
-    if not written.issuperset(SHOTS):
-        raise ValueError(f"missing readbacks in report for frames {sorted(set(SHOTS) - written)}")
+    if not written.issuperset(shots):
+        raise ValueError(f"missing readbacks in report for frames {sorted(set(shots) - written)}")
 
 
 def body_pixels(path):
@@ -82,35 +83,61 @@ def body_pixels(path):
             if r - g >= 10 and r - b >= 4}
 
 
-def check_body(render):
-    masks = {f: body_pixels(render / f"shot-{f}-backbuffer.png") for f in SHOTS}
+def check_body(render, shots=SHOTS):
+    masks = {f: body_pixels(render / f"shot-{f}-backbuffer.png") for f in shots}
     print("Right-wall body pixels " + ", ".join(f"f{f}={len(m)}" for f, m in masks.items()))
     # The live and early playback controls both exceed 200. Releasing the mimic
     # on settle leaves only 78-99 pixels of debris, versus 288-428 with the body.
     for frame, mask in masks.items():
         if len(mask) < 150:
             raise ValueError(f"body missing at frame {frame} ({len(mask)} red pixels)")
-    if len(masks[SETTLED[-1]] - masks[FALL]) < 75:
+    if len(masks[shots[-1]] - masks[shots[1]]) < 75:
         raise ValueError("replay silhouette did not move during the fall")
 
 
-def check(root):
-    run = root / "run"
+def check_glyphs(render):
+    from PIL import Image, ImageStat
+
+    # On the native controller route the U in SUPER and H in HOT have a
+    # horizontal edge across blank padding. Compare the wall on either side.
+    # Check a solid stroke too so completely missing text cannot pass.
+    for frame, left, right, top, stroke in ((805, 245, 330, 147, (216, 190, 220, 225)),
+                                            (835, 149, 224, 85, (50, 170, 80, 200))):
+        with Image.open(render / f"shot-{frame}-backbuffer.png") as im:
+            lum = im.convert("L")
+        def mean(rect):
+            return ImageStat.Stat(lum.crop(rect)).mean[0]
+        above = mean((left, top - 4, right, top - 1))
+        below = mean((left, top + 2, right, top + 5))
+        print(f"Frame {frame} glyph padding brightness change {below - above:.1f}")
+        if mean(stroke) < 235 or above > 235:
+            raise ValueError(f"missing text or background control at frame {frame}")
+        if abs(below - above) > 10:
+            raise ValueError(f"visible glyph background at frame {frame}")
+
+
+def check(root, vita=False):
+    run = root if vita else root / "run"
+    shots = VITA_SHOTS if vita else SHOTS
     log = (run / "radical.log").read_text(encoding="utf-8", errors="replace")
     report = (run / "icall-report.txt").read_text(encoding="utf-8", errors="replace")
-    check_route(log, report)
+    check_route(log, report, shots)
     check_boot.check_frames(run / "frames.tsv", FRAMES)
-    check_body(root / "render")
+    check_body(root if vita else root / "render", shots)
+    if vita:
+        check_glyphs(root)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--check", type=Path, help="inspect a completed capture directory without launching")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", type=Path, help="inspect a completed PC capture without launching")
+    mode.add_argument("--vita", type=Path, help="check a native Vita replay capture, including glyph transparency")
     parser.add_argument("--game", type=Path, help="folder containing SH_Data (or set SUPERHOT_GAME)")
     parser.add_argument("--package", type=Path, help="alternate offline x64-dn2cpp package directory")
     args = parser.parse_args()
     try:
-        check(args.check or capture(args.game, args.package))
+        check(args.vita or args.check or capture(args.game, args.package), args.vita is not None)
     except (OSError, ValueError, ImportError) as error:
         sys.exit(f"FAIL {error}")
     print("PASS first-room replay retained the fallen enemy")

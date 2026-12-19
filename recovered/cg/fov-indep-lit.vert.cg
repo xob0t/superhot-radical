@@ -80,9 +80,12 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
     float ndv = saturate(dot(wn, v));
     float ry = 2.0 * ndv * wn.y - v.y;
     float facet = saturate(ry * 0.55 + 0.35);
-    float3 vbase = float3(0.025, 0.025, 0.03) +
-                   float3(0.06, 0.065, 0.075) * ndl +
-                   float3(0.11, 0.115, 0.13) * facet;
+    // Approximate the low end of the dark crystal gradient per vertex. The
+    // reflection and diffuse terms span [0, 0.33], with blue-green shadows.
+    // Keep bright edge reflections separate so the grip stays near black.
+    float t = 0.08 * ndl + 0.25 * facet;
+    float3 vbase = (float3(0.47, 1.17, 1.49) * t + float3(-0.02, 0.11, 0.14)) * t
+                 + float3(0.001, 0.014, 0.016);
 
     o_wnormal = float4(wn, 0.0);
     o_v = float4(v, 0.0);

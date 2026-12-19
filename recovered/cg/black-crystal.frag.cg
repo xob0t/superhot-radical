@@ -1,5 +1,5 @@
 // Cleanroom XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT fragment program.
-// Pure FP16 with zero rsqrt/pow: renders SUPERHOT's obsidian player hands & held weapons in ~13 cycles / 0 temps.
+// Pure FP16 with zero rsqrt/pow: renders SUPERHOT's obsidian player hands & held weapons in a single pass.
 #ifdef HAS__Focus
 uniform float _Focus;
 #else
@@ -19,11 +19,12 @@ half4 main(half4 wnormal : TEXCOORD0,
     half s2 = ndh * ndh;
     half s4 = s2 * s2;
     half s8 = s4 * s4;
-    half spec = s8 * s8 * s8;
+    half s16 = s8 * s8;
+    half spec = s16 * s16;
 
     half3 focus_add = half3(0.18, 0.18, 0.20) * saturate((half)_Focus);
     half3 col = vbase.xyz + focus_add +
-                half3(0.28, 0.30, 0.34) * rim +
-                half3(0.45, 0.47, 0.50) * spec;
+                half3(0.06, 0.16, 0.20) * rim +
+                half3(0.74, 0.92, 1.0) * spec;
     return half4(saturate(col), half(1.0));
 }

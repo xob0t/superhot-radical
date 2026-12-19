@@ -162,6 +162,17 @@ class CgProgramsTests(unittest.TestCase):
                 self.assertNotIn("texCUBE", code, f"{name}:{lineno}: GXM does not support texCUBE")
             self.assertEqual(depth, 0, f"{name}: unclosed #if block (depth={depth})")
 
+    def test_typogenic_smoothness_scales_the_sdf_pixel_width(self):
+        # At smoothness 0.85 an absolute half-width leaves ~11% opacity even
+        # in blank atlas padding. The outline and face use the same pixel size.
+        text = (CG_DIR / "typogenic-font.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("float dist = tex2D(_MainTex, uv).a", text)
+        self.assertIn("float pixel = abs(ddx(dist)) + abs(ddy(dist))", text)
+        self.assertIn("float slope = 0.5 / max(_Smoothness * pixel, 1e-4)", text)
+        for threshold in ("_Thickness", "_OutlineThickness"):
+            self.assertIn(f"smoothstep(0.0, 1.0, (dist - {threshold}) * slope + 0.5)", text)
+        self.assertEqual(text.count("tex2D("), 1)
+
     def test_particle_and_overlay_alpha_and_phase_contracts(self):
         # XULM/Dogball - animated uses _Phase / _UseVertexColorPhase on _AnimTextureFadeIn.r,
         # never raw tex.a (which leaves the idle muzzle flash quad opaque).
@@ -216,6 +227,24 @@ class CgProgramsTests(unittest.TestCase):
         legacy_p0 = [fs for sh, pa, _kws, _vs, fs in entries
                      if sh == "Legacy Shaders/Transparent/Cutout/Diffuse" and pa == 0]
         self.assertEqual(legacy_p0, ["legacy-cutout-final.frag.cg"])
+
+    def test_crystal_highlights_preserve_material_tint_and_fetch_budget(self):
+        # The broad and narrow lobes have different colours on enemy materials.
+        crystal = (CG_DIR / "crystal-final.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("#ifdef HAS__SuperSpecColor", crystal)
+        self.assertIn("#define _SuperSpecColor _SpecColor", crystal)
+        self.assertIn("_SpecColor.rgb", crystal)
+        self.assertIn("_SuperSpecColor.rgb", crystal)
+        self.assertIn("_SuperSpecularPower", crystal)
+        # The held weapon approximates its gradient per vertex. Sampling a ramp
+        # after computing illumination would introduce a dependent texture read.
+        for name, reads in (("black-crystal.frag.cg", 0), ("fov-indep-lit.vert.cg", 0),
+                            ("crystal-final.frag.cg", 1)):
+            text = (CG_DIR / name).read_text(encoding="utf-8")
+            code = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
+            self.assertEqual(len(re.findall(r"\btex\w*\s*\(", code)), reads, name)
+            if name.endswith(".frag.cg"):
+                self.assertNotRegex(code, r"\b(?:normalize|pow|rsqrt|clip)\s*\(")
 
     def test_fov_independent_respects_projection_params_y_flip(self):
         # CustomProjectionMatrix.Update() pre-flips Y for offscreen RTs (_ProjectionParams.x == -1).
