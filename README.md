@@ -124,6 +124,8 @@ After a Windows build, run `python -I tools/check_vita_replay.py` with Pillow in
 
 For a visual check on a test-controls Vita, use the locked runner with `scripts/vita/replay-calls.txt`, `scripts/vita/replay-input.txt`, 930 frames, `RADICAL_FIXED_DT=30` and `RADICAL_RENDER_SHOT=505,785,795,805,815,825,835`. Run `python -I tools/check_vita_replay.py --vita <console-output-directory>` to check the native readbacks. The right-hand enemy should fall and stay visible while the second enemy falls. The check also samples the wall above and inside the U in SUPER and the H in HOT. A brightness jump there catches opaque glyph padding, and an adjacent white stroke confirms the text was drawn. These fixed-step captures test playback only. Measure frame pacing in a separate real-time run.
 
+For first-room pacing, repeat the same 930-frame Vita input and calls with real time, no screenshots and no profiling. Run `python -I tools/check_vita_pacing.py <run>/frames.tsv --first-room`. It requires three deaths, playback and clean completion. It checks combat (180–540), playback (600–929) and the whole interval from the first movement through the replay (180–929), including setup. All three ranges require zero missed refreshes and no display hold longer than 34 ms.
+
 ## ARMv7 code generation
 
 After the Windows build, set `RADICAL_ROOT` and `SUPERHOT_GAME` to the engine and game folders. Use a separate output directory to keep the Windows package intact.
