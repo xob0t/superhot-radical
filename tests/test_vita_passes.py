@@ -233,6 +233,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added Vita full-fade bypass & FastRandom01 to SHGUI.DrawTextSkipSpaces()",
             "VitaScriptOpt: added exact dirty-field skip to GlobalShaderValueControl.updateSometimes()",
             "VitaScriptOpt: cached 11 AudioMixer.SetFloat call sites in AudioManager",
+            "VitaScriptOpt: cached the hierarchy per PejAiAnimator.ChangeLayerToDead() call",
             "VitaScriptOpt: added zero-weight early return to PejAiPoser.UpdateBones()",
             "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverAim.OnUpdate() (minTol=0.5)",
             "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverCCD.OnUpdate() (minTol=0.01)",

@@ -1,0 +1,3 @@
+frame 150 load-scene 8
+frame 560 load-scene 8
+frame 970 load-scene 8
