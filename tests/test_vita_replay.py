@@ -1,0 +1,79 @@
+"""Synthetic first-room replay evidence. No game files or player required."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import check_vita_replay as replay
+
+DEATH = "I objects  AddComponent(GlassBreaker) on 'Hips'\n"
+LOG = """I time     deterministic time (RADICAL_FIXED_DT): 0.033333 s per frame, no pacing
+I Debug    SHCompat.Pad: native PS Vita InControl device enabled
+I scene    LoadScene(3 'CezaryAddictIntro_P', mode=Single) -> handle 3 [frame 60]
+I Debug    SHCompat.VitaPostFX: fixedDeltaTime=0.0333
+I input-script frame 374: button joystick1 5 down
+I input-script frame 420: button joystick1 5 down
+I input-script frame 450: button joystick1 5 down
+""" + 3 * DEATH + """I objects  AddComponent(SHReplays.SHMimicComponent)
+I progress end of run: active scene 'CezaryAddictIntro_P', 1 loaded
+"""
+REPORT = """Engine icalls bound: 1 (implemented 0, stubbed 1)
+Frames completed: 930
+""" + "".join(f"PASS render: wrote ../render/shot-{f}-backbuffer.png (960x544)\n"
+              for f in replay.SHOTS) + """
+Script messages run (first-run order): calls, threw
+---------------------------------------------------
+Example.Update 930 0
+
+Icalls called, in first-call order (1: 0 implemented, 1 stubbed)
+Managed exceptions (0 distinct)
+
+All bound icalls (kind, return type, name)
+------------------------------------------
+STUB System.Void Example::One()
+"""
+
+
+class ReplayTests(unittest.TestCase):
+    def test_rejects_incomplete_or_unrelated_runs(self):
+        replay.check_route(LOG, REPORT)
+        for missing in (DEATH, "SHMimicComponent", "joystick1", "frame 60", "0.033333"):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                replay.check_route(LOG.replace(missing, "", 1), REPORT)
+        for missing in ("shot-820", "Frames completed: 930", "Managed exceptions (0 distinct)"):
+            with self.subTest(missing=missing), self.assertRaises(ValueError):
+                replay.check_route(LOG, REPORT.replace(missing, ""))
+
+    def test_body_survives_and_moves(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("requires Pillow")
+
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(StringIO()):
+            render = Path(temp)
+
+            def shot(frame, x, width=20, size=(960, 544)):
+                image = Image.new("RGB", size, "white")
+                image.paste("red", (510, 260, 630, 270))  # unrelated trail above the body
+                image.paste((130, 108, 119), (x, 300, x + width, 310))
+                image.save(render / f"shot-{frame}-backbuffer.png")
+
+            for frame in replay.SHOTS:
+                shot(frame, 530 if frame == replay.FALL else 560)
+            replay.check_body(render)
+            for frame in replay.SETTLED:
+                shot(frame, 530)
+            with self.assertRaisesRegex(ValueError, "did not move"):
+                replay.check_body(render)
+            shot(820, 560)
+            shot(810, 560, width=9)
+            with self.assertRaisesRegex(ValueError, "frame 810"):
+                replay.check_body(render)
+            shot(810, 560, size=(800, 450))
+            with self.assertRaisesRegex(ValueError, "960x544"):
+                replay.check_body(render)

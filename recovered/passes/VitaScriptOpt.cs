@@ -95,6 +95,7 @@ static class VitaScriptOpt
             sites += PatchSHGUIFastPath(module, postFxType, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchGlobalShaderValueControl(module, scriptOptType, changed, log, errors);
             sites += PatchAudioMixerCache(module, scriptOptType, changed, log, errors);
+            sites += VitaMusic.Patch(module, FindOrMakeCompatType(module, "VitaMusic"), changed, log, errors);
             sites += PatchFinalIKAndPoser(module, scriptOptType, changed, log, errors);
             sites += PatchCameraEffectsManager(module, coreRef, changed, log, errors);
             sites += PatchGunPickup(module, changed, log, errors);
@@ -1462,13 +1463,29 @@ static class VitaScriptOpt
         MethodDefinition piotrFixed = piotr.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.HasBody && m.Parameters.Count == 0);
         MethodDefinition startRecording = piotr.Methods.SingleOrDefault(m => m.Name == "StartRecording" && m.HasBody && m.Parameters.Count == 0);
         MethodDefinition piotrUpdate = piotr.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
+        MethodDefinition piotrDisable = piotr.Methods.SingleOrDefault(m => m.Name == "OnDisable" && m.HasBody && m.Parameters.Count == 0);
         MethodDefinition replaysUpdate = replays.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
 
         if (recordKeyField == null || startRecordingField == null || piotrFixed == null ||
-            startRecording == null || replaysUpdate == null)
+            startRecording == null || replaysUpdate == null || piotrDisable == null)
         {
             errors.Add("VitaScriptOpt: missing PiotrThis or SHReplays members");
             return 0;
+        }
+
+        // Retire the settled-pose marker on a real disable, preserving the
+        // original ReleaseMimic() and allowing pooled objects to record again.
+        if (!HasCallTo(piotrDisable, ScriptOptCompatType, "ForgetSettledPose"))
+        {
+            var forget = new MethodReference("ForgetSettledPose", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+            forget.Parameters.Add(new ParameterDefinition(piotr));
+            ILProcessor il = piotrDisable.Body.GetILProcessor();
+            Instruction first = piotrDisable.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, forget));
+            changed.Add(piotrDisable);
+            sites++;
+            log.Add("VitaScriptOpt: clear settled replay poses on PiotrThis.OnDisable()");
         }
 
         // 8a. Centralize PiotrThis.LateUpdate() into SHReplays.SHReplays.LateUpdate():
@@ -2402,6 +2419,7 @@ static class VitaScriptOpt
         {
             var strideRef = new MethodReference("EffectivePiotrStride", module.TypeSystem.Int32, scriptOptType) { HasThis = false };
             strideRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+            strideRef.Parameters.Add(new ParameterDefinition(piotr));
 
             var counterStores = new List<Instruction>();
             foreach (Instruction ins in piotrFixed.Body.Instructions)
@@ -2425,6 +2443,7 @@ static class VitaScriptOpt
                 ILProcessor il = piotrFixed.Body.GetILProcessor();
                 foreach (Instruction st in counterStores)
                 {
+                    il.InsertBefore(st, il.Create(OpCodes.Ldarg_0));
                     il.InsertBefore(st, il.Create(OpCodes.Call, strideRef));
                     sites++;
                 }
