@@ -25,9 +25,8 @@ namespace SHCompat
             {
                 if (!target.IsCreated() && !target.Create())
                     return;
-                Sample(fonts, TextOverlayFonts.RobotoRegular, target);
-                Sample(fonts, TextOverlayFonts.RobotoThin, target);
-                Sample(fonts, TextOverlayFonts.RobotoBold, target);
+                for (int i = 0; i < fonts.Length; ++i)
+                    Sample(fonts, i, target);
             }
             finally
             {
@@ -36,13 +35,23 @@ namespace SHCompat
             }
         }
 
-        static void Sample(TypogenicFont[] fonts, TextOverlayFonts face, RenderTexture target)
+        static void Sample(TypogenicFont[] fonts, int index, RenderTexture target)
         {
-            if ((int)face >= fonts.Length)
+            if (index < 0 || index >= fonts.Length)
                 return;
-            var font = fonts[(int)face];
-            if (font != null && font.Atlas != null)
+            var font = fonts[index];
+            if (font == null)
+                return;
+            // Touch lazy-loaded serialized font assets (XML glyph table + material) during load
+            // so the first SUPER/HOT flash does not stall on io:read mid-frame.
+            var xml = font.FontXML;
+            var mat = font.material;
+            if (xml != null && xml.bytes != null && xml.bytes.Length < 0)
+                return;
+            if (font.Atlas != null)
                 Graphics.Blit(font.Atlas, target);
+            if (mat != null && mat.mainTexture != null && mat.mainTexture != font.Atlas)
+                Graphics.Blit(mat.mainTexture, target);
         }
     }
 }
