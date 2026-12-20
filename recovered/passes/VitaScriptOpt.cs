@@ -97,6 +97,7 @@ static class VitaScriptOpt
             sites += PatchAudioMixerCache(module, scriptOptType, changed, log, errors);
             sites += VitaMusic.Patch(module, FindOrMakeCompatType(module, "VitaMusic"), changed, log, errors);
             sites += VitaSpawn.Patch(module, FindOrMakeCompatType(module, "VitaSpawn"), changed, log, errors);
+            sites += VitaPlayback.Patch(module, FindOrMakeCompatType(module, "VitaPlayback"), changed, log, errors);
             sites += VitaTextWarmup.Patch(module, FindOrMakeCompatType(module, "VitaTextWarmup"), changed, log, errors);
             sites += VitaTextBounds.Patch(module, FindOrMakeCompatType(module, "VitaTextBounds"), changed, log, errors);
             sites += PatchFinalIKAndPoser(module, scriptOptType, changed, log, errors);
