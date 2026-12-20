@@ -39,19 +39,23 @@ half4 main(half4 wnormal : TEXCOORD0, half4 v_in : TEXCOORD1) : COLOR {
 
     half2 rxy = (half(2.0) * ndv_raw) * n.xy - v.xy;
     half f1 = half(1.0) - ndotv;
-    half fresnel = f1 * f1 * f1;
-    half s = saturate(abs(rxy.x * half(0.6) + rxy.y * half(0.8)));
+    half fresnel = f1 * f1;
+    // A unit streak axis and the even power make abs and saturation redundant.
+    half s = dot(rxy, half2(0.6, 0.8));
     half s2 = s * s;
     half s4 = s2 * s2;
-    half streak = s4 * s4 * s2; // pow(s, 10) exact in FP16!
+    half streak = s4 * s4;
 
-    // Uniform-only terms folded into secondary program.
-    half base_bias = saturate((half)_DefaultReflectionPower) * half(0.064) +
-                     (half)_HDRPhase * half(5.0) - half(0.10);
-    half fres_gain = saturate((half)max(_ReflectionPower, _RimPower)) * half(0.18);
-    half strk_gain = saturate((half)_BlikPower) * half(0.20);
-    half3 tint = half3(0.86, 0.94, 1.0) * (half(0.90) * (half)_GlobalRegularPassPower);
-
-    half refl = max(base_bias + fresnel * fres_gain + streak * strk_gain, half(0.0));
-    return half4(tint * refl, half(1.0));
+    // The authored reflection strength can exceed one. Apply the exposure
+    // before clamping so the panes retain some sky at near-normal incidence.
+    half sky = saturate((half)max(_ReflectionPower, _RimPower) * half(0.20)) * half(0.0625);
+    half base = saturate((half)_DefaultReflectionPower) * half(0.0625);
+    half3 tint = half3(0.26, 0.88, 1.0);
+    half3 flash = half3(0.86, 0.94, 1.0) * ((half)_HDRPhase * half(5.0));
+    half scale = half(0.90) * (half)_GlobalRegularPassPower;
+    // Map reflected height from [-1,1] into the daylight lobe. Fold the
+    // constant part into the uniform bias and keep the flash near white.
+    half daylight = (base + sky) + sky * (rxy.y + half(2.0) * fresnel);
+    half reflection = daylight + streak * (saturate((half)_BlikPower) * half(0.20));
+    return half4((tint * reflection + flash) * scale, half(1.0));
 }

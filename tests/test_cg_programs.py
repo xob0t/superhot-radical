@@ -173,6 +173,16 @@ class CgProgramsTests(unittest.TestCase):
             self.assertIn(f"smoothstep(0.0, 1.0, (dist - {threshold}) * slope + 0.5)", text)
         self.assertEqual(text.count("tex2D("), 1)
 
+    def test_forward_glass_preserves_daylight_and_flash_without_texture_reads(self):
+        # The additive pane material can have a reflection power above one
+        # and no streak or flash. It must still reflect at normal incidence.
+        src = (CG_DIR / "glass-forward.frag.cg").read_text(encoding="utf-8")
+        self.assertNotRegex(src, r"\b(?:sampler\w*|tex\w*|clip|pow|rsqrt)\s*\(")
+        self.assertIn("saturate((half)max(_ReflectionPower, _RimPower) * half(0.20))", src)
+        self.assertIn("half daylight = (base + sky) + sky * (rxy.y + half(2.0) * fresnel)", src)
+        self.assertIn("(tint * reflection + flash) * scale", src)
+        self.assertIn("_GlobalRegularPassPower", src)
+
     def test_particle_and_overlay_alpha_and_phase_contracts(self):
         # XULM/Dogball - animated uses _Phase / _UseVertexColorPhase on _AnimTextureFadeIn.r,
         # never raw tex.a (which leaves the idle muzzle flash quad opaque).
