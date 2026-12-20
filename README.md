@@ -4,7 +4,7 @@ An experimental port for [Radical](https://github.com/xob0t/radical). It compile
 
 **Status** —
 - **Windows x64**: With Radical [#841](https://github.com/xob0t/radical/pull/841)–[#846](https://github.com/xob0t/radical/pull/846) (`a1dd691e`), the scripted routes pass menu input, first-room walk, [first-room navigation](docs/boot.md#first-room-navigation) (`0.0688` max agent error, ≤ 0.30), first-level completion and replay handover, second-level pickup, menu return and byte-identical Unity save round-trip (7/7 files), fresh second-level completion and corridor walk (`0.000184` max error), third-room walk (`0.000184`), automatic restart (exact `f4091`, `0.000467`), third-level completion and replay handover into level four (`CezarySurrenderOrDie_Van_P`, `f6093`), and all 32 direct scene startups (64-frame mean RGB MAE `0.1495`, outer 8-px edge MAE `0.0762`, zero managed exceptions, zero functional icall stubs). All 35 Unity 2020 navigation and 3D physics conformance cases pass.
-- **PS Vita (`SPHT00001`)**: Boots, stages cleanly in `1.34 GiB` (down from `4.04 GiB` via lossless Cubemap `.resS` compaction and VideoClip tail trimming, [#43](https://github.com/xob0t/superhot-radical/pull/43)), precompiles all `1,829/1,829` GXP shaders with zero runtime cache misses (`libshacccg.suprx` not loaded), and runs at **full native `960×544` (`RADICAL_RENDER_SCALE=1.0`)** — **60 FPS in `SHMenu`** and **locked 30 FPS display pacing (`0` missed refreshes, `33.37 ms` max display hold)** across both real-time combat pacing gates (`--first-room` combat + replay handoff + playback and `--subway --require-30` multi-kill attempts; [combat pacing below](#vita-combat-pacing)), plus **44.66 FPS** uncapped on Scene 3 and **35.26 FPS** uncapped on the heaviest `wareHouse3` level with SGX543 HSR-enabled FP16 shaders, direct-to-backbuffer on-chip overlays (`0.000 ms` steady-state post-FX), and distance-adaptive bullet/trail visibility ([#42](https://github.com/xob0t/superhot-radical/pull/42)–[#54](https://github.com/xob0t/superhot-radical/pull/54) + Radical [#851](https://github.com/xob0t/radical/pull/851), [#853](https://github.com/xob0t/radical/pull/853), [#856](https://github.com/xob0t/radical/pull/856), [#857](https://github.com/xob0t/radical/pull/857), [#859](https://github.com/xob0t/radical/pull/859)–[#862](https://github.com/xob0t/radical/pull/862), [#865](https://github.com/xob0t/radical/pull/865)–[#867](https://github.com/xob0t/radical/pull/867)). See the [PS Vita hardware benchmark](#ps-vita-hardware-benchmark) below and [the startup checks and results](docs/boot.md).
+- **PS Vita (`SPHT00001`)**: Boots, stages cleanly in `1.34 GiB` (down from `4.04 GiB` via lossless Cubemap `.resS` compaction and VideoClip tail trimming, [#43](https://github.com/xob0t/superhot-radical/pull/43)), ships all `1,829` shader jobs (`app0:cg-jobs.bin`) for resumable on-device first-launch compilation in release builds (or precompiles all `1,829/1,829` GXP shaders locally on PC with `--precompile-shaders` for development, zero runtime cache misses), and runs at **full native `960×544` (`RADICAL_RENDER_SCALE=1.0`)** — **60 FPS in `SHMenu`** and **locked 30 FPS display pacing (`0` missed refreshes, `33.37 ms` max display hold)** across both real-time combat pacing gates (`--first-room` combat + replay handoff + playback and `--subway --require-30` multi-kill attempts; [combat pacing below](#vita-combat-pacing)), plus **44.66 FPS** uncapped on Scene 3 and **35.26 FPS** uncapped on the heaviest `wareHouse3` level with SGX543 HSR-enabled FP16 shaders, direct-to-backbuffer on-chip overlays (`0.000 ms` steady-state post-FX), and distance-adaptive bullet/trail visibility ([#42](https://github.com/xob0t/superhot-radical/pull/42)–[#54](https://github.com/xob0t/superhot-radical/pull/54), [#69](https://github.com/xob0t/superhot-radical/pull/69) + Radical [#851](https://github.com/xob0t/radical/pull/851), [#853](https://github.com/xob0t/radical/pull/853), [#856](https://github.com/xob0t/radical/pull/856), [#857](https://github.com/xob0t/radical/pull/857), [#859](https://github.com/xob0t/radical/pull/859)–[#862](https://github.com/xob0t/radical/pull/862), [#865](https://github.com/xob0t/radical/pull/865)–[#867](https://github.com/xob0t/radical/pull/867), [#890](https://github.com/xob0t/radical/pull/890)). See the [PS Vita hardware benchmark](#ps-vita-hardware-benchmark) below and [the startup checks and results](docs/boot.md).
 
 ## Build on Windows
 
@@ -131,16 +131,28 @@ For a visual check on a test-controls Vita, use the locked runner with `scripts/
 
 For first-room pacing, repeat the same 930-frame Vita input and calls with real time, no screenshots and no profiling. Run `python -I tools/check_vita_pacing.py <run>/frames.tsv --first-room`. It requires three deaths, playback and clean completion. It checks combat (180–540), playback (600–929) and the whole interval from the first movement through the replay (180–929), including setup. All three ranges require zero missed refreshes and no display hold longer than 34 ms.
 
-## ARMv7 code generation
+## Build for PS Vita
 
-After the Windows build, set `RADICAL_ROOT` and `SUPERHOT_GAME` to the engine and game folders. Use a separate output directory to keep the Windows package intact.
+Use `scripts/vita/build.py`, which follows the same shader policy as `xob0t/rubinite-radical` and `xob0t/mrb-radical`:
+
+- **Release builds (`--release`, and the default):** exports `app0:cg-jobs.bin` (`--first-launch-shaders`) using the generated Unity 2020.3 schemas (`work/typetrees`), with no Sony shader compiler needed at build time. Install `libshacccg.suprx` in `ur0:data/` or `ur0:data/external/` on the PS Vita and let the shader progress bar finish on first launch (if interrupted, it resumes from its last checkpoint; subsequent launches verify `ready.bin` and never load `libshacccg.suprx`). `--release` rejects `--precompile-shaders`, `--vita-shader-cache`, `--no-shaders`, and `--vita-test-controls`, and verifies the resulting VPK.
+- **Local development builds (`--precompile-shaders`):** precompiles all `1,829` GXP shaders on PC (using local `psp2cgc` when available, else Vita3K) into `app0:shader-cache.bin` for fast iteration without first-launch compilation on the console.
 
 ```powershell
-$env:MONO_CECIL = (Resolve-Path work/Mono.Cecil.dll).Path
-python -I "$env:RADICAL_ROOT/tools/recovered/build.py" --pack "$PWD/recovered" --work "$PWD/work/arm-check" --backend dn2cpp --arch armv7 --dn2cpp-trim-reflection --game "$env:SUPERHOT_GAME" recover repair link il2cpp
+# Release VPK (on-device first-launch shader preparation via app0:cg-jobs.bin)
+python -I scripts/vita/build.py --release
+
+# Local dev VPK (PC precompiled app0:shader-cache.bin; add --vita-test-controls for automated routes)
+python -I scripts/vita/build.py --precompile-shaders
 ```
 
-This stops after dn2cpp writes C++ locally. It produced 315 files from 75 linked assemblies. The 399 MiB of generated source does not predict runtime memory usage. The compiler reported 364 reflection sites it could not resolve statically. Their runtime behavior still needs testing. Keep all generated files private.
+To stop after local ARMv7 C++ code generation without packaging or building a VPK:
+
+```powershell
+python -I scripts/vita/build.py --dn2cpp-trim-reflection recover repair link il2cpp
+```
+
+This stops after dn2cpp writes C++ locally. Keep all generated files private.
 
 ## Scope
 
