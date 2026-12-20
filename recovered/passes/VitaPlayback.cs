@@ -5,10 +5,11 @@ using Mono.Cecil.Cil;
 
 static class VitaPlayback
 {
-    static MethodReference Hook(TypeReference compat, string name, TypeReference result, TypeReference arg = null)
+    static MethodReference Hook(TypeReference compat, string name, TypeReference result, params TypeReference[] args)
     {
         var method = new MethodReference(name, result, compat);
-        if (arg != null) method.Parameters.Add(new ParameterDefinition(arg));
+        for (int i = 0; i < args.Length; ++i)
+            method.Parameters.Add(new ParameterDefinition(args[i]));
         return method;
     }
 
@@ -18,28 +19,59 @@ static class VitaPlayback
                ((MethodReference)i.Operand).Name == name;
     }
 
+    static bool ReplaceFindObjectsOfType(MethodDefinition method, string typeName, MethodReference replacement)
+    {
+        bool patched = false;
+        var instrs = method.Body.Instructions;
+        for (int i = 0; i < instrs.Count; ++i)
+        {
+            var ins = instrs[i];
+            if (ins.OpCode != OpCodes.Call) continue;
+            var gim = ins.Operand as GenericInstanceMethod;
+            if (gim == null || gim.Name != "FindObjectsOfType" || gim.GenericArguments.Count != 1) continue;
+            if (gim.GenericArguments[0].FullName != typeName) continue;
+            ins.Operand = replacement;
+            patched = true;
+        }
+        return patched;
+    }
+
     public static int Patch(ModuleDefinition module, TypeReference compat, List<MethodDefinition> changed,
         List<string> log, List<string> errors)
     {
         var flow = module.GetType("LevelFlowControl");
         var manager = module.GetType("SHReplays.SHMimicsManager");
         var replay = module.GetType("SHReplays.SHReplaysManager");
+        var mimicBase = module.GetType("SHReplays.SHMimic");
         var mesh = module.GetType("SHReplays.SHMeshMimic");
+        var camera = module.GetType("SHReplays.SHCameraMimic");
+        var light = module.GetType("SHReplays.SHLightMimic");
+        var skinned = module.GetType("SHReplays.SHSkinnedMeshMimic");
+        var enemyBody = module.GetType("SHReplays.SHEnemyBodyMimic");
+        var particle = module.GetType("SHReplays.SHParticleSystemMimic");
+        var particleObj = module.GetType("SHReplays.SHParticleSystemMimicObject");
         var leaf = module.GetType("SHReplays.SHMimicObject");
+        var timeline = module.GetType("SHReplays.SHTimeline");
+        var keyFrame = module.GetType("SHReplays.SHKeyFrame");
+        var player = module.GetType("PiotreplaysPlayer");
+        var piotr = module.GetType("PiotrThis");
+        var aiManager = module.GetType("PejAiManager");
+        var aiCtrl = module.GetType("PejAiController");
+        var aiAnim = module.GetType("PejAiAnimator");
         if (manager.Methods.Any(m => m.Name == "__VitaEndingTick")) return 0;
+
         var build = leaf.Methods.Single(m => m.Name == "PrepareMimicObject");
         var body = build.Body.Instructions.ToArray();
         var prep = manager.Methods.Single(m => m.Name == "PrepareMimics");
         var clear = manager.Methods.Single(m => m.Name == "Clear");
         var waits = flow.Methods.Where(m => m.Name == "SuperHotSuperHotEnding" ||
                                             m.Name == "SuperHotSuperHotEndingClickThrough").ToArray();
-        var sites = waits.Select(m => m.Body.Instructions.SingleOrDefault(i =>
-            i.OpCode == OpCodes.Ldc_R4 && (float)i.Operand == 1f && i.Previous.OpCode == OpCodes.Sub &&
-            i.Previous.Previous.Operand is FieldReference &&
-            ((FieldReference)i.Previous.Previous.Operand).Name == "SuperHotEndingStartedTime" &&
-            (i.Next.OpCode == OpCodes.Bge_Un_S || i.Next.OpCode == OpCodes.Bge_Un) &&
-            i.Next.Next.OpCode == OpCodes.Ldc_I4_2 && i.Next.Next.Next.OpCode == OpCodes.Ret)).ToArray();
-        if (sites.Length != 2 || sites.Any(i => i == null) || body.Length != 34 ||
+        var endingStartedField = flow.Fields.SingleOrDefault(f => f.Name == "SuperHotEndingStarted");
+        var animStartedField = flow.Fields.SingleOrDefault(f => f.Name == "SuperHotAnimationStarted");
+        var replayStartedField = flow.Fields.SingleOrDefault(f => f.Name == "SuperHotReplayStarted");
+        var countSuperhotField = flow.Fields.SingleOrDefault(f => f.Name == "countSUPERHOT");
+        if (waits.Length != 2 || endingStartedField == null || animStartedField == null ||
+            replayStartedField == null || countSuperhotField == null || body.Length != 34 ||
             !Calls(body[1], "PrepareTimelineForPlayback") || !Calls(body[26], "PrepareMimicObjectInternal") ||
             !Calls(body[30], "SetActive") || !Calls(body[32], "SimulateFirstFrame") ||
             body[33].OpCode != OpCodes.Ret || prep.Body.Instructions.Last().OpCode != OpCodes.Ret)
@@ -48,20 +80,16 @@ static class VitaPlayback
             return 0;
         }
 
-        // Read the live ordinary mesh list through the manager's private generic
-        // accessor. The list is never cleared or converted here.
+        // Read all six live mimic lists through the manager's private generic accessor.
         var ts = module.TypeSystem;
         var tick = new MethodDefinition("__VitaEndingTick", MethodAttributes.Assembly | MethodAttributes.Static, ts.Void);
         tick.Parameters.Add(new ParameterDefinition(flow));
+        tick.Parameters.Add(new ParameterDefinition(ts.Int32));
         manager.Methods.Add(tick);
-        var get = new GenericInstanceMethod(manager.Methods.Single(m => m.Name == "GetMimicsContainer"));
-        get.GenericArguments.Add(mesh);
+        var getMethod = manager.Methods.Single(m => m.Name == "GetMimicsContainer");
         var container = manager.NestedTypes.Single(t => t.Name == "MimicsContainerGeneric`1");
-        var list = container.Fields.Single(f => f.Name == "List");
-        var closed = new GenericInstanceType(container);
-        closed.GenericArguments.Add(mesh);
-        var meshes = new GenericInstanceType(((GenericInstanceType)list.FieldType).ElementType);
-        meshes.GenericArguments.Add(mesh);
+        var listField = container.Fields.Single(f => f.Name == "List");
+
         var il = tick.Body.GetILProcessor();
         var done = il.Create(OpCodes.Ret);
         il.Emit(OpCodes.Ldarg_0);
@@ -69,31 +97,116 @@ static class VitaPlayback
         il.Emit(OpCodes.Brfalse, done);
         il.Emit(OpCodes.Call, replay.Methods.Single(m => m.Name == "get_Instance"));
         il.Emit(OpCodes.Callvirt, replay.Methods.Single(m => m.Name == "get_MimicsManager"));
-        il.Emit(OpCodes.Call, get);
-        il.Emit(OpCodes.Ldfld, new FieldReference(list.Name, list.FieldType, closed));
-        il.Emit(OpCodes.Call, Hook(compat, "Tick", ts.Void, meshes));
+        // Stack: [mgr]. Duplicate for each GetMimicsContainer<T>() call, keeping [mgr] at bottom as arg0 of Tick.
+        var mgrLocal = new VariableDefinition(manager);
+        tick.Body.Variables.Add(mgrLocal);
+        il.Emit(OpCodes.Stloc, mgrLocal);
+        il.Emit(OpCodes.Ldloc, mgrLocal);
+
+        GenericInstanceType meshList, camList, lightList, skinList, bodyList, partList;
+        il.Emit(OpCodes.Ldloc, mgrLocal);
+        var getMesh = new GenericInstanceMethod(getMethod); getMesh.GenericArguments.Add(mesh);
+        var closedMesh = new GenericInstanceType(container); closedMesh.GenericArguments.Add(mesh);
+        meshList = new GenericInstanceType(((GenericInstanceType)listField.FieldType).ElementType); meshList.GenericArguments.Add(mesh);
+        il.Emit(OpCodes.Call, getMesh);
+        il.Emit(OpCodes.Ldfld, new FieldReference(listField.Name, listField.FieldType, closedMesh));
+
+        il.Emit(OpCodes.Ldloc, mgrLocal);
+        var getCam = new GenericInstanceMethod(getMethod); getCam.GenericArguments.Add(camera);
+        var closedCam = new GenericInstanceType(container); closedCam.GenericArguments.Add(camera);
+        camList = new GenericInstanceType(((GenericInstanceType)listField.FieldType).ElementType); camList.GenericArguments.Add(camera);
+        il.Emit(OpCodes.Call, getCam);
+        il.Emit(OpCodes.Ldfld, new FieldReference(listField.Name, listField.FieldType, closedCam));
+
+        il.Emit(OpCodes.Ldloc, mgrLocal);
+        var getLight = new GenericInstanceMethod(getMethod); getLight.GenericArguments.Add(light);
+        var closedLight = new GenericInstanceType(container); closedLight.GenericArguments.Add(light);
+        lightList = new GenericInstanceType(((GenericInstanceType)listField.FieldType).ElementType); lightList.GenericArguments.Add(light);
+        il.Emit(OpCodes.Call, getLight);
+        il.Emit(OpCodes.Ldfld, new FieldReference(listField.Name, listField.FieldType, closedLight));
+
+        il.Emit(OpCodes.Ldloc, mgrLocal);
+        var getSkin = new GenericInstanceMethod(getMethod); getSkin.GenericArguments.Add(skinned);
+        var closedSkin = new GenericInstanceType(container); closedSkin.GenericArguments.Add(skinned);
+        skinList = new GenericInstanceType(((GenericInstanceType)listField.FieldType).ElementType); skinList.GenericArguments.Add(skinned);
+        il.Emit(OpCodes.Call, getSkin);
+        il.Emit(OpCodes.Ldfld, new FieldReference(listField.Name, listField.FieldType, closedSkin));
+
+        il.Emit(OpCodes.Ldloc, mgrLocal);
+        var getBody = new GenericInstanceMethod(getMethod); getBody.GenericArguments.Add(enemyBody);
+        var closedBody = new GenericInstanceType(container); closedBody.GenericArguments.Add(enemyBody);
+        bodyList = new GenericInstanceType(((GenericInstanceType)listField.FieldType).ElementType); bodyList.GenericArguments.Add(enemyBody);
+        il.Emit(OpCodes.Call, getBody);
+        il.Emit(OpCodes.Ldfld, new FieldReference(listField.Name, listField.FieldType, closedBody));
+
+        il.Emit(OpCodes.Ldloc, mgrLocal);
+        var getPart = new GenericInstanceMethod(getMethod); getPart.GenericArguments.Add(particle);
+        var closedPart = new GenericInstanceType(container); closedPart.GenericArguments.Add(particle);
+        partList = new GenericInstanceType(((GenericInstanceType)listField.FieldType).ElementType); partList.GenericArguments.Add(particle);
+        il.Emit(OpCodes.Call, getPart);
+        il.Emit(OpCodes.Ldfld, new FieldReference(listField.Name, listField.FieldType, closedPart));
+
+        il.Emit(OpCodes.Ldarg_1);
+        il.Emit(OpCodes.Call, Hook(compat, "Tick", ts.Void,
+            manager, meshList, camList, lightList, skinList, bodyList, partList, ts.Int32));
         il.Append(done);
         changed.Add(tick);
 
+        // Tick mimic and timeline warmup during the idle SUPER/HOT text flashes
+        // (SuperHotAnimationStarted && !SuperHotReplayStarted && countSUPERHOT < 2).
+        // Avoid warming during the initial 1s slow-mo settling wait (before
+        // SuperHotAnimationStarted), when shattered debris and ragdoll physics
+        // already fill the 33.3 ms frame budget on Vita.
         for (int j = 0; j < waits.Length; ++j)
         {
             Repairs.Cleanup.LongBranches(waits[j].Body);
             il = waits[j].Body.GetILProcessor();
-            var wait = sites[j].Next.Next;
-            il.InsertBefore(wait, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(wait, il.Create(OpCodes.Call, tick));
+            var entry = waits[j].Body.Instructions[0];
+            il.InsertBefore(entry, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(entry, il.Create(OpCodes.Ldfld, endingStartedField));
+            il.InsertBefore(entry, il.Create(OpCodes.Brfalse, entry));
+            il.InsertBefore(entry, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(entry, il.Create(OpCodes.Ldfld, animStartedField));
+            il.InsertBefore(entry, il.Create(OpCodes.Brfalse, entry));
+            il.InsertBefore(entry, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(entry, il.Create(OpCodes.Ldfld, replayStartedField));
+            il.InsertBefore(entry, il.Create(OpCodes.Brtrue, entry));
+            il.InsertBefore(entry, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(entry, il.Create(OpCodes.Ldfld, countSuperhotField));
+            il.InsertBefore(entry, il.Create(OpCodes.Ldc_I4_2));
+            il.InsertBefore(entry, il.Create(OpCodes.Bge, entry));
+            il.InsertBefore(entry, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(entry, il.Create(OpCodes.Ldc_I4_S, (sbyte)24));
+            il.InsertBefore(entry, il.Create(OpCodes.Call, tick));
             changed.Add(waits[j]);
         }
 
-        // During staging execute only the original render setup through SetActive(false).
-        // At handoff only a successfully staged leaf skips that same block.
+        // During parent staging, already-warmed child leaves (bones, body parts) return immediately
+        // without touching their timelines. During timeline pre-conversion, run only
+        // PrepareTimelineForPlayback() and return. During leaf staging, execute only the render setup
+        // through SetActive(false). At handoff, a staged leaf skips that block and finalizes any children.
         il = build.Body.GetILProcessor();
         var staging = Hook(compat, "IsBuilding", ts.Boolean, leaf);
+        var skipChild = Hook(compat, "SkipDuringBuild", ts.Boolean, leaf);
+        var isPrepTl = Hook(compat, "IsPreppingTimeline", ts.Boolean, leaf);
+        var skipTl = Hook(compat, "SkipTimelinePrep", ts.Boolean, leaf);
+        var take = Hook(compat, "Take", ts.Boolean, leaf, mimicBase);
+        var takeEntry = il.Create(OpCodes.Ldarg_0);
+        il.InsertBefore(body[0], il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(body[0], il.Create(OpCodes.Call, skipChild));
+        il.InsertBefore(body[0], il.Create(OpCodes.Brtrue, body[33]));
         il.InsertBefore(body[0], il.Create(OpCodes.Ldarg_0));
         il.InsertBefore(body[0], il.Create(OpCodes.Call, staging));
         il.InsertBefore(body[0], il.Create(OpCodes.Brtrue, body[2]));
+        il.InsertBefore(body[0], il.Create(OpCodes.Ldarg_0));
+        il.InsertBefore(body[0], il.Create(OpCodes.Call, skipTl));
+        il.InsertBefore(body[0], il.Create(OpCodes.Brtrue, takeEntry));
         il.InsertBefore(body[2], il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(body[2], il.Create(OpCodes.Call, Hook(compat, "Take", ts.Boolean, leaf)));
+        il.InsertBefore(body[2], il.Create(OpCodes.Call, isPrepTl));
+        il.InsertBefore(body[2], il.Create(OpCodes.Brtrue, body[33]));
+        il.InsertBefore(body[2], takeEntry);
+        il.InsertBefore(body[2], il.Create(OpCodes.Ldarg_1));
+        il.InsertBefore(body[2], il.Create(OpCodes.Call, take));
         il.InsertBefore(body[2], il.Create(OpCodes.Brtrue, body[31]));
         il.InsertBefore(body[31], il.Create(OpCodes.Ldarg_0));
         il.InsertBefore(body[31], il.Create(OpCodes.Call, staging));
@@ -101,11 +214,161 @@ static class VitaPlayback
         changed.Add(build);
 
         var reset = Hook(compat, "Clear", ts.Void);
-        clear.Body.GetILProcessor().InsertBefore(clear.Body.Instructions[0], Instruction.Create(OpCodes.Call, reset));
+        var resetAll = Hook(compat, "ClearAll", ts.Void);
+        clear.Body.GetILProcessor().InsertBefore(clear.Body.Instructions[0], Instruction.Create(OpCodes.Call, resetAll));
         prep.Body.GetILProcessor().InsertBefore(prep.Body.Instructions.Last(), Instruction.Create(OpCodes.Call, reset));
         changed.Add(clear);
         changed.Add(prep);
-        log.Add("VitaPlayback: stagger ordinary replay mesh setup during the ending wait");
-        return 6;
+
+        int count = 6;
+
+        // Keep pre-warmed mimic MaterialWrapper instances alive across RendererWrapper.OnDisable
+        // (they are released cleanly on SHMimicsManager.Clear()) so replay handoff and playback
+        // toggles do not repeatedly clone and destroy Materials.
+        var rwType = module.GetType("RendererWrapper");
+        var rwDisable = rwType != null ? rwType.Methods.SingleOrDefault(m => m.Name == "OnDisable" && m.HasBody && m.Parameters.Count == 0) : null;
+        if (rwDisable != null)
+        {
+            Repairs.Cleanup.LongBranches(rwDisable.Body);
+            var rwIl = rwDisable.Body.GetILProcessor();
+            var rwFirst = rwDisable.Body.Instructions[0];
+            var skipRw = Hook(compat, "SkipMimicWrapperDisable", ts.Boolean, rwType);
+            rwIl.InsertBefore(rwFirst, rwIl.Create(OpCodes.Ldarg_0));
+            rwIl.InsertBefore(rwFirst, rwIl.Create(OpCodes.Call, skipRw));
+            rwIl.InsertBefore(rwFirst, rwIl.Create(OpCodes.Brfalse, rwFirst));
+            rwIl.InsertBefore(rwFirst, rwIl.Create(OpCodes.Ret));
+            changed.Add(rwDisable);
+            ++count;
+        }
+
+        // On Vita, SHParticleSystemTimeKeyFrame.ApplyKeyFrame is already bypassed, so skip
+        // instantiating particle prefabs and allocating per-keyframe Particle[] arrays.
+        var psInternal = particleObj.Methods.SingleOrDefault(m => m.Name == "PrepareMimicObjectInternal" && m.HasBody);
+        var postFxType = new TypeReference("SHCompat", "VitaPostFX", module, compat.Scope);
+        var vitaEnabled = Hook(postFxType, "Enabled", ts.Boolean);
+        if (psInternal != null)
+        {
+            Repairs.Cleanup.LongBranches(psInternal.Body);
+            var psIl = psInternal.Body.GetILProcessor();
+            var first = psInternal.Body.Instructions[0];
+            psIl.InsertBefore(first, psIl.Create(OpCodes.Call, vitaEnabled));
+            psIl.InsertBefore(first, psIl.Create(OpCodes.Brfalse, first));
+            psIl.InsertBefore(first, psIl.Create(OpCodes.Ret));
+            changed.Add(psInternal);
+            ++count;
+        }
+
+        // Replace SHTimeline.PrepareForPlayback() with snapshot-aware exact copy + O(1) list reset.
+        var tlPrep = timeline.Methods.SingleOrDefault(m => m.Name == "PrepareForPlayback" && m.HasBody);
+        if (tlPrep != null)
+        {
+            var prepTl = Hook(compat, "PrepareTimeline", ts.Void, timeline);
+            tlPrep.Body.Instructions.Clear();
+            tlPrep.Body.ExceptionHandlers.Clear();
+            tlPrep.Body.Variables.Clear();
+            var tlIl = tlPrep.Body.GetILProcessor();
+            tlIl.Emit(OpCodes.Ldarg_0);
+            tlIl.Emit(OpCodes.Call, prepTl);
+            tlIl.Emit(OpCodes.Ret);
+            changed.Add(tlPrep);
+            ++count;
+        }
+
+        // Replace Enumerable.ToArray<SHMimicObject> in SHMimic.PrepareMimics() with exact-sized copy.
+        var mimicPrep = mimicBase.Methods.SingleOrDefault(m => m.Name == "PrepareMimics" && m.HasBody);
+        if (mimicPrep != null)
+        {
+            var moField = mimicBase.Fields.Single(f => f.Name == "MimicObjects");
+            var copyMo = Hook(compat, "CopyMimicObjects", new ArrayType(leaf), moField.FieldType);
+            foreach (var ins in mimicPrep.Body.Instructions)
+            {
+                var gim = ins.Operand as GenericInstanceMethod;
+                if (ins.OpCode == OpCodes.Call && gim != null && gim.Name == "ToArray")
+                {
+                    ins.Operand = copyMo;
+                    changed.Add(mimicPrep);
+                    ++count;
+                    break;
+                }
+            }
+        }
+
+        // Replace FindObjectsOfType scans during replay setup with live tracked registries.
+        var piotrEnable = piotr.Methods.SingleOrDefault(m => m.Name == "OnEnable" && m.HasBody && m.Parameters.Count == 0);
+        var prepScene = player.Methods.SingleOrDefault(m => m.Name == "PreprareSceneForPlayback" && m.HasBody);
+        if (piotrEnable != null && prepScene != null)
+        {
+            var regPiotr = Hook(compat, "RegisterPiotr", ts.Void, piotr);
+            var getPiotrs = Hook(compat, "ActivePiotrThis", new ArrayType(piotr));
+            if (ReplaceFindObjectsOfType(prepScene, "PiotrThis", getPiotrs))
+            {
+                var pIl = piotrEnable.Body.GetILProcessor();
+                var pFirst = piotrEnable.Body.Instructions[0];
+                pIl.InsertBefore(pFirst, pIl.Create(OpCodes.Ldarg_0));
+                pIl.InsertBefore(pFirst, pIl.Create(OpCodes.Call, regPiotr));
+                changed.Add(piotrEnable);
+                changed.Add(prepScene);
+                count += 2;
+            }
+        }
+
+        var cleanupAi = aiManager.Methods.SingleOrDefault(m => m.Name == "CleanupAllEnemies" && m.HasBody);
+        var ctrlAwake = aiCtrl.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0);
+        var ctrlDestroy = aiCtrl.Methods.SingleOrDefault(m => m.Name == "OnDestroy" && m.HasBody && m.Parameters.Count == 0);
+        var animAwake = aiAnim.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0);
+        var animDestroy = aiAnim.Methods.SingleOrDefault(m => m.Name == "OnDestroy" && m.HasBody && m.Parameters.Count == 0);
+        if (cleanupAi != null && ctrlAwake != null && ctrlDestroy != null && animAwake != null && animDestroy != null)
+        {
+            bool c1 = ReplaceFindObjectsOfType(cleanupAi, "PejAiController",
+                Hook(compat, "ActiveAiControllers", new ArrayType(aiCtrl)));
+            bool c2 = ReplaceFindObjectsOfType(cleanupAi, "PejAiAnimator",
+                Hook(compat, "ActiveAiAnimators", new ArrayType(aiAnim)));
+            if (c1 && c2)
+            {
+                var regC = Hook(compat, "RegisterAiController", ts.Void, aiCtrl);
+                var unregC = Hook(compat, "UnregisterAiController", ts.Void, aiCtrl);
+                var regA = Hook(compat, "RegisterAiAnimator", ts.Void, aiAnim);
+                var unregA = Hook(compat, "UnregisterAiAnimator", ts.Void, aiAnim);
+                foreach (var pair in new[] {
+                    new KeyValuePair<MethodDefinition, MethodReference>(ctrlAwake, regC),
+                    new KeyValuePair<MethodDefinition, MethodReference>(ctrlDestroy, unregC),
+                    new KeyValuePair<MethodDefinition, MethodReference>(animAwake, regA),
+                    new KeyValuePair<MethodDefinition, MethodReference>(animDestroy, unregA)
+                })
+                {
+                    var mIl = pair.Key.Body.GetILProcessor();
+                    var mFirst = pair.Key.Body.Instructions[0];
+                    mIl.InsertBefore(mFirst, mIl.Create(OpCodes.Ldarg_0));
+                    mIl.InsertBefore(mFirst, mIl.Create(OpCodes.Call, pair.Value));
+                    changed.Add(pair.Key);
+                }
+                changed.Add(cleanupAi);
+                count += 5;
+            }
+
+            // Stagger Object.Destroy(Object) calls inside CleanupAllEnemies across subsequent
+            // replay frames on Vita so enemy hierarchy teardown never spikes the handoff frame.
+            var destroyDeferred = Hook(compat, "DestroyDeferred", ts.Void,
+                new TypeReference("UnityEngine", "Object", module,
+                    ((MethodReference)cleanupAi.Body.Instructions.First(i =>
+                        i.OpCode == OpCodes.Call && ((MethodReference)i.Operand).Name == "Destroy").Operand).DeclaringType.Scope));
+            bool patchedDestroy = false;
+            foreach (var ins in cleanupAi.Body.Instructions)
+            {
+                if (ins.OpCode != OpCodes.Call) continue;
+                var mr = ins.Operand as MethodReference;
+                if (mr != null && mr.DeclaringType.FullName == "UnityEngine.Object" &&
+                    mr.Name == "Destroy" && mr.Parameters.Count == 1)
+                {
+                    ins.Operand = destroyDeferred;
+                    patchedDestroy = true;
+                }
+            }
+            if (patchedDestroy && !changed.Contains(cleanupAi))
+                changed.Add(cleanupAi);
+        }
+
+        log.Add("VitaPlayback: stagger all replay mimics, skip unused particle replay allocs, fast timeline copy, tracked handoff queries");
+        return count;
     }
 }
