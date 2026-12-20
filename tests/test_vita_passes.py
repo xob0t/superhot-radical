@@ -251,6 +251,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: cached 11 AudioMixer.SetFloat call sites in AudioManager",
             "VitaMusic: limited death music lookup to audio source owners on Vita",
             "VitaSpawn: prewarm up to two inactive enemies for later factory spawns on Vita",
+            "VitaPlayback: stagger ordinary replay mesh setup during the ending wait",
             "VitaTextWarmup: sample gameplay font atlases after TextManager.LoadFonts on Vita",
             "VitaTextBounds: reuse projected box bounds within TypogenicText.GetScreenRect on Vita",
             "VitaScriptOpt: cached the hierarchy per PejAiAnimator.ChangeLayerToDead() call",
