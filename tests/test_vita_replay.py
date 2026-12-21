@@ -105,15 +105,21 @@ class ReplayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, redirect_stdout(StringIO()):
             render = Path(temp)
 
-            def shot(frame, x, width=20, size=(960, 544)):
+            def shot(frame, x, width=20, spawned_width=20, size=(960, 544)):
                 image = Image.new("RGB", size, "white")
                 image.paste("red", (510, 260, 630, 270))  # unrelated trail above the body
                 image.paste((130, 108, 119), (x, 300, x + width, 310))
+                if frame == 815 and spawned_width > 0:
+                    image.paste((130, 108, 119), (420, 220, 420 + spawned_width, 240))
                 image.save(render / f"shot-{frame}-backbuffer.png")
 
             for frame in replay.SHOTS:
                 shot(frame, 530 if frame == replay.FALL else 560)
             replay.check_body(render)
+            shot(815, 560, spawned_width=5)
+            with self.assertRaisesRegex(ValueError, "spawned third enemy"):
+                replay.check_body(render)
+            shot(815, 560)
             for frame in replay.SETTLED:
                 shot(frame, 530)
             with self.assertRaisesRegex(ValueError, "did not move"):
