@@ -76,14 +76,13 @@ def check_route(log, report, shots=SHOTS):
         raise ValueError(f"missing readbacks in report for frames {sorted(set(shots) - written)}")
 
 
-def body_pixels(path):
+def body_pixels(path, box=(510, 292, 630, 346)):
     from PIL import Image
 
     with Image.open(path) as image:
         if image.size != (960, 544):
             raise ValueError(f"expected 960x544, got {image.size} in {path}")
-        # The right-wall enemy is isolated below the bullet trail in these frames.
-        rgb = image.crop((510, 292, 630, 346)).convert("RGB").tobytes()
+        rgb = image.crop(box).convert("RGB").tobytes()
     return {i for i, (r, g, b) in enumerate(zip(rgb[::3], rgb[1::3], rgb[2::3]))
             if r - g >= 10 and r - b >= 4}
 
@@ -98,6 +97,14 @@ def check_body(render, shots=SHOTS):
             raise ValueError(f"body missing at frame {frame} ({len(mask)} red pixels)")
     if len(masks[shots[-1]] - masks[shots[1]]) < 75:
         raise ValueError("replay silhouette did not move during the fall")
+    if 815 in shots:
+        # The third enemy spawns mid-level with RendererWrapper disabled and then
+        # enabled; skipping closing hold keyframes leaves only ~106 shattered limb
+        # pixels here instead of ~413 for the intact standing body.
+        spawned = body_pixels(render / "shot-815-backbuffer.png", (380, 180, 520, 360))
+        print(f"Spawned third-enemy body pixels f815={len(spawned)}")
+        if len(spawned) < 250:
+            raise ValueError(f"spawned third enemy missing intact parts at frame 815 ({len(spawned)} red pixels)")
 
 
 def check_glyphs(render):

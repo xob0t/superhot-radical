@@ -14,6 +14,7 @@ namespace SHCompat
             public SHKeyFrame[] items;
             public LinkedListNode<SHKeyFrame> tail;
             public int count;
+            public bool hasTailSlot;
         }
 
         static readonly HashSet<SHMimicObject> ready = new HashSet<SHMimicObject>();
@@ -156,11 +157,13 @@ namespace SHCompat
                     if (tl == null || tl.Timeline == null || tl.Timeline.Count == 0)
                         continue;
                     var list = tl.Timeline;
+                    bool reserveTail = list.Last != null && list.Last.Value != null && list.Last.Value.Visible;
                     timelineSnapshots[tl] = new TimelineSnapshot
                     {
-                        items = CopyTimeline(list),
+                        items = CopyTimelineWithExtra(list, reserveTail ? 1 : 0),
                         tail = list.Last,
-                        count = list.Count
+                        count = list.Count,
+                        hasTailSlot = reserveTail
                     };
                 }
             }
@@ -548,6 +551,39 @@ namespace SHCompat
         // Fast SHTimeline.PrepareForPlayback(): reuses any pre-built ending-wait snapshot
         // (appending only the tiny tail recorded since warmup) and resets Timeline in O(1)
         // instead of walking every LinkedList node in LinkedList.Clear().
+        //
+        // When ShouldSkipReleaseRecord() skips SHTimeline.RecordLastFrame() during
+        // PreprareSceneForPlayback(), active timelines still end with a Visible=true keyframe
+        // whose timestamp is earlier than ReplayTotalTime (and may have unflushed prevTime).
+        // SHTimeline.UpdateMimicObject() does NOT call ApplyKeyFrame() once playback time
+        // passes the final keyframe's timestamp, which left spawned enemies' un-shattered
+        // body parts invisible (RendererWrapper.enabled stuck false) and ragdoll bones frozen
+        // before their final keyframe. Closing any still-visible timeline with a pure-managed
+        // copy of its last keyframe at ReplayTotalTime preserves exact playback with zero
+        // Unity icalls at handoff.
+        static float GetPlaybackEndTime()
+        {
+            var mgr = SHReplaysManager.Instance;
+            if (mgr == null)
+                return 0f;
+            float t = mgr.ReplayTotalTime;
+            return t > 0f ? t : mgr.CurrentTime;
+        }
+
+        static bool NeedsClosingHoldKeyFrame(SHKeyFrame last, float endTime)
+        {
+            return last != null && last.Visible && endTime > last.Time;
+        }
+
+        static SHKeyFrame MakeClosingHoldKeyFrame(SHKeyFrame last, float endTime)
+        {
+            SHKeyFrame hold = last.GetCopy();
+            if (hold == null)
+                return null;
+            hold.Time = endTime;
+            return hold;
+        }
+
         public static void PrepareTimeline(SHTimeline tl)
         {
             if (tl == null)
@@ -558,6 +594,7 @@ namespace SHCompat
                 tl.TimelineForPlayback = new SHKeyFrame[0];
                 return;
             }
+            float endTime = VitaPostFX.Enabled() ? GetPlaybackEndTime() : 0f;
             TimelineSnapshot snap;
             if (timelineSnapshots.TryGetValue(tl, out snap))
             {
@@ -565,40 +602,86 @@ namespace SHCompat
                 int count = list.Count;
                 if (count == snap.count)
                 {
-                    tl.TimelineForPlayback = snap.items;
+                    SHKeyFrame last = count > 0 ? snap.items[count - 1] : null;
+                    SHKeyFrame hold = NeedsClosingHoldKeyFrame(last, endTime)
+                        ? MakeClosingHoldKeyFrame(last, endTime)
+                        : null;
+                    if (hold != null && snap.hasTailSlot && snap.items.Length == count + 1)
+                    {
+                        snap.items[count] = hold;
+                        tl.TimelineForPlayback = snap.items;
+                        tl.Timeline = new LinkedList<SHKeyFrame>();
+                        return;
+                    }
+                    if (hold == null && !snap.hasTailSlot && snap.items.Length == count)
+                    {
+                        tl.TimelineForPlayback = snap.items;
+                        tl.Timeline = new LinkedList<SHKeyFrame>();
+                        return;
+                    }
+                    var exact = new SHKeyFrame[count + (hold != null ? 1 : 0)];
+                    if (count > 0)
+                        System.Array.Copy(snap.items, 0, exact, 0, count);
+                    if (hold != null)
+                        exact[count] = hold;
+                    tl.TimelineForPlayback = exact;
                     tl.Timeline = new LinkedList<SHKeyFrame>();
                     return;
                 }
                 if (count > snap.count && snap.tail != null && snap.tail.List == list)
                 {
-                    var arr = new SHKeyFrame[count];
+                    SHKeyFrame last = list.Last != null ? list.Last.Value : null;
+                    SHKeyFrame hold = NeedsClosingHoldKeyFrame(last, endTime)
+                        ? MakeClosingHoldKeyFrame(last, endTime)
+                        : null;
+                    var arr = new SHKeyFrame[count + (hold != null ? 1 : 0)];
                     System.Array.Copy(snap.items, 0, arr, 0, snap.count);
                     int i = snap.count;
                     for (var n = snap.tail.Next; n != null && i < count; n = n.Next)
                         arr[i++] = n.Value;
                     if (i == count)
                     {
+                        if (hold != null)
+                            arr[count] = hold;
                         tl.TimelineForPlayback = arr;
                         tl.Timeline = new LinkedList<SHKeyFrame>();
                         return;
                     }
                 }
             }
-            tl.TimelineForPlayback = CopyTimeline(list);
+            SHKeyFrame tailKf = list.Last != null ? list.Last.Value : null;
+            SHKeyFrame tailHold = NeedsClosingHoldKeyFrame(tailKf, endTime)
+                ? MakeClosingHoldKeyFrame(tailKf, endTime)
+                : null;
+            if (tailHold != null)
+            {
+                var arr = CopyTimelineWithExtra(list, 1);
+                arr[arr.Length - 1] = tailHold;
+                tl.TimelineForPlayback = arr;
+            }
+            else
+            {
+                tl.TimelineForPlayback = CopyTimeline(list);
+            }
             tl.Timeline = new LinkedList<SHKeyFrame>();
         }
 
         // Direct exact-sized copies replacing Enumerable.ToArray<T>(LinkedList<T>).
-        public static SHKeyFrame[] CopyTimeline(LinkedList<SHKeyFrame> list)
+        static SHKeyFrame[] CopyTimelineWithExtra(LinkedList<SHKeyFrame> list, int extra)
         {
             if (list == null)
                 return new SHKeyFrame[0];
             int count = list.Count;
-            var arr = new SHKeyFrame[count];
+            var arr = new SHKeyFrame[count + extra];
             int i = 0;
             for (var n = list.First; n != null; n = n.Next)
                 arr[i++] = n.Value;
             return arr;
+        }
+
+        public static SHKeyFrame[] CopyTimeline(LinkedList<SHKeyFrame> list)
+        {
+            return CopyTimelineWithExtra(list, 0);
         }
 
         public static SHMimicObject[] CopyMimicObjects(LinkedList<SHMimicObject> list)
