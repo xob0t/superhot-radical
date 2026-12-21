@@ -162,6 +162,19 @@ namespace SHCompat
         // Cached shader property IDs (avoid per-frame Shader.PropertyToID icalls).
         static int s_GlobalGammaPropId;
         static int s_OverlayModePropId;
+        static int s_CustomProjPropId;
+
+        // Reversed-Z + DirectBB-aware _CustomProjectionMatrix state (viewmodel hands & held weapons).
+        static bool s_TargetChecked;
+        static bool s_IsVitaTarget;
+        static bool s_AllowHDRProbed;
+        static bool s_AllowHDRWorks;
+        static bool s_HasCustomProj;
+        static float s_CustomProjFov;
+        static bool s_CustomProjIsOpenGL;
+        static bool s_CustomProjAppliedIntoTex;
+        static bool s_CustomProjAppliedValid;
+        static int s_CustomProjFrame = -1;
 
         // SHGUI.Print() unchanged-frame deduplication, row-dirty fast Clear(), and direct Framebuffer sync.
         public static uint s_DirtyRows = ~0u;
@@ -305,6 +318,120 @@ namespace SHCompat
         public static bool IsDirectBBActive()
         {
             return s_DirectBBActive;
+        }
+
+        // --- Reversed-Z + DirectBB-aware _CustomProjectionMatrix (player hands & held weapons) ---
+
+        static bool IsVitaTarget()
+        {
+            if (!s_TargetChecked)
+            {
+                s_TargetChecked = true;
+                try { s_IsVitaTarget = string.Equals(Radical.Runtime.Target(), "vita", StringComparison.OrdinalIgnoreCase); }
+                catch { s_IsVitaTarget = false; }
+            }
+            return s_IsVitaTarget;
+        }
+
+        static bool CanDisableCameraHDR(Camera cam)
+        {
+            if (IsVitaTarget())
+                return true;
+            if (!s_AllowHDRProbed && cam != null)
+            {
+                s_AllowHDRProbed = true;
+                bool orig = cam.allowHDR;
+                cam.allowHDR = true;
+                s_AllowHDRWorks = cam.allowHDR;
+                cam.allowHDR = orig;
+            }
+            return s_AllowHDRWorks;
+        }
+
+        internal static bool ShouldCustomProjRenderIntoTexture(bool directBBActive, Camera cam)
+        {
+            if (!directBBActive)
+                return true;
+            if (cam != null && cam.targetTexture != null)
+                return true;
+            // On PS Vita, the GPU has no HDR render targets (dev->hdr_targets() == false), so DirectBB
+            // (effects == 0) renders StandardCamera straight to the hardware backbuffer (intoTexture = false).
+            // On PC D3D11 (desktop tier HDR on), if Unity 2020's Camera.set_allowHDR is stubbed,
+            // StandardCamera keeps native allow_hdr=true and still draws through an HDR temporary RT
+            // (intoTexture = true) even with effects == 0.
+            if (!CanDisableCameraHDR(cam))
+                return true;
+            return false;
+        }
+
+        public static Matrix4x4 BuildCustomProjectionMatrix(float fov, bool isOpenGL, bool intoTexture)
+        {
+            Camera cam = Camera.main;
+            if (cam == null)
+                return Matrix4x4.identity;
+            Matrix4x4 p = Matrix4x4.Perspective(fov, cam.aspect, cam.nearClipPlane, cam.farClipPlane);
+            if (!isOpenGL)
+            {
+                if (intoTexture)
+                {
+                    p.m10 = -p.m10;
+                    p.m11 = -p.m11;
+                    p.m12 = -p.m12;
+                    p.m13 = -p.m13;
+                }
+                // Remap OpenGL clip Z [-1, 1] to Radical's Reversed-Z [1, 0]:
+                // o.m2c = -0.5f * p.m2c + 0.5f * p.m3c
+                p.m20 = -0.5f * p.m20 + 0.5f * p.m30;
+                p.m21 = -0.5f * p.m21 + 0.5f * p.m31;
+                p.m22 = -0.5f * p.m22 + 0.5f * p.m32;
+                p.m23 = -0.5f * p.m23 + 0.5f * p.m33;
+            }
+            return p;
+        }
+
+        public static Matrix4x4 UpdateCustomProjectionMatrix(float fov, bool isOpenGL)
+        {
+            s_HasCustomProj = true;
+            s_CustomProjFov = fov;
+            s_CustomProjIsOpenGL = isOpenGL;
+            s_CustomProjFrame = Time.frameCount;
+            bool intoTexture = ShouldCustomProjRenderIntoTexture(s_DirectBBActive, s_DirectBBCamera);
+            Matrix4x4 m = BuildCustomProjectionMatrix(fov, isOpenGL, intoTexture);
+            if (Camera.main != null)
+            {
+                if (s_CustomProjPropId == 0)
+                    s_CustomProjPropId = Shader.PropertyToID("_CustomProjectionMatrix");
+                Shader.SetGlobalMatrix(s_CustomProjPropId, m);
+                s_CustomProjAppliedIntoTex = intoTexture;
+                s_CustomProjAppliedValid = true;
+            }
+            return m;
+        }
+
+        public static Matrix4x4 BuildBlendMaterialFovMatrix(float fov, bool isOpenGL)
+        {
+            return BuildCustomProjectionMatrix(fov, isOpenGL, ShouldCustomProjRenderIntoTexture(s_DirectBBActive, s_DirectBBCamera));
+        }
+
+        internal static void SyncCustomProjectionMatrix()
+        {
+            SyncCustomProjectionMatrix(ShouldCustomProjRenderIntoTexture(s_DirectBBActive, s_DirectBBCamera));
+        }
+
+        internal static void SyncCustomProjectionMatrix(bool intoTexture)
+        {
+            if (!s_HasCustomProj)
+                return;
+            if (s_CustomProjAppliedValid && s_CustomProjAppliedIntoTex == intoTexture)
+                return;
+            if (Camera.main == null)
+                return;
+            Matrix4x4 m = BuildCustomProjectionMatrix(s_CustomProjFov, s_CustomProjIsOpenGL, intoTexture);
+            if (s_CustomProjPropId == 0)
+                s_CustomProjPropId = Shader.PropertyToID("_CustomProjectionMatrix");
+            Shader.SetGlobalMatrix(s_CustomProjPropId, m);
+            s_CustomProjAppliedIntoTex = intoTexture;
+            s_CustomProjAppliedValid = true;
         }
 
         public static int MenuRTWidth()
@@ -1476,6 +1603,11 @@ namespace SHCompat
                 s_CachedSceneHandle = handle;
                 s_CachedSceneName = activeScene.name ?? "";
                 s_CachedSceneIsMenu = IsMenuSceneName(s_CachedSceneName);
+                if (s_CustomProjFrame != Time.frameCount)
+                {
+                    s_HasCustomProj = false;
+                    s_CustomProjAppliedValid = false;
+                }
             }
         }
 
@@ -2743,6 +2875,7 @@ namespace SHCompat
 
             m_ActiveThisFrame = true;
             VitaPostFX.SetDirectBBActiveState(true, m_Camera);
+            VitaPostFX.SyncCustomProjectionMatrix(VitaPostFX.ShouldCustomProjRenderIntoTexture(m_ActiveThisFrame, m_Camera));
             if (updateOverlayWidgets)
                 VitaPostFX.DiagRecordDirectBBFrame(true, null);
 
@@ -3018,6 +3151,7 @@ namespace SHCompat
             m_ActiveThisFrame = false;
             m_AllowHDRCleared = false;
             VitaPostFX.SetDirectBBActiveState(false, m_Camera);
+            VitaPostFX.SyncCustomProjectionMatrix(true);
         }
 
         void RestoreFallbackState()

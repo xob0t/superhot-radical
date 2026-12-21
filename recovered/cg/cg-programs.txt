@@ -61,7 +61,7 @@ program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	4	-	glass.vert.cg	glass
 program	XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT	0	-	fov-indep-pos.vert.cg	transparent-zero.frag.cg
 program	XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT	1	-	fov-indep-lit.vert.cg	black-crystal.frag.cg
 program	XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT	2	-	fov-indep-pos.vert.cg	transparent-zero.frag.cg
-program	XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT	3	-	fov-indep-pos.vert.cg	transparent-zero.frag.cg
+program	XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT	3	-	fov-indep-near-depth.vert.cg	transparent-zero.frag.cg
 
 # --- Emissive & Skyboxes ---
 program	XULM/Emissive	0	-	emissive.vert.cg	emissive.frag.cg

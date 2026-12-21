@@ -108,8 +108,18 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("class VitaDirectOverlay", compat_src)
         self.assertIn("OnPreRender", compat_src)
         self.assertIn("OnPostRender", compat_src)
+        self.assertIn("BuildCustomProjectionMatrix", compat_src)
+        self.assertIn("UpdateCustomProjectionMatrix", compat_src)
+        self.assertIn("BuildBlendMaterialFovMatrix", compat_src)
+        self.assertIn("SyncCustomProjectionMatrix", compat_src)
+        self.assertIn("ShouldCustomProjRenderIntoTexture", compat_src)
 
         self.assertIn("CustomMaterialOnScreen", pass_src)
+        self.assertIn("PatchCustomProjectionMatrix", pass_src)
+        self.assertIn("CustomProjectionMatrix", pass_src)
+        self.assertIn("BlendMaterialFov", pass_src)
+        self.assertIn("UpdateCustomProjectionMatrix", pass_src)
+        self.assertIn("BuildBlendMaterialFovMatrix", pass_src)
         self.assertIn("RegisterVignetteEffect", pass_src)
         self.assertIn("RegisterSubtitleEffect", pass_src)
         self.assertIn("RegisterGradCCEffect", pass_src)
@@ -344,6 +354,8 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("VitaPostFX: wired ApplyShadowSettings() in GlobalShaderValueControl::Awake()", acs_log)
         self.assertIn("VitaPostFX: wired ApplyShadowSettings() in SetShadowDistance::Start()", acs_log)
         self.assertIn("VitaPostFX: wired ApplyShadowSettings() in OverrideShadowDistance::Start()", acs_log)
+        self.assertIn("VitaPostFX: patched CustomProjectionMatrix::Update() for Reversed-Z and DirectBB", acs_log)
+        self.assertIn("VitaPostFX: patched BlendMaterialFov::SetMatrix(float) for Reversed-Z and DirectBB", acs_log)
         for line in (
             "VitaScriptOpt: Assembly-CSharp: cached",
             "unique animator param hashes across",
