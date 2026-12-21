@@ -31,11 +31,12 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
+sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(REPO))
 import port  # noqa: E402
 
 VITA_MAX_TEXTURE = 1024
-VITA_MAX_LIGHTMAP = 1024
+VITA_MAX_LIGHTMAP = 512
 VITA_MAX_ALPHA8 = 1024
 LOSSLESS_SMALL_POINT_PIXELS = 64 * 64
 BINARY_PARTIAL = 0.001

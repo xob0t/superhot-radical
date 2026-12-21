@@ -51,6 +51,8 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertLess(firstpass["passes"].index("VitaScriptOpt"), firstpass["passes"].index("ReflectionPreserve"))
 
         shcompat = next(a for a in doc["assemblies"] if a["name"] == "SHCompat")
+        self.assertIn("UnityEngine.AIModule.dll", shcompat["replacement"]["references"])
+        self.assertIn("UnityEngine.AnimationModule.dll", shcompat["replacement"]["references"])
         self.assertIn("UnityEngine.AudioModule.dll", shcompat["replacement"]["references"])
         self.assertIn("UnityEngine.ParticleSystemModule.dll", shcompat["replacement"]["references"])
         self.assertIn("UnityEngine.PhysicsModule.dll", shcompat["replacement"]["references"])
@@ -66,8 +68,11 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("SUPERHOT_VITA_SHADOW_CASCADES", compat_src)
         self.assertIn("SUPERHOT_VITA_SHADOWS", compat_src)
         self.assertIn("s_ShadowsEnabled = false;", compat_src)
+        self.assertIn("ShadowsEnabled()", compat_src)
         self.assertIn("ShouldDisableMonitorCapture", compat_src)
         self.assertIn("ShouldSkipSHGUIPrint", compat_src)
+        self.assertIn("ShouldSkipIdleSHGUIUpdate", compat_src)
+        self.assertIn("NotifyAppHotswitchBusy", compat_src)
         self.assertIn("SyncOrSkipSHGUIPrint", compat_src)
         self.assertIn("TryFastClearSHGUI", compat_src)
         self.assertIn("FillFrontRow", compat_src)
@@ -75,6 +80,9 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("MarkHifiUsed", compat_src)
         self.assertIn("OnLateUpdate", compat_src)
         self.assertIn("SUPERHOT_VITA_CACHE_UI", compat_src)
+        self.assertIn("SUPERHOT_VITA_SKIP_TEXT_CAM", compat_src)
+        self.assertIn("SyncIdleTextCamera", compat_src)
+        self.assertIn("HasTextManagerContent", compat_src)
         self.assertIn("s_UICamForceFrames", compat_src)
         self.assertIn("MarkUICamDirty", compat_src)
         self.assertIn("SUPERHOT_VITA_VSYNC", compat_src)
@@ -91,8 +99,12 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("IsDirectBBActive", compat_src)
         self.assertIn("RegisterVignetteEffect", compat_src)
         self.assertIn("RegisterSubtitleEffect", compat_src)
+        self.assertIn("RegisterGradCCEffect", compat_src)
+        self.assertIn("RegisterFadeEffect", compat_src)
         self.assertIn("EvaluateVignetteEffect", compat_src)
         self.assertIn("EvaluateSubtitleEffect", compat_src)
+        self.assertIn("EvaluateGradCCEffect", compat_src)
+        self.assertIn("EvaluateFadeEffect", compat_src)
         self.assertIn("class VitaDirectOverlay", compat_src)
         self.assertIn("OnPreRender", compat_src)
         self.assertIn("OnPostRender", compat_src)
@@ -100,8 +112,12 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("CustomMaterialOnScreen", pass_src)
         self.assertIn("RegisterVignetteEffect", pass_src)
         self.assertIn("RegisterSubtitleEffect", pass_src)
+        self.assertIn("RegisterGradCCEffect", pass_src)
+        self.assertIn("RegisterFadeEffect", pass_src)
         self.assertIn("EvaluateVignetteEffect", pass_src)
         self.assertIn("EvaluateSubtitleEffect", pass_src)
+        self.assertIn("EvaluateGradCCEffect", pass_src)
+        self.assertIn("EvaluateFadeEffect", pass_src)
         self.assertIn("_OverrideWithRed", pass_src)
         self.assertIn("_MosaicFactorX", pass_src)
         self.assertIn("UnityStandardAssets.ImageEffects.PostEffectsBase", pass_src)
@@ -149,6 +165,60 @@ class VitaPackAndPassTests(unittest.TestCase):
             "EffectiveAIProbesPerFrame",
             "EffectivePiotrStride",
             "CapVitaBurstParticles",
+            "FastObjectSinnerUpdate",
+            "TryReuseTeleportEnemy",
+            "RecordTeleportEnemy",
+            "TryFastRecordTransformTimeline",
+            "FastGetNearestGunPickup",
+            "ShouldSkipLookAtIK",
+            "RegisterObjectSinner",
+            "ActivateObjectSinner",
+            "TickObjectSinners",
+            "ApplyPiotrInitialPhaseStagger",
+            "FastPickGoodLocation",
+            "FastPickNearestGoodLocation",
+            "FastGroundRaycast",
+            "ShouldSkipUpdateGrounding",
+            "PostMoveGroundSnap",
+            "CanBulletHitCustomCollider",
+            "FastUpdateLookAtIK",
+            "FastUpdateWeaponSocketIK",
+            "SetAnimatorLayerWeightCached",
+            "SetAnimatorBoolCached",
+            "ShouldSkipMaterialCloneFloat",
+            "FastIsPlayerInSight",
+            "ShouldSkipWanderStuckPathCheck",
+            "ShouldSkipPickupTargetRepath",
+            "TryFastSetupSpawnEffect",
+            "DisableNoControllerAnimators",
+            "ConfigureEnemyAnimator",
+            "AttachEnemyContactShadow",
+            "SUPERHOT_VITA_CONTACT_SHADOWS",
+            "SUPERHOT_VITA_ANIM_CULL",
+            "SUPERHOT_VITA_ANIM_LOD",
+            "SUPERHOT_VITA_NAV_BUDGET",
+            "FastPickRandomLocation",
+            "FastPickWorstLocation",
+            "PrepareEnemyAnimatorLateUpdate",
+            "OnEnemyAnimatorKilled",
+            "SetAnimatorFloatCached",
+            "SetAnimatorIntCached",
+            "EvaluateGunfightAimIKCached",
+            "FastGetCurrentVelocity",
+            "SetAgentSpeedCached",
+            "SetEnemyRootYawIfChanged",
+            "SetEnemyBodyTransformIfChanged",
+            "RegisterActivePiotrFixed",
+            "TickActivePiotrFixedUpdates",
+            "FastGetMeshMimic",
+            "PrepareGunShatterBeforeActivate",
+            "FastPejAiTargetUpdate",
+            "ShouldSkipPejAiBodyCleanReset",
+            "TryGetCachedCanSeePlayer",
+            "RecordCanSeePlayer",
+            "ShouldSkipEnemySfxUpdate",
+            "ShouldSkipMonitorScreenUpdate",
+            "ShouldUpdateAudioPitches",
             "SUPERHOT_VITA_AI_PROBES_PER_FRAME",
             "SUPERHOT_VITA_REPLAY_STRIDE",
             "SUPERHOT_VITA_MAX_BURST_PARTICLES",
@@ -157,6 +227,7 @@ class VitaPackAndPassTests(unittest.TestCase):
 
         for sym in (
             "__VitaShaderIds",
+            "__VitaAnimatorIds",
             "TryFastClearSHGUI",
             "FillFrontRow",
             "s_DirtyRows",
@@ -194,6 +265,37 @@ class VitaPackAndPassTests(unittest.TestCase):
             "EffectiveAIProbesPerFrame",
             "EffectivePiotrStride",
             "CapVitaBurstParticles",
+            "PatchWave3CombatScripts",
+            "RegisterObjectSinner",
+            "FastPickGoodLocation",
+            "FastPickNearestGoodLocation",
+            "FastGroundRaycast",
+            "ShouldSkipUpdateGrounding",
+            "PostMoveGroundSnap",
+            "CanBulletHitCustomCollider",
+            "FastUpdateLookAtIK",
+            "FastUpdateWeaponSocketIK",
+            "SetAnimatorLayerWeightCached",
+            "SetAnimatorBoolCached",
+            "ShouldSkipMaterialCloneFloat",
+            "FastIsPlayerInSight",
+            "PatchWave4CombatScripts",
+            "ConfigureEnemyAnimator",
+            "AttachEnemyContactShadow",
+            "TryGetCachedCanSeePlayer",
+            "ShouldSkipEnemySfxUpdate",
+            "ShouldSkipMonitorScreenUpdate",
+            "ShouldUpdateAudioPitches",
+            "PatchWave5CombatScripts",
+            "PrepareEnemyAnimatorLateUpdate",
+            "FastGetCurrentVelocity",
+            "FastPickRandomLocation",
+            "FastPickWorstLocation",
+            "TickActivePiotrFixedUpdates",
+            "FastGetMeshMimic",
+            "PrepareGunShatterBeforeActivate",
+            "FastPejAiTargetUpdate",
+            "ShouldSkipPejAiBodyCleanReset",
             "StripEmptyPhysicsCallbacks",
         ):
             self.assertIn(sym, pass_src)
@@ -208,11 +310,15 @@ class VitaPackAndPassTests(unittest.TestCase):
         hold = src.split("static void HoldSettledPose(", 1)[1].split("\n        }", 1)[0]
         self.assertLess(hold.index("RegisterPendingPiotrRecord(p)"), hold.index("s_SettledRecorderIds.Add"))
         self.assertNotIn(".enabled = false", hold)
-        self.assertIn("s_SettledRecorderIds.Remove(p.GetInstanceID())", src)
+        self.assertIn("s_SettledRecorderIds.Remove(id)", src)
         self.assertIn("s_SettledRecorderIds.Clear()", src)
         self.assertIn("RegisterPendingPiotrRecord(entry.Recorder)", src)
         self.assertIn("!bodyFragment && !s_RecordDebrisShards", src)
+        self.assertIn("bodyFragment: true", src)
         self.assertEqual(src.count("bodyFragment: true"), 2)
+        # CanBulletHitCustomCollider must never call Collider.bounds (triggers Physics3D sync).
+        can_hit = src.split("public static bool CanBulletHitCustomCollider(", 1)[1].split("\n        }", 1)[0]
+        self.assertNotIn(".bounds", can_hit)
 
     @unittest.skipUnless(IL.is_dir(), "requires a repair build")
     def test_repair_logs_record_vita_passes(self):
@@ -240,6 +346,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("VitaPostFX: wired ApplyShadowSettings() in OverrideShadowDistance::Start()", acs_log)
         for line in (
             "VitaScriptOpt: Assembly-CSharp: cached",
+            "unique animator param hashes across",
             "VitaScriptOpt: added fast Array.Copy/clean-skip path to SHGUI.Clear()",
             "VitaScriptOpt: hooked SHGUI.SetHiFiColorFront() HiFi dirty tracker",
             "VitaScriptOpt: inlined row-dirty bitmask tracking into 4 SHGUI pixel writers",
@@ -279,7 +386,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added Vita debris budget hook to BreakGlass.SetupShard()",
             "VitaScriptOpt: added Vita debris budget hook to Shatterable.ShatterInternal()",
             "VitaScriptOpt: added Vita slow-mo stride and probe budget to AIEnvironment.Update()",
-            "VitaScriptOpt: routed 2 PiotrThis.FixedUpdate() stride stores through EffectivePiotrStride()",
+            "VitaScriptOpt: routed 3 PiotrThis.FixedUpdate() stride stores through EffectivePiotrStride()",
             "VitaScriptOpt: added Vita burst particle cap to StaticParticles.InstantiateParticles()",
             "VitaScriptOpt: added Vita FastCanSeeTarget() blocking-SphereCast path to PejAiController.CanSeeTarget()",
             "VitaScriptOpt: throttled passive hover raycast in TakedownWeapon.Update()",
@@ -288,6 +395,53 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added delay/slow-mo skip guard to AnimHDRPhase.Update()",
             "VitaScriptOpt: bypassed SHParticleSystemTimeKeyFrame.ApplyKeyFrame() on Vita",
             "VitaScriptOpt: replaced PejAiManager.UpdateEnemiesLODs() O(N^2) loop with UpdateEnemiesLODsFast()",
+            "VitaScriptOpt: added Vita idle early-return to SHGUI.Update()",
+            "VitaScriptOpt: added Vita FastObjectSinnerUpdate() path to ObjectSinner.Update()",
+            "VitaScriptOpt: added Vita cooldown/hover raycast throttle to TeleportPower.Update()",
+            "VitaScriptOpt: removed dead NavMesh.SamplePosition() from PejAiController.CanSeePlayer()",
+            "VitaScriptOpt: routed PejAiController.GetNearestGunPickup() through FastGetNearestGunPickup()",
+            "VitaScriptOpt: skipped zero-weight meleeWeaponIK.Update() in PejAiAnimator.LateUpdate()",
+            "VitaScriptOpt: added Vita offscreen/distance cull to PejAiLookAtController.UpdateIK()",
+            "VitaScriptOpt: added single-read transform fast path to SHReplays.SHTimeline.RecordFrame()",
+            "VitaScriptOpt: centralized ObjectSinner into VitaPostFX.OnLateUpdate() via RegisterObjectSinner()",
+            "VitaScriptOpt: added EnemySlave early-out to PiotrThis.FixedUpdate()",
+            "VitaScriptOpt: added Vita FastPickGoodLocation() to LocationPicker.PickGoodLocation()",
+            "VitaScriptOpt: added Vita FastPickNearestGoodLocation() to LocationPicker.PickNearestGoodLocation()",
+            "VitaScriptOpt: optimized PlayerController.isRaycastGrounded() (FastGroundRaycast + 1.0m SphereCast cap)",
+            "VitaScriptOpt: added Vita stationary skip to PlayerController.UpdateGrounding()",
+            "VitaScriptOpt: routed post-move ground snap in PlayerController.UpdateMovement() through PostMoveGroundSnap()",
+            "VitaScriptOpt: added bounding-sphere distance pre-check to CustomCollider.CheckCollision()",
+            "VitaScriptOpt: routed PejAiLookAtController.UpdateIK() through FastUpdateLookAtIK()",
+            "VitaScriptOpt: optimized PejAiAnimator.LateUpdate() (FastUpdateWeaponSocketIK + Spine guard +",
+            "Animator.SetLayerWeight calls in PejAiAnimator.Update()",
+            "VitaScriptOpt: added zero-weight early-out to PejAiAnimator.UpdateFinalIK()",
+            "VitaScriptOpt: added default-value clone skip to MaterialWrapper.SetFloat(int, float)",
+            "VitaScriptOpt: routed AIEnvironment.IsPlayerInSight() through FastIsPlayerInSight()",
+            "VitaScriptOpt: throttled WanderBehaviour.OnRun() stuck NavMesh.CalculatePath on Vita",
+            "VitaScriptOpt: throttled WeaponPickupBehaviour.UpdateTargetPosition() slide repath on Vita",
+            "VitaScriptOpt: bypassed no-op _ColorSwap EnemySpawnEffect material cloning on Vita",
+            "VitaScriptOpt: wired ConfigureEnemyAnimator() + AttachEnemyContactShadow() in PejAiAnimator.Start()",
+            "VitaScriptOpt: added sight raycast cache to 2 PejAiController.CanSeePlayer methods",
+            "VitaScriptOpt: added Vita idle/stagger skip to EnemySFXModulation.Update()",
+            "VitaScriptOpt: added Vita post-init skip to MonitorScreenController.Update()",
+            "VitaScriptOpt: deduplicated AudioManager.Update() pitch loop via ShouldUpdateAudioPitches()",
+            "VitaScriptOpt: collapsed PiotrThis.GetCurrentBone() O(N) get_bones() loop to single assignment",
+            "VitaScriptOpt: wired 15 Hz reduced-rate Animator stepping + curve cache in PejAiAnimator.LateUpdate()",
+            "VitaScriptOpt: routed 1 ragdoll AddComponent<GlassBreaker>() call in PejAiAnimator.Kill() through MaybeAddRagdollGlassBreaker()",
+            "VitaScriptOpt: added transform dirty-guard to PejAiAnimator.UpdateBodyRotation()",
+            "VitaScriptOpt: cached per-frame NavMeshAgent velocity in PejAiController.GetCurrentVelocity()",
+            "VitaScriptOpt: deduplicated NavMeshAgent.set_speed in PejAiController.UpdateSpeed()",
+            "VitaScriptOpt: added yaw dirty-guard to PejAiController.UpdateBodyFocus()",
+            "VitaScriptOpt: added Vita lazy NavMesh fast path to AIEnvironment.PickRandomLocation()",
+            "VitaScriptOpt: added Vita lazy NavMesh fast path to AIEnvironment.PickWorstLocation()",
+            "VitaScriptOpt: centralized PiotrThis.FixedUpdate() into SHReplays.SHReplays.FixedUpdate()",
+            "VitaScriptOpt: added O(1) SHMeshMimic cache to PiotrThis.GetMimic()",
+            "VitaScriptOpt: suppressed wasted shard PiotrThis.OnEnable before GunPickup.ShatterInternal() SetActive(true)",
+            "VitaScriptOpt: eliminated 2 redundant get_sharedMaterials() calls in RendererWrapper.Init()",
+            "VitaScriptOpt: replaced PejAiTarget.Update() with single-read FastPejAiTargetUpdate()",
+            "VitaScriptOpt: added clean-material loop skip to PejAiBody.Update()",
+            "VitaScriptOpt: throttled 2 collision AudioManager.PlaySound bursts via PlayCollisionSoundThrottled()",
+            "VitaScriptOpt: skipped duplicate AudioSource.Play() in AudioManager.PlaySound()",
             "VitaScriptOpt: stripped 3 empty no-op physics callbacks",
         ):
             self.assertIn(line, acs_log)

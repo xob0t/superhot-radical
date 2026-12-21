@@ -89,15 +89,16 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
     hv *= rsqrt(max(dot(hv, hv), 1e-12));
 
     float ry = 2.0 * ndv * wn.y - v.y;
-    float sky = saturate(ry * 0.65 + 0.45);
+    float sky = saturate(ry * 0.60 + 0.42);
     float sky2 = sky * sky;
-    float env = 0.18 + 0.44 * sky + 0.62 * (sky2 * sky2);
+    float env = 0.08 + 0.34 * sky + 0.36 * sky2;
 
     float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
     float fog_t = saturate((dist2 * inv_dist) / max(_LocalFogScale, 1e-3));
     float fog_w = saturate((fog_t * fog_t * (3.0 - 2.0 * fog_t)) * _LocalFogPower * show_fog);
 
-    o_wnormal_fbase = float4(wn, 0.32 + 0.62 * ndl);
+    float side_key = saturate(dot(wn, float3(0.42, 0.72, -0.55)));
+    o_wnormal_fbase = float4(wn, 0.16 + 0.56 * ndl + 0.14 * side_key);
     o_v_env = float4(v, env);
     o_hv_fmul = float4(hv, 1.0 - fog_w);
     o_fog_add = float4(_LocalFogColor.rgb * fog_w, 0.0);

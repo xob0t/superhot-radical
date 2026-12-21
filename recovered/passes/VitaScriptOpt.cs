@@ -85,6 +85,7 @@ static class VitaScriptOpt
 
         // 1. Generic Shader.PropertyToID static caching across the whole assembly.
         sites += PatchShaderPropertyIds(module, coreRef, changed, log, errors);
+        sites += PatchAnimatorParamIds(module, changed, log, errors);
 
         if (isMain)
         {
@@ -111,6 +112,11 @@ static class VitaScriptOpt
             sites += VitaShatter.Patch(module, FindOrMakeCompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
             sites += PatchVitaCombatUpdateBudget(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchCombatMultiWavePerf(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
+            sites += PatchHeavyLevelsIdleAndSinner(module, coreRef, postFxType, scriptOptType, enabledRef, changed, log, errors);
+            sites += PatchWave2CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
+            sites += PatchWave3CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
+            sites += PatchWave4CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
+            sites += PatchWave5CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += StripEmptyPhysicsCallbacks(module, log);
         }
 
@@ -452,6 +458,182 @@ static class VitaScriptOpt
 
         log.Add("VitaScriptOpt: " + module.Assembly.Name.Name + ": cached " + propFields.Count +
                 " unique shader property IDs across " + rewritten + " call sites (" + patchedMethods + " methods)");
+        return rewritten;
+    }
+
+    // =========================================================================
+    // 1b. Generic Animator.StringToHash static caching pass
+    // =========================================================================
+
+    static bool IsCacheableAnimatorCall(MethodReference mr, out int stringArgOffsetFromTop)
+    {
+        stringArgOffsetFromTop = -1;
+        if (mr == null || mr.DeclaringType == null || !mr.HasThis)
+            return false;
+        if (mr.DeclaringType.FullName != "UnityEngine.Animator")
+            return false;
+        int pc = mr.Parameters.Count;
+        if (pc < 1 || mr.Parameters[0].ParameterType.MetadataType != MetadataType.String)
+            return false;
+        string name = mr.Name;
+        if (pc == 1 && (name == "GetBool" || name == "GetFloat" || name == "GetInteger" ||
+                        name == "SetTrigger" || name == "ResetTrigger"))
+        {
+            stringArgOffsetFromTop = 0;
+            return true;
+        }
+        if (pc == 2 && (name == "SetBool" || name == "SetFloat" || name == "SetInteger"))
+        {
+            stringArgOffsetFromTop = 1;
+            return true;
+        }
+        if (pc == 4 && name == "SetFloat")
+        {
+            stringArgOffsetFromTop = 3;
+            return true;
+        }
+        return false;
+    }
+
+    static int PatchAnimatorParamIds(
+        ModuleDefinition module,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        if (module.GetType("__VitaAnimatorIds") != null)
+            return 0;
+
+        AssemblyNameReference animRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.AnimationModule", StringComparison.OrdinalIgnoreCase));
+        if (animRef == null)
+            return 0;
+
+        var animatorType = new TypeReference("UnityEngine", "Animator", module, animRef);
+        var strToHashRef = new MethodReference("StringToHash", module.TypeSystem.Int32, animatorType) { HasThis = false };
+        strToHashRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+
+        var helperType = new TypeDefinition(
+            "",
+            "__VitaAnimatorIds",
+            TypeAttributes.NotPublic | TypeAttributes.Abstract | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit,
+            module.TypeSystem.Object);
+
+        var paramGetters = new Dictionary<string, MethodDefinition>(StringComparer.Ordinal);
+        var paramFields = new List<FieldDefinition>();
+        var intOverloadCache = new Dictionary<string, MethodReference>(StringComparer.Ordinal);
+        int rewritten = 0;
+        int patchedMethods = 0;
+
+        foreach (TypeDefinition type in AssemblyRefs.AllTypes(module.Types))
+        {
+            if (type.FullName == "__VitaAnimatorIds" || type.FullName == "__VitaShaderIds")
+                continue;
+
+            foreach (MethodDefinition method in type.Methods)
+            {
+                if (!method.HasBody)
+                    continue;
+
+                bool methodModified = false;
+                HashSet<Instruction> blockStarts = null;
+
+                foreach (Instruction ins in method.Body.Instructions)
+                {
+                    if (ins.OpCode != OpCodes.Call && ins.OpCode != OpCodes.Callvirt)
+                        continue;
+
+                    var mr = ins.Operand as MethodReference;
+                    int strOffset;
+                    if (!IsCacheableAnimatorCall(mr, out strOffset))
+                        continue;
+
+                    if (blockStarts == null)
+                        blockStarts = CollectBlockStarts(method.Body);
+
+                    Instruction ldstrIns = FindLiteralStringProducer(ins, strOffset, blockStarts);
+                    if (ldstrIns == null)
+                        continue;
+
+                    string paramName = ldstrIns.Operand as string;
+                    if (string.IsNullOrEmpty(paramName))
+                        continue;
+
+                    MethodDefinition getter;
+                    if (!paramGetters.TryGetValue(paramName, out getter))
+                    {
+                        int idx = paramFields.Count;
+                        var fld = new FieldDefinition(
+                            "id_" + idx,
+                            FieldAttributes.Private | FieldAttributes.Static,
+                            module.TypeSystem.Int32);
+                        helperType.Fields.Add(fld);
+                        paramFields.Add(fld);
+
+                        getter = new MethodDefinition(
+                            "Get_" + idx,
+                            MethodAttributes.Assembly | MethodAttributes.Static | MethodAttributes.HideBySig,
+                            module.TypeSystem.Int32);
+                        getter.Body.InitLocals = false;
+                        ILProcessor gil = getter.Body.GetILProcessor();
+                        Instruction done = gil.Create(OpCodes.Ret);
+                        gil.Emit(OpCodes.Ldsfld, fld);
+                        gil.Emit(OpCodes.Dup);
+                        gil.Emit(OpCodes.Brtrue_S, done);
+                        gil.Emit(OpCodes.Pop);
+                        gil.Emit(OpCodes.Ldstr, paramName);
+                        gil.Emit(OpCodes.Call, strToHashRef);
+                        gil.Emit(OpCodes.Dup);
+                        gil.Emit(OpCodes.Stsfld, fld);
+                        gil.Append(done);
+
+                        helperType.Methods.Add(getter);
+                        paramGetters[paramName] = getter;
+                    }
+
+                    string ovKey = mr.Name + "/" + mr.Parameters.Count + "/" +
+                                   (mr.Parameters.Count > 1 ? mr.Parameters[1].ParameterType.FullName : "") + "->" +
+                                   mr.ReturnType.FullName;
+                    MethodReference intOverload;
+                    if (!intOverloadCache.TryGetValue(ovKey, out intOverload))
+                    {
+                        intOverload = new MethodReference(mr.Name, mr.ReturnType, mr.DeclaringType)
+                        {
+                            HasThis = mr.HasThis,
+                            ExplicitThis = mr.ExplicitThis,
+                            CallingConvention = mr.CallingConvention,
+                        };
+                        intOverload.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                        for (int p = 1; p < mr.Parameters.Count; p++)
+                            intOverload.Parameters.Add(new ParameterDefinition(mr.Parameters[p].ParameterType));
+                        intOverloadCache[ovKey] = intOverload;
+                    }
+
+                    ldstrIns.OpCode = OpCodes.Call;
+                    ldstrIns.Operand = getter;
+                    ins.Operand = intOverload;
+
+                    rewritten++;
+                    methodModified = true;
+                }
+
+                if (methodModified)
+                {
+                    changed.Add(method);
+                    patchedMethods++;
+                }
+            }
+        }
+
+        if (rewritten == 0)
+            return 0;
+
+        module.Types.Add(helperType);
+        foreach (MethodDefinition g in paramGetters.Values)
+            changed.Add(g);
+
+        log.Add("VitaScriptOpt: " + module.Assembly.Name.Name + ": cached " + paramFields.Count +
+                " unique animator param hashes across " + rewritten + " call sites (" + patchedMethods + " methods)");
         return rewritten;
     }
 
@@ -2391,7 +2573,7 @@ static class VitaScriptOpt
                 if (((FieldReference)ins.Operand).Name != "counter")
                     continue;
                 int lit;
-                if (TryGetIntLiteral(ins.Previous, out lit) && lit >= 3)
+                if (TryGetIntLiteral(ins.Previous, out lit) && lit >= 0)
                     counterStores.Add(ins);
             }
 
@@ -2912,6 +3094,2738 @@ static class VitaScriptOpt
             changed.Add(updateLods);
             sites++;
             log.Add("VitaScriptOpt: replaced PejAiManager.UpdateEnemiesLODs() O(N^2) loop with UpdateEnemiesLODsFast()");
+        }
+
+        return sites;
+    }
+
+    // =========================================================================
+    // 13. Heavy-level idle / raycast / static-collider churn cuts:
+    //     SHGUI.Update() idle skip, ObjectSinner.Update() fast path,
+    //     TeleportPower.Update() cooldown & hover raycast throttle.
+    // =========================================================================
+
+    static int PatchHeavyLevelsIdleAndSinner(
+        ModuleDefinition module, AssemblyNameReference coreRef, TypeReference postFxType,
+        TypeReference scriptOptType, MethodReference enabledRef,
+        List<MethodDefinition> changed, List<string> log, List<string> errors)
+    {
+        int sites = 0;
+
+        // 13a. SHGUI.Update() idle early-return on Vita when views & queue are empty and buffer is clean.
+        TypeDefinition shgui = module.GetType("SHGUI");
+        MethodDefinition shguiUpdate = shgui != null
+            ? shgui.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fScripts = shgui != null ? shgui.Fields.SingleOrDefault(f => f.Name == "scriptsLoaded") : null;
+        FieldDefinition fWaiter = shgui != null ? shgui.Fields.SingleOrDefault(f => f.Name == "waiter") : null;
+        FieldDefinition fViewOld = shgui != null ? shgui.Fields.SingleOrDefault(f => f.Name == "viewCountOld") : null;
+        FieldDefinition fAnyVis = shgui != null ? shgui.Fields.SingleOrDefault(f => f.Name == "anyVisible") : null;
+        FieldDefinition fAnyPrev = shgui != null ? shgui.Fields.SingleOrDefault(f => f.Name == "anyVisiblePreviousFrame") : null;
+        if (shguiUpdate == null || fScripts == null || fWaiter == null || fViewOld == null ||
+            fAnyVis == null || fAnyPrev == null)
+        {
+            errors.Add("VitaScriptOpt: missing SHGUI.Update() or idle-check fields");
+        }
+        else if (!HasCallTo(shguiUpdate, PostFXCompatType, "ShouldSkipIdleSHGUIUpdate"))
+        {
+            var skipIdleRef = new MethodReference("ShouldSkipIdleSHGUIUpdate", module.TypeSystem.Boolean, postFxType) { HasThis = false };
+            skipIdleRef.Parameters.Add(new ParameterDefinition(shgui));
+            skipIdleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+            skipIdleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+            skipIdleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+            skipIdleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+            skipIdleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+            Repairs.Cleanup.LongBranches(shguiUpdate.Body);
+            ILProcessor il = shguiUpdate.Body.GetILProcessor();
+            Instruction first = shguiUpdate.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fScripts));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fWaiter));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fViewOld));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAnyVis));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAnyPrev));
+            il.InsertBefore(first, il.Create(OpCodes.Call, skipIdleRef));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            changed.Add(shguiUpdate);
+            sites++;
+            log.Add("VitaScriptOpt: added Vita idle early-return to SHGUI.Update()");
+        }
+
+        // Notify VitaPostFX whenever AppHotswitch schedules info text so ShouldSkipIdleSHGUIUpdate
+        // does not suppress the delayed showInfoTime reveal.
+        TypeDefinition appHs = module.GetType("AppHotswitch");
+        if (appHs != null)
+        {
+            var notifyBusyRef = new MethodReference("NotifyAppHotswitchBusy", module.TypeSystem.Void, postFxType) { HasThis = false };
+            notifyBusyRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            string[] busyMethods = { "TextInScramble", "CacheteInOutWithText" };
+            foreach (string bm in busyMethods)
+            {
+                MethodDefinition m = appHs.Methods.SingleOrDefault(
+                    x => x.Name == bm && x.HasBody && x.Parameters.Count == 2 &&
+                         x.Parameters[1].ParameterType.MetadataType == MetadataType.Single);
+                if (m != null && !HasCallTo(m, postFxType.FullName, "NotifyAppHotswitchBusy"))
+                {
+                    ILProcessor il = m.Body.GetILProcessor();
+                    Instruction first = m.Body.Instructions[0];
+                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
+                    il.InsertBefore(first, il.Create(OpCodes.Call, notifyBusyRef));
+                    changed.Add(m);
+                    sites++;
+                }
+            }
+        }
+
+        // 13b. ObjectSinner.Update(): route animated props through FastObjectSinnerUpdate() on Vita
+        //      (caches dt per frame, skips zero-amplitude axes, disables static props, staggers in slow-mo).
+        TypeDefinition sinner = module.GetType("ObjectSinner");
+        MethodDefinition sinnerUpdate = sinner != null
+            ? sinner.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fTimeElapsed = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "timeElapsed") : null;
+        FieldDefinition fStartX = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startX") : null;
+        FieldDefinition fStartY = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startY") : null;
+        FieldDefinition fStartZ = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startZ") : null;
+        FieldDefinition fStartRotX = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotX") : null;
+        FieldDefinition fStartRotY = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotY") : null;
+        FieldDefinition fStartRotZ = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotZ") : null;
+        if (sinnerUpdate == null || fTimeElapsed == null || fStartX == null || fStartY == null || fStartZ == null ||
+            fStartRotX == null || fStartRotY == null || fStartRotZ == null)
+        {
+            errors.Add("VitaScriptOpt: missing ObjectSinner.Update() or fields");
+        }
+        else if (!HasCallTo(sinnerUpdate, ScriptOptCompatType, "FastObjectSinnerUpdate"))
+        {
+            Instruction afterAnimateGuard = null;
+            foreach (Instruction ins in sinnerUpdate.Body.Instructions)
+            {
+                if ((ins.OpCode == OpCodes.Brfalse || ins.OpCode == OpCodes.Brfalse_S) &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldfld &&
+                    ins.Previous.Operand is FieldReference &&
+                    ((FieldReference)ins.Previous.Operand).Name == "animate" &&
+                    ins.Next != null)
+                {
+                    afterAnimateGuard = ins.Next;
+                    break;
+                }
+            }
+            if (afterAnimateGuard == null)
+            {
+                errors.Add("VitaScriptOpt: unexpected IL pattern in ObjectSinner.Update()");
+            }
+            else
+            {
+                var fastSinnerRef = new MethodReference("FastObjectSinnerUpdate", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                fastSinnerRef.Parameters.Add(new ParameterDefinition(sinner));
+                fastSinnerRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Single)));
+                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+                Repairs.Cleanup.LongBranches(sinnerUpdate.Body);
+                ILProcessor il = sinnerUpdate.Body.GetILProcessor();
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Call, enabledRef));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Brfalse, afterAnimateGuard));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldflda, fTimeElapsed));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartX));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartY));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartZ));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartRotX));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartRotY));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartRotZ));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Call, fastSinnerRef));
+                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ret));
+                changed.Add(sinnerUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: added Vita FastObjectSinnerUpdate() path to ObjectSinner.Update()");
+            }
+        }
+
+        // 13c. TeleportPower.Update(): skip GetEnemy() raycast on cooldown and throttle passive hover on Vita.
+        TypeDefinition tp = module.GetType("TeleportPower");
+        MethodDefinition tpUpdate = tp != null
+            ? tp.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fForceHs = tp != null ? tp.Fields.SingleOrDefault(f => f.Name == "forceHotswitch") : null;
+        FieldDefinition fAimServer = tp != null ? tp.Fields.SingleOrDefault(f => f.Name == "aimingAtServer") : null;
+        if (tp == null || tpUpdate == null || fForceHs == null || fAimServer == null)
+        {
+            errors.Add("VitaScriptOpt: missing TeleportPower.Update() or fields");
+        }
+        else if (!HasCallTo(tpUpdate, ScriptOptCompatType, "TryReuseTeleportEnemy"))
+        {
+            Instruction getEnemyCall = null;
+            foreach (Instruction ins in tpUpdate.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if ((ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt) &&
+                    mr != null && mr.Name == "GetEnemy" && mr.Parameters.Count == 1)
+                {
+                    getEnemyCall = ins;
+                    break;
+                }
+            }
+            Instruction ldLocA = getEnemyCall != null ? getEnemyCall.Previous : null;
+            Instruction ldThis = ldLocA != null ? ldLocA.Previous : null;
+            Instruction stEnemy = getEnemyCall != null ? getEnemyCall.Next : null;
+            VariableDefinition hitPosVar = ldLocA != null ? ldLocA.Operand as VariableDefinition : null;
+            VariableDefinition enemyVar = null;
+            if (stEnemy != null)
+            {
+                if (stEnemy.OpCode == OpCodes.Stloc_0 && tpUpdate.Body.Variables.Count > 0) enemyVar = tpUpdate.Body.Variables[0];
+                else if (stEnemy.OpCode == OpCodes.Stloc_1 && tpUpdate.Body.Variables.Count > 1) enemyVar = tpUpdate.Body.Variables[1];
+                else if (stEnemy.OpCode == OpCodes.Stloc_2 && tpUpdate.Body.Variables.Count > 2) enemyVar = tpUpdate.Body.Variables[2];
+                else if (stEnemy.OpCode == OpCodes.Stloc_3 && tpUpdate.Body.Variables.Count > 3) enemyVar = tpUpdate.Body.Variables[3];
+                else if ((stEnemy.OpCode == OpCodes.Stloc || stEnemy.OpCode == OpCodes.Stloc_S) && stEnemy.Operand is VariableDefinition)
+                    enemyVar = (VariableDefinition)stEnemy.Operand;
+            }
+            if (getEnemyCall == null || ldThis == null || ldThis.OpCode != OpCodes.Ldarg_0 ||
+                hitPosVar == null || enemyVar == null || stEnemy == null || stEnemy.Next == null)
+            {
+                errors.Add("VitaScriptOpt: unexpected IL pattern in TeleportPower.Update()");
+            }
+            else
+            {
+                var vec3Type = new TypeReference("UnityEngine", "Vector3", module, coreRef) { IsValueType = true };
+                var goType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
+
+                var tryReuseRef = new MethodReference("TryReuseTeleportEnemy", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                tryReuseRef.Parameters.Add(new ParameterDefinition(tp));
+                tryReuseRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                tryReuseRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+                tryReuseRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(vec3Type)));
+                tryReuseRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(goType)));
+
+                var recordRef = new MethodReference("RecordTeleportEnemy", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                recordRef.Parameters.Add(new ParameterDefinition(tp));
+                recordRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                recordRef.Parameters.Add(new ParameterDefinition(goType));
+                recordRef.Parameters.Add(new ParameterDefinition(vec3Type));
+
+                Repairs.Cleanup.LongBranches(tpUpdate.Body);
+                ILProcessor il = tpUpdate.Body.GetILProcessor();
+                Instruction afterStore = stEnemy.Next;
+
+                il.InsertBefore(ldThis, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(ldThis, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(ldThis, il.Create(OpCodes.Ldfld, fForceHs));
+                il.InsertBefore(ldThis, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(ldThis, il.Create(OpCodes.Ldflda, fAimServer));
+                il.InsertBefore(ldThis, il.Create(OpCodes.Ldloca, hitPosVar));
+                il.InsertBefore(ldThis, il.Create(OpCodes.Ldloca, enemyVar));
+                il.InsertBefore(ldThis, il.Create(OpCodes.Call, tryReuseRef));
+                il.InsertBefore(ldThis, il.Create(OpCodes.Brtrue, afterStore));
+
+                il.InsertBefore(afterStore, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterStore, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterStore, il.Create(OpCodes.Ldfld, fAimServer));
+                il.InsertBefore(afterStore, il.Create(OpCodes.Ldloc, enemyVar));
+                il.InsertBefore(afterStore, il.Create(OpCodes.Ldloc, hitPosVar));
+                il.InsertBefore(afterStore, il.Create(OpCodes.Call, recordRef));
+
+                changed.Add(tpUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: added Vita cooldown/hover raycast throttle to TeleportPower.Update()");
+            }
+        }
+
+        return sites;
+    }
+
+    // =========================================================================
+    // 14. Wave 2 combat script optimizations:
+    //     PejAiController.CanSeePlayer dead SamplePosition removal,
+    //     PejAiController.GetNearestGunPickup fast/cached path,
+    //     PejAiController.CheckCanSeeCache Vita TTL,
+    //     PejAiAnimator.LateUpdate zero-weight meleeWeaponIK skip,
+    //     PejAiLookAtController.UpdateIK offscreen/distance cull,
+    //     SHReplays.SHTimeline.RecordFrame single-read transform fast path.
+    // =========================================================================
+
+    static int PatchWave2CombatScripts(
+        ModuleDefinition module, AssemblyNameReference coreRef, TypeReference scriptOptType,
+        MethodReference enabledRef, List<MethodDefinition> changed, List<string> log, List<string> errors)
+    {
+        int sites = 0;
+
+        // 14a. PejAiController.CanSeePlayer(): bypass dead Player.position + NavMesh.SamplePosition(15f)
+        //      whose return values are all discarded (popped) before calling CanSeeTarget(Player, false).
+        TypeDefinition aiCtrl = module.GetType("PejAiController");
+        MethodDefinition canSeePlayer = aiCtrl != null
+            ? aiCtrl.Methods.SingleOrDefault(m => m.Name == "CanSeePlayer" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (canSeePlayer == null)
+        {
+            errors.Add("VitaScriptOpt: missing PejAiController.CanSeePlayer()");
+        }
+        else
+        {
+            Instruction sampleCall = null;
+            Instruction ldThisBeforeCanSeeTarget = null;
+            foreach (Instruction ins in canSeePlayer.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if (ins.OpCode == OpCodes.Call && mr != null && mr.Name == "SamplePosition")
+                    sampleCall = ins;
+                if (ins.OpCode == OpCodes.Call && mr != null && mr.Name == "CanSeeTarget" &&
+                    ins.Previous != null && ins.Previous.Previous != null && ins.Previous.Previous.Previous != null &&
+                    ins.Previous.Previous.Previous.OpCode == OpCodes.Ldarg_0)
+                {
+                    ldThisBeforeCanSeeTarget = ins.Previous.Previous.Previous;
+                    break;
+                }
+            }
+            if (sampleCall != null && ldThisBeforeCanSeeTarget != null)
+            {
+                Repairs.Cleanup.LongBranches(canSeePlayer.Body);
+                ILProcessor il = canSeePlayer.Body.GetILProcessor();
+                Instruction first = canSeePlayer.Body.Instructions[0];
+                if (first.OpCode != OpCodes.Br || !ReferenceEquals(first.Operand, ldThisBeforeCanSeeTarget))
+                {
+                    il.InsertBefore(first, il.Create(OpCodes.Br, ldThisBeforeCanSeeTarget));
+                    changed.Add(canSeePlayer);
+                    sites++;
+                    log.Add("VitaScriptOpt: removed dead NavMesh.SamplePosition() from PejAiController.CanSeePlayer()");
+                }
+            }
+        }
+
+        // 14b. PejAiController.GetNearestGunPickup(out float, WeaponPickupMask):
+        //      route through VitaScriptOpt.FastGetNearestGunPickup() (reused NavMeshPath, GetCornersNonAlloc,
+        //      triangle-inequality early-out, and Vita per-enemy pickup scan cache).
+        MethodDefinition getNearestGun = aiCtrl != null
+            ? aiCtrl.Methods.SingleOrDefault(m => m.Name == "GetNearestGunPickup" && m.HasBody && m.Parameters.Count == 2)
+            : null;
+        FieldDefinition agentField = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "_agent") : null;
+        if (getNearestGun == null || agentField == null)
+        {
+            errors.Add("VitaScriptOpt: missing PejAiController.GetNearestGunPickup(out float, WeaponPickupMask) or _agent");
+        }
+        else if (!HasCallTo(getNearestGun, ScriptOptCompatType, "FastGetNearestGunPickup"))
+        {
+            var gameObjectType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
+            var fastPickupRef = new MethodReference("FastGetNearestGunPickup", gameObjectType, scriptOptType) { HasThis = false };
+            fastPickupRef.Parameters.Add(new ParameterDefinition(aiCtrl));
+            fastPickupRef.Parameters.Add(new ParameterDefinition(agentField.FieldType));
+            fastPickupRef.Parameters.Add(new ParameterDefinition(getNearestGun.Parameters[0].ParameterType));
+            fastPickupRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+
+            Repairs.Cleanup.LongBranches(getNearestGun.Body);
+            ILProcessor il = getNearestGun.Body.GetILProcessor();
+            Instruction first = getNearestGun.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, agentField));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
+            il.InsertBefore(first, il.Create(OpCodes.Call, fastPickupRef));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            changed.Add(getNearestGun);
+            sites++;
+            log.Add("VitaScriptOpt: routed PejAiController.GetNearestGunPickup() through FastGetNearestGunPickup()");
+        }
+
+        // 14c. PejAiAnimator.LateUpdate(): skip zero-weight meleeWeaponIK.Update() when meleeWeaponLayerWeight <= 0f.
+        TypeDefinition aiAnim = module.GetType("PejAiAnimator");
+        MethodDefinition animLate = aiAnim != null
+            ? aiAnim.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (animLate == null)
+        {
+            errors.Add("VitaScriptOpt: missing PejAiAnimator.LateUpdate()");
+        }
+        else
+        {
+            // Pattern: ldfld meleeWeaponLayerWeight; ldc.r4 0; bgt <run>; ldarg.0; ldfld gunFightLayerWeight; ldc.r4 0; ble.un <ret>
+            Instruction meleeBranch = null;
+            Instruction retTarget = null;
+            foreach (Instruction ins in animLate.Body.Instructions)
+            {
+                if (ins.OpCode == OpCodes.Ldfld && ins.Operand is FieldReference &&
+                    ((FieldReference)ins.Operand).Name == "meleeWeaponLayerWeight" &&
+                    ins.Next != null && ins.Next.OpCode == OpCodes.Ldc_R4 &&
+                    ins.Next.Next != null && (ins.Next.Next.OpCode == OpCodes.Bgt || ins.Next.Next.OpCode == OpCodes.Bgt_S))
+                {
+                    Instruction scan = ins.Next.Next.Next;
+                    if (scan != null && scan.OpCode == OpCodes.Ldarg_0 &&
+                        scan.Next != null && scan.Next.OpCode == OpCodes.Ldfld &&
+                        scan.Next.Operand is FieldReference && ((FieldReference)scan.Next.Operand).Name == "gunFightLayerWeight" &&
+                        scan.Next.Next != null && scan.Next.Next.OpCode == OpCodes.Ldc_R4 &&
+                        scan.Next.Next.Next != null &&
+                        (scan.Next.Next.Next.OpCode == OpCodes.Ble_Un || scan.Next.Next.Next.OpCode == OpCodes.Ble_Un_S) &&
+                        scan.Next.Next.Next.Operand is Instruction)
+                    {
+                        meleeBranch = ins.Next.Next;
+                        retTarget = (Instruction)scan.Next.Next.Next.Operand;
+                        break;
+                    }
+                }
+            }
+            if (meleeBranch != null && retTarget != null)
+            {
+                Repairs.Cleanup.LongBranches(animLate.Body);
+                // When meleeWeaponLayerWeight <= 0f, IKPositionWeight is 0f; jump straight to retTarget.
+                Instruction runTarget = (Instruction)meleeBranch.Operand;
+                meleeBranch.OpCode = OpCodes.Ble_Un;
+                meleeBranch.Operand = retTarget;
+                // Jump unconditionally to runTarget on the fallthrough (> 0f) instead of checking gunFightLayerWeight.
+                ILProcessor il = animLate.Body.GetILProcessor();
+                il.InsertAfter(meleeBranch, il.Create(OpCodes.Br, runTarget));
+                changed.Add(animLate);
+                sites++;
+                log.Add("VitaScriptOpt: skipped zero-weight meleeWeaponIK.Update() in PejAiAnimator.LateUpdate()");
+            }
+        }
+
+        // 14e. PejAiLookAtController.UpdateIK(): cull distant/behind-camera head look-at AimIK on Vita.
+        TypeDefinition lookAtCtrl = module.GetType("PejAiLookAtController");
+        MethodDefinition lookAtUpdate = lookAtCtrl != null
+            ? lookAtCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateIK" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (lookAtUpdate == null)
+        {
+            errors.Add("VitaScriptOpt: missing PejAiLookAtController.UpdateIK()");
+        }
+        else if (!HasCallTo(lookAtUpdate, ScriptOptCompatType, "ShouldSkipLookAtIK"))
+        {
+            var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
+            var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
+            var getTransformRef = new MethodReference("get_transform", transformType, componentType) { HasThis = true };
+            var skipLookAtRef = new MethodReference("ShouldSkipLookAtIK", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+            skipLookAtRef.Parameters.Add(new ParameterDefinition(transformType));
+
+            Repairs.Cleanup.LongBranches(lookAtUpdate.Body);
+            ILProcessor il = lookAtUpdate.Body.GetILProcessor();
+            Instruction first = lookAtUpdate.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, getTransformRef));
+            il.InsertBefore(first, il.Create(OpCodes.Call, skipLookAtRef));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            changed.Add(lookAtUpdate);
+            sites++;
+            log.Add("VitaScriptOpt: added Vita offscreen/distance cull to PejAiLookAtController.UpdateIK()");
+        }
+
+        // 14f. SHReplays.SHTimeline.RecordFrame(PiotrThis): fast single-read transform recording path.
+        TypeDefinition shTimeline = module.GetType("SHReplays.SHTimeline");
+        MethodDefinition tlRecord = shTimeline != null
+            ? shTimeline.Methods.SingleOrDefault(m => m.Name == "RecordFrame" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        FieldDefinition fPrevTime = shTimeline != null ? shTimeline.Fields.SingleOrDefault(f => f.Name == "prevTime") : null;
+        if (tlRecord == null || fPrevTime == null)
+        {
+            errors.Add("VitaScriptOpt: missing SHReplays.SHTimeline.RecordFrame(PiotrThis) or prevTime");
+        }
+        else if (!HasCallTo(tlRecord, ScriptOptCompatType, "TryFastRecordTransformTimeline"))
+        {
+            var fastRecRef = new MethodReference("TryFastRecordTransformTimeline", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+            fastRecRef.Parameters.Add(new ParameterDefinition(shTimeline));
+            fastRecRef.Parameters.Add(new ParameterDefinition(tlRecord.Parameters[0].ParameterType));
+            fastRecRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Single)));
+
+            Repairs.Cleanup.LongBranches(tlRecord.Body);
+            ILProcessor il = tlRecord.Body.GetILProcessor();
+            Instruction first = tlRecord.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldflda, fPrevTime));
+            il.InsertBefore(first, il.Create(OpCodes.Call, fastRecRef));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            changed.Add(tlRecord);
+            sites++;
+            log.Add("VitaScriptOpt: added single-read transform fast path to SHReplays.SHTimeline.RecordFrame()");
+        }
+
+        return sites;
+    }
+
+    // =========================================================================
+    // 15. Wave 3 combat script optimizations:
+    //     Centralized ObjectSinner registration on Vita,
+    //     PiotrThis.FixedUpdate EnemySlave early-out,
+    //     LocationPicker sort-first + lazy NavMesh.CalculatePath,
+    //     PlayerController grounding short-ray + Vita post-move skip,
+    //     CustomCollider bounding-sphere pre-check,
+    //     PejAiLookAtController / PejAiAnimator IK bone-rotation replay cache & Animator dedup,
+    //     MaterialWrapper.SetFloat default-value clone skip,
+    //     AIEnvironment.IsPlayerInSight range cull.
+    // =========================================================================
+
+    static int PatchWave3CombatScripts(
+        ModuleDefinition module, AssemblyNameReference coreRef, TypeReference scriptOptType,
+        MethodReference enabledRef, List<MethodDefinition> changed, List<string> log, List<string> errors)
+    {
+        int sites = 0;
+
+        AssemblyNameReference physicsRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.PhysicsModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference animRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.AnimationModule", StringComparison.OrdinalIgnoreCase));
+
+        var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
+        var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
+        var gameObjectType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
+        var vec3Type = new TypeReference("UnityEngine", "Vector3", module, coreRef) { IsValueType = true };
+        var layerMaskType = new TypeReference("UnityEngine", "LayerMask", module, coreRef) { IsValueType = true };
+        var getTransformRef = new MethodReference("get_transform", transformType, componentType) { HasThis = true };
+        var layerMaskToIntRef = new MethodReference("op_Implicit", module.TypeSystem.Int32, layerMaskType) { HasThis = false };
+        layerMaskToIntRef.Parameters.Add(new ParameterDefinition(layerMaskType));
+
+        // 15a. Centralized ObjectSinner on Vita: register & disable in Start(), activate in Play().
+        TypeDefinition sinner = module.GetType("ObjectSinner");
+        MethodDefinition sinnerStart = sinner != null
+            ? sinner.Methods.SingleOrDefault(m => m.Name == "Start" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        MethodDefinition sinnerPlay = sinner != null
+            ? sinner.Methods.SingleOrDefault(m => m.Name == "Play" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fAnimate = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "animate") : null;
+        FieldDefinition fStartX = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startX") : null;
+        FieldDefinition fStartY = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startY") : null;
+        FieldDefinition fStartZ = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startZ") : null;
+        FieldDefinition fStartRotX = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotX") : null;
+        FieldDefinition fStartRotY = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotY") : null;
+        FieldDefinition fStartRotZ = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotZ") : null;
+        if (sinnerStart == null || sinnerPlay == null || fAnimate == null ||
+            fStartX == null || fStartY == null || fStartZ == null ||
+            fStartRotX == null || fStartRotY == null || fStartRotZ == null)
+        {
+            errors.Add("VitaScriptOpt: missing ObjectSinner.Start()/Play() or fields");
+        }
+        else if (!HasCallTo(sinnerStart, ScriptOptCompatType, "RegisterObjectSinner"))
+        {
+            var regSinnerRef = new MethodReference("RegisterObjectSinner", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+            regSinnerRef.Parameters.Add(new ParameterDefinition(sinner));
+            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+            Repairs.Cleanup.LongBranches(sinnerStart.Body);
+            ILProcessor sil = sinnerStart.Body.GetILProcessor();
+            Instruction retIns = sinnerStart.Body.Instructions[sinnerStart.Body.Instructions.Count - 1];
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fAnimate));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartX));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartY));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartZ));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartRotX));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartRotY));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartRotZ));
+            sil.InsertBefore(retIns, sil.Create(OpCodes.Call, regSinnerRef));
+            changed.Add(sinnerStart);
+
+            if (!HasCallTo(sinnerPlay, ScriptOptCompatType, "ActivateObjectSinner"))
+            {
+                var actSinnerRef = new MethodReference("ActivateObjectSinner", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                actSinnerRef.Parameters.Add(new ParameterDefinition(sinner));
+                Repairs.Cleanup.LongBranches(sinnerPlay.Body);
+                ILProcessor pil = sinnerPlay.Body.GetILProcessor();
+                Instruction playRet = sinnerPlay.Body.Instructions[sinnerPlay.Body.Instructions.Count - 1];
+                pil.InsertBefore(playRet, pil.Create(OpCodes.Ldarg_0));
+                pil.InsertBefore(playRet, pil.Create(OpCodes.Call, actSinnerRef));
+                changed.Add(sinnerPlay);
+            }
+
+            sites += 2;
+            log.Add("VitaScriptOpt: centralized ObjectSinner into VitaPostFX.OnLateUpdate() via RegisterObjectSinner()");
+        }
+
+        // 15b. PiotrThis.FixedUpdate(): skip no-op EnemySlave (mode == 9) immediately.
+        TypeDefinition piotr = module.GetType("PiotrThis");
+        MethodDefinition piotrFixed = piotr != null
+            ? piotr.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fPiotrMode = piotr != null ? piotr.Fields.SingleOrDefault(f => f.Name == "mode") : null;
+        if (piotrFixed != null && fPiotrMode != null)
+        {
+            Instruction autoBranch = null;
+            foreach (Instruction ins in piotrFixed.Body.Instructions)
+            {
+                if ((ins.OpCode == OpCodes.Brfalse || ins.OpCode == OpCodes.Brfalse_S) &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldfld &&
+                    ins.Previous.Operand is FieldReference &&
+                    ((FieldReference)ins.Previous.Operand).Name == "AutoRecording" &&
+                    ins.Operand is Instruction && ins.Next != null)
+                {
+                    autoBranch = ins;
+                    break;
+                }
+            }
+            if (autoBranch != null)
+            {
+                bool already = autoBranch.Next.OpCode == OpCodes.Ldarg_0 &&
+                    autoBranch.Next.Next != null && autoBranch.Next.Next.OpCode == OpCodes.Ldfld &&
+                    autoBranch.Next.Next.Operand is FieldReference &&
+                    ((FieldReference)autoBranch.Next.Next.Operand).Name == "mode";
+                if (!already)
+                {
+                    Repairs.Cleanup.LongBranches(piotrFixed.Body);
+                    ILProcessor il = piotrFixed.Body.GetILProcessor();
+                    Instruction afterAuto = autoBranch.Next;
+                    Instruction retTarget = (Instruction)autoBranch.Operand;
+                    il.InsertBefore(afterAuto, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(afterAuto, il.Create(OpCodes.Ldfld, fPiotrMode));
+                    il.InsertBefore(afterAuto, il.Create(OpCodes.Ldc_I4_S, (sbyte)9));
+                    il.InsertBefore(afterAuto, il.Create(OpCodes.Beq, retTarget));
+                    changed.Add(piotrFixed);
+                    sites++;
+                    log.Add("VitaScriptOpt: added EnemySlave early-out to PiotrThis.FixedUpdate()");
+                }
+            }
+        }
+
+        // 15c. LocationPicker.PickGoodLocation() & PickNearestGoodLocation():
+        //      Vita sort-first + lazy NavMesh.CalculatePath (also fixes PickNearestGoodLocation infinite loop).
+        TypeDefinition locPicker = module.GetType("LocationPicker");
+        FieldDefinition fLpEnv = locPicker != null ? locPicker.Fields.SingleOrDefault(f => f.Name == "_environment") : null;
+        FieldDefinition fLpStart = locPicker != null ? locPicker.Fields.SingleOrDefault(f => f.Name == "_startLocationCache") : null;
+        FieldDefinition fLpLoc = locPicker != null ? locPicker.Fields.SingleOrDefault(f => f.Name == "_location") : null;
+        FieldDefinition fLpPicked = locPicker != null ? locPicker.Fields.SingleOrDefault(f => f.Name == "_locationPicked") : null;
+        TypeDefinition envProbeType = module.GetType("EnvironmentProbe");
+        TypeDefinition aiEnvType = module.GetType("AIEnvironment");
+
+        MethodDefinition pickGood = locPicker != null
+            ? locPicker.Methods.SingleOrDefault(m => m.Name == "PickGoodLocation" && m.HasBody && m.Parameters.Count == 4)
+            : null;
+        MethodDefinition pickNearest = locPicker != null
+            ? locPicker.Methods.SingleOrDefault(m => m.Name == "PickNearestGoodLocation" && m.HasBody && m.Parameters.Count == 6)
+            : null;
+
+        if (locPicker == null || fLpEnv == null || fLpStart == null || fLpLoc == null || fLpPicked == null ||
+            envProbeType == null || aiEnvType == null || pickGood == null || pickNearest == null)
+        {
+            errors.Add("VitaScriptOpt: missing LocationPicker methods or fields");
+        }
+        else
+        {
+            if (!HasCallTo(pickGood, ScriptOptCompatType, "FastPickGoodLocation"))
+            {
+                Instruction pickedBr = null;
+                Instruction epilogue = null;
+                foreach (Instruction ins in pickGood.Body.Instructions)
+                {
+                    if (pickedBr == null && (ins.OpCode == OpCodes.Brtrue || ins.OpCode == OpCodes.Brtrue_S) &&
+                        ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldfld &&
+                        ins.Previous.Operand is FieldReference &&
+                        ((FieldReference)ins.Previous.Operand).Name == "_locationPicked" &&
+                        ins.Next != null)
+                    {
+                        pickedBr = ins;
+                    }
+                    if (ins.OpCode == OpCodes.Stobj && ins.Previous != null &&
+                        ins.Previous.OpCode == OpCodes.Ldfld && ins.Previous.Operand is FieldReference &&
+                        ((FieldReference)ins.Previous.Operand).Name == "_location" &&
+                        ins.Previous.Previous != null && ins.Previous.Previous.OpCode == OpCodes.Ldarg_0 &&
+                        ins.Previous.Previous.Previous != null && ins.Previous.Previous.Previous.OpCode == OpCodes.Ldarg_3)
+                    {
+                        epilogue = ins.Previous.Previous.Previous;
+                    }
+                }
+                if (pickedBr == null || epilogue == null)
+                {
+                    errors.Add("VitaScriptOpt: unexpected IL pattern in LocationPicker.PickGoodLocation()");
+                }
+                else
+                {
+                    var fastGoodRef = new MethodReference("FastPickGoodLocation", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                    fastGoodRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                    fastGoodRef.Parameters.Add(new ParameterDefinition(aiEnvType));
+                    fastGoodRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(envProbeType)));
+                    fastGoodRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(vec3Type)));
+                    fastGoodRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+
+                    Repairs.Cleanup.LongBranches(pickGood.Body);
+                    ILProcessor il = pickGood.Body.GetILProcessor();
+                    Instruction origNext = pickedBr.Next;
+                    il.InsertBefore(origNext, il.Create(OpCodes.Call, enabledRef));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Brfalse, origNext));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldfld, fLpStart));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldfld, fLpEnv));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_2));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldflda, fLpLoc));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldflda, fLpPicked));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Call, fastGoodRef));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Stloc_0));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Br, epilogue));
+                    changed.Add(pickGood);
+                    sites++;
+                    log.Add("VitaScriptOpt: added Vita FastPickGoodLocation() to LocationPicker.PickGoodLocation()");
+                }
+            }
+
+            if (!HasCallTo(pickNearest, ScriptOptCompatType, "FastPickNearestGoodLocation"))
+            {
+                Instruction pickedBr = null;
+                foreach (Instruction ins in pickNearest.Body.Instructions)
+                {
+                    if ((ins.OpCode == OpCodes.Brtrue || ins.OpCode == OpCodes.Brtrue_S) &&
+                        ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldfld &&
+                        ins.Previous.Operand is FieldReference &&
+                        ((FieldReference)ins.Previous.Operand).Name == "_locationPicked" &&
+                        ins.Operand is Instruction && ins.Next != null)
+                    {
+                        pickedBr = ins;
+                        break;
+                    }
+                }
+                if (pickedBr == null)
+                {
+                    errors.Add("VitaScriptOpt: unexpected IL pattern in LocationPicker.PickNearestGoodLocation()");
+                }
+                else
+                {
+                    var fastNearRef = new MethodReference("FastPickNearestGoodLocation", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                    fastNearRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                    fastNearRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(envProbeType)));
+                    fastNearRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                    fastNearRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                    fastNearRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(vec3Type)));
+                    fastNearRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+
+                    Repairs.Cleanup.LongBranches(pickNearest.Body);
+                    ILProcessor il = pickNearest.Body.GetILProcessor();
+                    Instruction origNext = pickedBr.Next;
+                    Instruction epilogue = (Instruction)pickedBr.Operand;
+                    il.InsertBefore(origNext, il.Create(OpCodes.Call, enabledRef));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Brfalse, origNext));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_1));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_2));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_3));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_S, pickNearest.Parameters[3]));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldflda, fLpLoc));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Ldflda, fLpPicked));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Call, fastNearRef));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Stloc_0));
+                    il.InsertBefore(origNext, il.Create(OpCodes.Br, epilogue));
+                    changed.Add(pickNearest);
+                    sites++;
+                    log.Add("VitaScriptOpt: added Vita FastPickNearestGoodLocation() to LocationPicker.PickNearestGoodLocation()");
+                }
+            }
+        }
+
+        TypeDefinition aiCtrl = module.GetType("PejAiController");
+
+        // 15e. PlayerController grounding: short-ray fast path + 1.0m SphereCast cap + Vita stationary/post-move cuts.
+        TypeDefinition playerCtrl = module.GetType("PlayerController");
+        MethodDefinition isGrounded = playerCtrl != null
+            ? playerCtrl.Methods.SingleOrDefault(m => m.Name == "isRaycastGrounded" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        MethodDefinition updateGrounding = playerCtrl != null
+            ? playerCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateGrounding" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        MethodDefinition updateMovement = playerCtrl != null
+            ? playerCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateMovement" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        MethodDefinition snapGround = playerCtrl != null
+            ? playerCtrl.Methods.SingleOrDefault(m => m.Name == "snapControllerToGround" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        FieldDefinition fPcLastJump = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "lastJumpTime") : null;
+        FieldDefinition fPcIsGrounded = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "IsGrounded") : null;
+        FieldDefinition fPcPrevGrounded = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "groundedPreviousFrame") : null;
+        FieldDefinition fPcController = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "controller") : null;
+        FieldDefinition fPcGroundLayers = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "groundLayers") : null;
+        FieldDefinition fPcHitInfo = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "raycastHitInfo") : null;
+        FieldDefinition fPcGotHit = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "gotGroundHit") : null;
+
+        if (physicsRef == null || isGrounded == null || updateGrounding == null || updateMovement == null || snapGround == null ||
+            fPcLastJump == null || fPcIsGrounded == null || fPcPrevGrounded == null || fPcController == null ||
+            fPcGroundLayers == null || fPcHitInfo == null || fPcGotHit == null)
+        {
+            errors.Add("VitaScriptOpt: missing PlayerController grounding methods/fields or PhysicsModule");
+        }
+        else
+        {
+            var raycastHitType = new TypeReference("UnityEngine", "RaycastHit", module, physicsRef) { IsValueType = true };
+            var charCtrlType = new TypeReference("UnityEngine", "CharacterController", module, physicsRef);
+            var hitGetPointRef = new MethodReference("get_point", vec3Type, raycastHitType) { HasThis = true };
+
+            if (!HasCallTo(isGrounded, ScriptOptCompatType, "FastGroundRaycast"))
+            {
+                Instruction rayCall = null;
+                Instruction sphereDist = null;
+                foreach (Instruction ins in isGrounded.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if (ins.OpCode == OpCodes.Call && mr != null && mr.DeclaringType != null &&
+                        mr.DeclaringType.FullName == "UnityEngine.Physics")
+                    {
+                        if (mr.Name == "Raycast" && mr.Parameters.Count == 5)
+                            rayCall = ins;
+                        else if (mr.Name == "SphereCast" && mr.Parameters.Count == 6)
+                        {
+                            // Scan back up to 6 instructions for `ldc.r4 3000`.
+                            Instruction back = ins.Previous;
+                            for (int k = 0; k < 6 && back != null; k++, back = back.Previous)
+                            {
+                                if (back.OpCode == OpCodes.Ldc_R4 && back.Operand is float && Math.Abs((float)back.Operand - 3000f) < 1f)
+                                {
+                                    sphereDist = back;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+                if (rayCall == null || sphereDist == null)
+                {
+                    errors.Add("VitaScriptOpt: unexpected IL pattern in PlayerController.isRaycastGrounded()");
+                }
+                else
+                {
+                    var fastRayRef = new MethodReference("FastGroundRaycast", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                    fastRayRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                    fastRayRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                    fastRayRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(raycastHitType)));
+                    fastRayRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                    fastRayRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+
+                    rayCall.Operand = fastRayRef;
+                    sphereDist.Operand = 1.0f;
+                    changed.Add(isGrounded);
+                    sites += 2;
+                    log.Add("VitaScriptOpt: optimized PlayerController.isRaycastGrounded() (FastGroundRaycast + 1.0m SphereCast cap)");
+                }
+            }
+
+            if (!HasCallTo(updateGrounding, ScriptOptCompatType, "ShouldSkipUpdateGrounding"))
+            {
+                var skipGroundRef = new MethodReference("ShouldSkipUpdateGrounding", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                skipGroundRef.Parameters.Add(new ParameterDefinition(playerCtrl));
+                skipGroundRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+                Repairs.Cleanup.LongBranches(updateGrounding.Body);
+                ILProcessor il = updateGrounding.Body.GetILProcessor();
+                Instruction first = updateGrounding.Body.Instructions[0];
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ldfld, fPcLastJump));
+                il.InsertBefore(first, il.Create(OpCodes.Call, skipGroundRef));
+                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ldfld, fPcIsGrounded));
+                il.InsertBefore(first, il.Create(OpCodes.Stfld, fPcPrevGrounded));
+                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                changed.Add(updateGrounding);
+                sites++;
+                log.Add("VitaScriptOpt: added Vita stationary skip to PlayerController.UpdateGrounding()");
+            }
+
+            if (!HasCallTo(updateMovement, ScriptOptCompatType, "PostMoveGroundSnap"))
+            {
+                VariableDefinition moveVar = null;
+                Instruction groundedCall = null;
+                foreach (Instruction ins in updateMovement.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if (ins.OpCode == OpCodes.Callvirt && mr != null && mr.Name == "Move" &&
+                        mr.DeclaringType != null && mr.DeclaringType.FullName == "UnityEngine.CharacterController" &&
+                        ins.Previous != null)
+                    {
+                        moveVar = ins.Previous.Operand as VariableDefinition;
+                    }
+                    if (ins.OpCode == OpCodes.Call && mr != null && mr.Name == "isRaycastGrounded" &&
+                        ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldarg_0 &&
+                        ins.Next != null && ins.Next.OpCode == OpCodes.Pop && ins.Next.Next != null)
+                    {
+                        groundedCall = ins;
+                    }
+                }
+                if (moveVar == null || groundedCall == null)
+                {
+                    errors.Add("VitaScriptOpt: unexpected IL pattern in PlayerController.UpdateMovement()");
+                }
+                else
+                {
+                    var postSnapRef = new MethodReference("PostMoveGroundSnap", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                    postSnapRef.Parameters.Add(new ParameterDefinition(playerCtrl));
+                    postSnapRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                    postSnapRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                    postSnapRef.Parameters.Add(new ParameterDefinition(charCtrlType));
+                    postSnapRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                    postSnapRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(raycastHitType)));
+                    postSnapRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+
+                    Repairs.Cleanup.LongBranches(updateMovement.Body);
+                    ILProcessor il = updateMovement.Body.GetILProcessor();
+
+                    // Mutate `ldarg.0` before `call isRaycastGrounded()` in place so all branches to it land here.
+                    Instruction entry = groundedCall.Previous;
+                    Instruction afterPop = groundedCall.Next.Next;
+                    Instruction origCallStart = il.Create(OpCodes.Ldarg_0);
+
+                    entry.OpCode = OpCodes.Call;
+                    entry.Operand = enabledRef;
+
+                    Instruction cur = entry;
+                    Instruction[] seq = new[]
+                    {
+                        il.Create(OpCodes.Brfalse, origCallStart),
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldloc, moveVar),
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldfld, fPcLastJump),
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldfld, fPcController),
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldfld, fPcGroundLayers),
+                        il.Create(OpCodes.Call, layerMaskToIntRef),
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldflda, fPcHitInfo),
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldflda, fPcGotHit),
+                        il.Create(OpCodes.Call, postSnapRef),
+                        il.Create(OpCodes.Brfalse, afterPop),
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldflda, fPcHitInfo),
+                        il.Create(OpCodes.Call, hitGetPointRef),
+                        il.Create(OpCodes.Call, snapGround),
+                        il.Create(OpCodes.Br, afterPop),
+                        origCallStart,
+                    };
+                    foreach (Instruction ins in seq)
+                    {
+                        il.InsertAfter(cur, ins);
+                        cur = ins;
+                    }
+                    changed.Add(updateMovement);
+                    sites++;
+                    log.Add("VitaScriptOpt: routed post-move ground snap in PlayerController.UpdateMovement() through PostMoveGroundSnap()");
+                }
+            }
+        }
+
+        // 15f. CustomCollider.CheckCollision(CollisionObject): exact bounding-sphere distance pre-check.
+        TypeDefinition customCol = module.GetType("CustomCollider");
+        MethodDefinition ccCheck = customCol != null
+            ? customCol.Methods.SingleOrDefault(m => m.Name == "CheckCollision" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        FieldDefinition fCcCollider = customCol != null ? customCol.Fields.SingleOrDefault(f => f.Name == "_collider") : null;
+        TypeDefinition ccObjType = customCol != null ? customCol.NestedTypes.SingleOrDefault(nt => nt.Name == "CollisionObject") : null;
+        FieldDefinition fObjBody = ccObjType != null ? ccObjType.Fields.SingleOrDefault(f => f.Name == "body") : null;
+        FieldDefinition fObjPrev = ccObjType != null ? ccObjType.Fields.SingleOrDefault(f => f.Name == "prevPosition") : null;
+        FieldDefinition fObjValid = ccObjType != null ? ccObjType.Fields.SingleOrDefault(f => f.Name == "isPrevPositionValid") : null;
+        if (physicsRef == null || ccCheck == null || fCcCollider == null ||
+            fObjBody == null || fObjPrev == null || fObjValid == null)
+        {
+            errors.Add("VitaScriptOpt: missing CustomCollider.CheckCollision() or CollisionObject fields");
+        }
+        else if (!HasCallTo(ccCheck, ScriptOptCompatType, "CanBulletHitCustomCollider"))
+        {
+            var colliderType = new TypeReference("UnityEngine", "Collider", module, physicsRef);
+            var canHitRef = new MethodReference("CanBulletHitCustomCollider", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+            canHitRef.Parameters.Add(new ParameterDefinition(transformType));
+            canHitRef.Parameters.Add(new ParameterDefinition(colliderType));
+            canHitRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+            canHitRef.Parameters.Add(new ParameterDefinition(vec3Type));
+            canHitRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+            Repairs.Cleanup.LongBranches(ccCheck.Body);
+            ILProcessor il = ccCheck.Body.GetILProcessor();
+            Instruction first = ccCheck.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, getTransformRef));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fCcCollider));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fObjBody));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fObjPrev));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fObjValid));
+            il.InsertBefore(first, il.Create(OpCodes.Call, canHitRef));
+            il.InsertBefore(first, il.Create(OpCodes.Brtrue, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            changed.Add(ccCheck);
+            sites++;
+            log.Add("VitaScriptOpt: added bounding-sphere distance pre-check to CustomCollider.CheckCollision()");
+        }
+
+        // 15g. PejAiLookAtController.UpdateIK(), PejAiAnimator.LateUpdate()/Update()/UpdateFinalIK():
+        //      Vita IK bone-rotation replay cache + Animator setter dedup + zero-weight guards.
+        TypeDefinition lookAtCtrl = module.GetType("PejAiLookAtController");
+        MethodDefinition lookAtUpdate = lookAtCtrl != null
+            ? lookAtCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateIK" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fLookAtAimIk = lookAtCtrl != null ? lookAtCtrl.Fields.SingleOrDefault(f => f.Name == "AimIK") : null;
+        if (lookAtUpdate == null || fLookAtAimIk == null)
+        {
+            errors.Add("VitaScriptOpt: missing PejAiLookAtController.UpdateIK() or AimIK field");
+        }
+        else if (!HasCallTo(lookAtUpdate, ScriptOptCompatType, "FastUpdateLookAtIK"))
+        {
+            Instruction blendBranch = null;
+            foreach (Instruction ins in lookAtUpdate.Body.Instructions)
+            {
+                if ((ins.OpCode == OpCodes.Brfalse || ins.OpCode == OpCodes.Brfalse_S) &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldfld &&
+                    ins.Previous.Operand is FieldReference &&
+                    ((FieldReference)ins.Previous.Operand).Name == "blendState" &&
+                    ins.Next != null)
+                {
+                    blendBranch = ins;
+                    break;
+                }
+            }
+            if (blendBranch == null)
+            {
+                errors.Add("VitaScriptOpt: unexpected IL pattern in PejAiLookAtController.UpdateIK()");
+            }
+            else
+            {
+                var fastLookAtIkRef = new MethodReference("FastUpdateLookAtIK", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                fastLookAtIkRef.Parameters.Add(new ParameterDefinition(fLookAtAimIk.FieldType));
+                fastLookAtIkRef.Parameters.Add(new ParameterDefinition(transformType));
+
+                Repairs.Cleanup.LongBranches(lookAtUpdate.Body);
+                ILProcessor il = lookAtUpdate.Body.GetILProcessor();
+                Instruction origRun = blendBranch.Next;
+                il.InsertBefore(origRun, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(origRun, il.Create(OpCodes.Ldfld, fLookAtAimIk));
+                il.InsertBefore(origRun, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(origRun, il.Create(OpCodes.Call, getTransformRef));
+                il.InsertBefore(origRun, il.Create(OpCodes.Call, fastLookAtIkRef));
+                il.InsertBefore(origRun, il.Create(OpCodes.Ret));
+                changed.Add(lookAtUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: routed PejAiLookAtController.UpdateIK() through FastUpdateLookAtIK()");
+            }
+        }
+
+        TypeDefinition aiAnim = module.GetType("PejAiAnimator");
+        TypeDefinition weaponSocketType = module.GetType("WeaponSocket");
+        TypeDefinition gunWeaponType = module.GetType("GunPejAiWeapon");
+        FieldDefinition fDeferredBullet = gunWeaponType != null ? gunWeaponType.Fields.SingleOrDefault(f => f.Name == "deferredBulletSpawn") : null;
+        FieldDefinition fAnimWeapon = aiAnim != null ? aiAnim.Fields.SingleOrDefault(f => f.Name == "weapon") : null;
+        FieldDefinition fAnimGunWeight = aiAnim != null ? aiAnim.Fields.SingleOrDefault(f => f.Name == "gunFightLayerWeight") : null;
+        FieldDefinition fAnimGrabWeight = aiAnim != null ? aiAnim.Fields.SingleOrDefault(f => f.Name == "grabIKWeight") : null;
+        MethodDefinition animLate = aiAnim != null
+            ? aiAnim.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        MethodDefinition animUpdate = aiAnim != null
+            ? aiAnim.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        MethodDefinition animFinalIk = aiAnim != null
+            ? aiAnim.Methods.SingleOrDefault(m => m.Name == "UpdateFinalIK" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+
+        if (aiAnim == null || weaponSocketType == null || gunWeaponType == null || fDeferredBullet == null ||
+            fAnimWeapon == null || fAnimGunWeight == null || fAnimGrabWeight == null ||
+            animLate == null || animUpdate == null || animFinalIk == null || animRef == null)
+        {
+            errors.Add("VitaScriptOpt: missing PejAiAnimator / WeaponSocket / GunPejAiWeapon members");
+        }
+        else
+        {
+            var animatorType = new TypeReference("UnityEngine", "Animator", module, animRef);
+
+            // Allow PejAiAnimator.LateUpdate() to read GunPejAiWeapon.deferredBulletSpawn legally.
+            if (fDeferredBullet.IsPrivate)
+                fDeferredBullet.IsAssembly = true;
+
+            if (!HasCallTo(animLate, ScriptOptCompatType, "FastUpdateWeaponSocketIK"))
+            {
+                Instruction wsUpdateCall = null;
+                Instruction spineLoad = null;
+                Instruction afterRotateAround = null;
+                foreach (Instruction ins in animLate.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if (wsUpdateCall == null && (ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                        mr != null && mr.DeclaringType != null && mr.DeclaringType.FullName == "WeaponSocket" &&
+                        mr.Name == "UpdateIK")
+                    {
+                        wsUpdateCall = ins;
+                    }
+                    if (spineLoad == null && ins.OpCode == OpCodes.Ldfld && ins.Operand is FieldReference &&
+                        ((FieldReference)ins.Operand).Name == "Spine" &&
+                        ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldarg_0)
+                    {
+                        spineLoad = ins.Previous;
+                    }
+                    if (spineLoad != null && afterRotateAround == null &&
+                        (ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                        mr != null && mr.Name == "RotateAround" && ins.Next != null)
+                    {
+                        afterRotateAround = ins.Next;
+                    }
+                }
+                if (wsUpdateCall == null || spineLoad == null || afterRotateAround == null)
+                {
+                    errors.Add("VitaScriptOpt: unexpected IL pattern in PejAiAnimator.LateUpdate()");
+                }
+                else
+                {
+                    var fastWsIkRef = new MethodReference("FastUpdateWeaponSocketIK", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                    fastWsIkRef.Parameters.Add(new ParameterDefinition(weaponSocketType));
+                    fastWsIkRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                    fastWsIkRef.Parameters.Add(new ParameterDefinition(transformType));
+
+                    var setBoolCachedRef = new MethodReference("SetAnimatorBoolCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                    setBoolCachedRef.Parameters.Add(new ParameterDefinition(animatorType));
+                    setBoolCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                    setBoolCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+                    Repairs.Cleanup.LongBranches(animLate.Body);
+                    ILProcessor il = animLate.Body.GetILProcessor();
+
+                    // 1) Guard Spine.RotateAround when gunFightLayerWeight <= 0.0001f.
+                    il.InsertBefore(spineLoad, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(spineLoad, il.Create(OpCodes.Ldfld, fAnimGunWeight));
+                    il.InsertBefore(spineLoad, il.Create(OpCodes.Ldc_R4, 0.0001f));
+                    il.InsertBefore(spineLoad, il.Create(OpCodes.Ble_Un, afterRotateAround));
+
+                    // 2) Route WeaponSocket.UpdateIK() through FastUpdateWeaponSocketIK(ws, deferredBulletSpawn, transform).
+                    Instruction notGunLbl = il.Create(OpCodes.Pop);
+                    Instruction pushTf = il.Create(OpCodes.Ldarg_0);
+                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Ldfld, fAnimWeapon));
+                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Isinst, gunWeaponType));
+                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Dup));
+                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Brfalse, notGunLbl));
+                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Ldfld, fDeferredBullet));
+                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Br, pushTf));
+                    il.InsertBefore(wsUpdateCall, notGunLbl);
+                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Ldc_I4_0));
+                    il.InsertBefore(wsUpdateCall, pushTf);
+                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Call, getTransformRef));
+                    wsUpdateCall.OpCode = OpCodes.Call;
+                    wsUpdateCall.Operand = fastWsIkRef;
+
+                    // 3) Deduplicate Animator.SetBool(int, bool) calls.
+                    int dedupBools = 0;
+                    foreach (Instruction ins in animLate.Body.Instructions)
+                    {
+                        var mr = ins.Operand as MethodReference;
+                        if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                            mr != null && mr.DeclaringType != null && mr.DeclaringType.FullName == "UnityEngine.Animator" &&
+                            mr.Name == "SetBool" && mr.Parameters.Count == 2 &&
+                            mr.Parameters[0].ParameterType.MetadataType == MetadataType.Int32)
+                        {
+                            ins.OpCode = OpCodes.Call;
+                            ins.Operand = setBoolCachedRef;
+                            dedupBools++;
+                        }
+                    }
+
+                    changed.Add(animLate);
+                    sites += 2 + dedupBools;
+                    log.Add("VitaScriptOpt: optimized PejAiAnimator.LateUpdate() (FastUpdateWeaponSocketIK + Spine guard + " +
+                            dedupBools + " deduped Animator.SetBool calls)");
+                }
+            }
+
+            // Deduplicate Animator.SetLayerWeight(int, float) calls in PejAiAnimator.Update().
+            if (!HasCallTo(animUpdate, ScriptOptCompatType, "SetAnimatorLayerWeightCached"))
+            {
+                var setWeightCachedRef = new MethodReference("SetAnimatorLayerWeightCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                setWeightCachedRef.Parameters.Add(new ParameterDefinition(animatorType));
+                setWeightCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                setWeightCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+                int dedupWeights = 0;
+                foreach (Instruction ins in animUpdate.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                        mr != null && mr.DeclaringType != null && mr.DeclaringType.FullName == "UnityEngine.Animator" &&
+                        mr.Name == "SetLayerWeight" && mr.Parameters.Count == 2)
+                    {
+                        ins.OpCode = OpCodes.Call;
+                        ins.Operand = setWeightCachedRef;
+                        dedupWeights++;
+                    }
+                }
+                if (dedupWeights > 0)
+                {
+                    changed.Add(animUpdate);
+                    sites += dedupWeights;
+                    log.Add("VitaScriptOpt: deduplicated " + dedupWeights + " Animator.SetLayerWeight calls in PejAiAnimator.Update()");
+                }
+            }
+
+            // Skip idle RightHandGrab pos/rot copies in PejAiAnimator.UpdateFinalIK() when grabIKWeight <= 0f.
+            Instruction grabBranch = null;
+            foreach (Instruction ins in animFinalIk.Body.Instructions)
+            {
+                if ((ins.OpCode == OpCodes.Ble_Un || ins.OpCode == OpCodes.Ble_Un_S) &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldc_R4 &&
+                    ins.Previous.Previous != null && ins.Previous.Previous.OpCode == OpCodes.Ldfld &&
+                    ins.Previous.Previous.Operand is FieldReference &&
+                    ((FieldReference)ins.Previous.Previous.Operand).Name == "grabIKWeight" &&
+                    ins.Operand is Instruction)
+                {
+                    grabBranch = ins;
+                    break;
+                }
+            }
+            if (grabBranch != null && animFinalIk.Body.Instructions[0].OpCode == OpCodes.Ldarg_0 &&
+                animFinalIk.Body.Instructions[1].Operand is FieldReference &&
+                ((FieldReference)animFinalIk.Body.Instructions[1].Operand).Name != "grabIKWeight")
+            {
+                Repairs.Cleanup.LongBranches(animFinalIk.Body);
+                ILProcessor il = animFinalIk.Body.GetILProcessor();
+                Instruction first = animFinalIk.Body.Instructions[0];
+                Instruction skipTarget = (Instruction)grabBranch.Operand;
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAnimGrabWeight));
+                il.InsertBefore(first, il.Create(OpCodes.Ldc_R4, 0f));
+                il.InsertBefore(first, il.Create(OpCodes.Ble_Un, skipTarget));
+                changed.Add(animFinalIk);
+                sites++;
+                log.Add("VitaScriptOpt: added zero-weight early-out to PejAiAnimator.UpdateFinalIK()");
+            }
+        }
+
+        // 15h. MaterialWrapper.SetFloat(int, float): skip cloning shared material when setting default value.
+        TypeDefinition matWrapper = module.GetType("MaterialWrapper");
+        MethodDefinition mwSetFloat = matWrapper != null
+            ? matWrapper.Methods.SingleOrDefault(m => m.Name == "SetFloat" && m.HasBody && m.Parameters.Count == 2 &&
+                                                      m.Parameters[0].ParameterType.MetadataType == MetadataType.Int32)
+            : null;
+        if (mwSetFloat == null)
+        {
+            errors.Add("VitaScriptOpt: missing MaterialWrapper.SetFloat(int, float)");
+        }
+        else if (!HasCallTo(mwSetFloat, ScriptOptCompatType, "ShouldSkipMaterialCloneFloat"))
+        {
+            Instruction getInstCall = null;
+            foreach (Instruction ins in mwSetFloat.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if ((ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt) &&
+                    mr != null && mr.Name == "GetMaterialInstance" &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldarg_0)
+                {
+                    getInstCall = ins;
+                    break;
+                }
+            }
+            if (getInstCall == null)
+            {
+                errors.Add("VitaScriptOpt: unexpected IL pattern in MaterialWrapper.SetFloat(int, float)");
+            }
+            else
+            {
+                var skipCloneRef = new MethodReference("ShouldSkipMaterialCloneFloat", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                skipCloneRef.Parameters.Add(new ParameterDefinition(matWrapper));
+                skipCloneRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                skipCloneRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+                Repairs.Cleanup.LongBranches(mwSetFloat.Body);
+                ILProcessor il = mwSetFloat.Body.GetILProcessor();
+                // Keep `ldarg.0` before `GetMaterialInstance()` in place so `brfalse.s` lands on it.
+                Instruction ldThis = getInstCall.Previous;
+                Instruction reloadThis = il.Create(OpCodes.Ldarg_0);
+                Instruction cur = ldThis;
+                Instruction[] seq = new[]
+                {
+                    il.Create(OpCodes.Ldarg_1),
+                    il.Create(OpCodes.Ldarg_2),
+                    il.Create(OpCodes.Call, skipCloneRef),
+                    il.Create(OpCodes.Brfalse, reloadThis),
+                    il.Create(OpCodes.Ret),
+                    reloadThis,
+                };
+                foreach (Instruction ins in seq)
+                {
+                    il.InsertAfter(cur, ins);
+                    cur = ins;
+                }
+                changed.Add(mwSetFloat);
+                sites++;
+                log.Add("VitaScriptOpt: added default-value clone skip to MaterialWrapper.SetFloat(int, float)");
+            }
+        }
+
+        // 15i. AIEnvironment.IsPlayerInSight(Vector3): range early-out + tight ray length.
+        MethodDefinition isInSight = aiEnvType != null
+            ? aiEnvType.Methods.SingleOrDefault(m => m.Name == "IsPlayerInSight" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        if (isInSight == null)
+        {
+            errors.Add("VitaScriptOpt: missing AIEnvironment.IsPlayerInSight(Vector3)");
+        }
+        else if (!HasCallTo(isInSight, ScriptOptCompatType, "FastIsPlayerInSight"))
+        {
+            var fastSightRef = new MethodReference("FastIsPlayerInSight", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+            fastSightRef.Parameters.Add(new ParameterDefinition(aiEnvType));
+            fastSightRef.Parameters.Add(new ParameterDefinition(vec3Type));
+
+            Repairs.Cleanup.LongBranches(isInSight.Body);
+            ILProcessor il = isInSight.Body.GetILProcessor();
+            Instruction first = isInSight.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Call, fastSightRef));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            changed.Add(isInSight);
+            sites++;
+            log.Add("VitaScriptOpt: routed AIEnvironment.IsPlayerInSight() through FastIsPlayerInSight()");
+        }
+
+        // 15j. PejAiController/WanderBehaviour.OnRun(): throttle idle stuck-check NavMesh.CalculatePath on Vita.
+        TypeDefinition wanderType = aiCtrl != null ? aiCtrl.NestedTypes.SingleOrDefault(nt => nt.Name == "WanderBehaviour") : null;
+        MethodDefinition wanderRun = wanderType != null
+            ? wanderType.Methods.SingleOrDefault(m => m.Name == "OnRun" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        if (wanderRun != null && !HasCallTo(wanderRun, ScriptOptCompatType, "ShouldSkipWanderStuckPathCheck"))
+        {
+            Instruction eqBrFalse = null;
+            foreach (Instruction ins in wanderRun.Body.Instructions)
+            {
+                if ((ins.OpCode == OpCodes.Brfalse || ins.OpCode == OpCodes.Brfalse_S) &&
+                    ins.Next != null && ins.Next.OpCode == OpCodes.Newobj &&
+                    ins.Next.Operand is MethodReference &&
+                    ((MethodReference)ins.Next.Operand).DeclaringType != null &&
+                    ((MethodReference)ins.Next.Operand).DeclaringType.FullName == "UnityEngine.AI.NavMeshPath" &&
+                    ins.Operand is Instruction)
+                {
+                    eqBrFalse = ins;
+                    break;
+                }
+            }
+            if (eqBrFalse != null)
+            {
+                var skipWanderRef = new MethodReference("ShouldSkipWanderStuckPathCheck", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                skipWanderRef.Parameters.Add(new ParameterDefinition(aiCtrl));
+                Repairs.Cleanup.LongBranches(wanderRun.Body);
+                ILProcessor il = wanderRun.Body.GetILProcessor();
+                Instruction newPathIns = eqBrFalse.Next;
+                Instruction retTarget = (Instruction)eqBrFalse.Operand;
+                il.InsertBefore(newPathIns, il.Create(OpCodes.Ldarg_1));
+                il.InsertBefore(newPathIns, il.Create(OpCodes.Call, skipWanderRef));
+                il.InsertBefore(newPathIns, il.Create(OpCodes.Brtrue, retTarget));
+                changed.Add(wanderRun);
+                sites++;
+                log.Add("VitaScriptOpt: throttled WanderBehaviour.OnRun() stuck NavMesh.CalculatePath on Vita");
+            }
+        }
+
+        // 15k. PejAiController/WeaponPickupBehaviour.UpdateTargetPosition(): skip minor-slide NavMesh repath on Vita.
+        TypeDefinition wpPickupBeh = aiCtrl != null ? aiCtrl.NestedTypes.SingleOrDefault(nt => nt.Name == "WeaponPickupBehaviour") : null;
+        MethodDefinition wpUpdateTarget = wpPickupBeh != null
+            ? wpPickupBeh.Methods.SingleOrDefault(m => m.Name == "UpdateTargetPosition" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        FieldDefinition fGunToPickup = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "gunToPickup") : null;
+        FieldDefinition fGunPrevPos = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "gunToPickupPrevPosition") : null;
+        if (wpUpdateTarget != null && fGunToPickup != null && fGunPrevPos != null &&
+            !HasCallTo(wpUpdateTarget, ScriptOptCompatType, "ShouldSkipPickupTargetRepath"))
+        {
+            Instruction neqBrFalse = null;
+            foreach (Instruction ins in wpUpdateTarget.Body.Instructions)
+            {
+                if ((ins.OpCode == OpCodes.Brfalse || ins.OpCode == OpCodes.Brfalse_S) &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Call &&
+                    ins.Previous.Operand is MethodReference &&
+                    ((MethodReference)ins.Previous.Operand).Name == "op_Inequality" &&
+                    ins.Next != null && ins.Next.OpCode == OpCodes.Newobj &&
+                    ins.Operand is Instruction)
+                {
+                    neqBrFalse = ins;
+                    break;
+                }
+            }
+            if (neqBrFalse != null)
+            {
+                var goGetTransformRef = new MethodReference("get_transform", transformType, gameObjectType) { HasThis = true };
+                var tfGetPositionRef = new MethodReference("get_position", vec3Type, transformType) { HasThis = true };
+                var skipRepathRef = new MethodReference("ShouldSkipPickupTargetRepath", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                skipRepathRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                skipRepathRef.Parameters.Add(new ParameterDefinition(vec3Type));
+
+                Repairs.Cleanup.LongBranches(wpUpdateTarget.Body);
+                ILProcessor il = wpUpdateTarget.Body.GetILProcessor();
+                Instruction newPathIns = neqBrFalse.Next;
+                Instruction doneTarget = (Instruction)neqBrFalse.Operand;
+                il.InsertBefore(newPathIns, il.Create(OpCodes.Ldarg_1));
+                il.InsertBefore(newPathIns, il.Create(OpCodes.Ldfld, fGunPrevPos));
+                il.InsertBefore(newPathIns, il.Create(OpCodes.Ldarg_1));
+                il.InsertBefore(newPathIns, il.Create(OpCodes.Ldfld, fGunToPickup));
+                il.InsertBefore(newPathIns, il.Create(OpCodes.Callvirt, goGetTransformRef));
+                il.InsertBefore(newPathIns, il.Create(OpCodes.Callvirt, tfGetPositionRef));
+                il.InsertBefore(newPathIns, il.Create(OpCodes.Call, skipRepathRef));
+                il.InsertBefore(newPathIns, il.Create(OpCodes.Brtrue, doneTarget));
+                changed.Add(wpUpdateTarget);
+                sites++;
+                log.Add("VitaScriptOpt: throttled WeaponPickupBehaviour.UpdateTargetPosition() slide repath on Vita");
+            }
+        }
+
+        // 15l. EnemySpawnEffect.Start() & SetupSpawnEffect(bool): bypass no-op _ColorSwap material cloning on Vita
+        //      (Vita crystal-final.frag.cg / black-crystal.frag.cg do not use _ColorSwap / _Cutoff uniforms).
+        TypeDefinition spawnFx = module.GetType("EnemySpawnEffect");
+        FieldDefinition fSkipEffect = spawnFx != null ? spawnFx.Fields.SingleOrDefault(f => f.Name == "SkipEffect") : null;
+        MethodDefinition spawnStart = spawnFx != null
+            ? spawnFx.Methods.SingleOrDefault(m => m.Name == "Start" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        MethodDefinition setupSpawnBool = spawnFx != null
+            ? spawnFx.Methods.SingleOrDefault(m => m.Name == "SetupSpawnEffect" && m.HasBody && m.Parameters.Count == 1 &&
+                                                   m.Parameters[0].ParameterType.MetadataType == MetadataType.Boolean)
+            : null;
+        if (spawnFx == null || fSkipEffect == null || spawnStart == null || setupSpawnBool == null)
+        {
+            errors.Add("VitaScriptOpt: missing EnemySpawnEffect.Start()/SetupSpawnEffect(bool) or SkipEffect");
+        }
+        else
+        {
+            if (!HasCallTo(spawnStart, PostFXCompatType, "Enabled"))
+            {
+                Instruction ldfldSkip = null;
+                foreach (Instruction ins in spawnStart.Body.Instructions)
+                {
+                    if (ins.OpCode == OpCodes.Ldfld && ins.Operand is FieldReference &&
+                        ((FieldReference)ins.Operand).Name == "SkipEffect" &&
+                        ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldarg_0)
+                    {
+                        ldfldSkip = ins;
+                        break;
+                    }
+                }
+                if (ldfldSkip != null)
+                {
+                    Repairs.Cleanup.LongBranches(spawnStart.Body);
+                    ILProcessor il = spawnStart.Body.GetILProcessor();
+                    // Keep `ldarg.0` before `ldfld SkipEffect` as target of preceding branch,
+                    // then OR with VitaPostFX.Enabled() right after `ldfld SkipEffect`.
+                    Instruction callEn = il.Create(OpCodes.Call, enabledRef);
+                    Instruction orIns = il.Create(OpCodes.Or);
+                    il.InsertAfter(ldfldSkip, callEn);
+                    il.InsertAfter(callEn, orIns);
+                    changed.Add(spawnStart);
+                    sites++;
+                }
+            }
+
+            if (!HasCallTo(setupSpawnBool, ScriptOptCompatType, "TryFastSetupSpawnEffect"))
+            {
+                var fastSetupRef = new MethodReference("TryFastSetupSpawnEffect", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                fastSetupRef.Parameters.Add(new ParameterDefinition(spawnFx));
+                fastSetupRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                Repairs.Cleanup.LongBranches(setupSpawnBool.Body);
+                ILProcessor il = setupSpawnBool.Body.GetILProcessor();
+                Instruction first = setupSpawnBool.Body.Instructions[0];
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+                il.InsertBefore(first, il.Create(OpCodes.Call, fastSetupRef));
+                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                changed.Add(setupSpawnBool);
+                sites++;
+            }
+
+            log.Add("VitaScriptOpt: bypassed no-op _ColorSwap EnemySpawnEffect material cloning on Vita");
+        }
+
+        return sites;
+    }
+
+    // =========================================================================
+    // 16. Wave 4 combat script & Animator optimizations
+    // =========================================================================
+    static int PatchWave4CombatScripts(
+        ModuleDefinition module,
+        AssemblyNameReference coreRef,
+        TypeReference scriptOptType,
+        MethodReference enabledRef,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        int sites = 0;
+        AssemblyNameReference animRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.AnimationModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference audioRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.AudioModule", StringComparison.OrdinalIgnoreCase));
+
+        // 16a. PejAiAnimator.Start(): set AnimatorCullingMode.CullUpdateTransforms on Vita.
+        TypeDefinition aiAnim = module.GetType("PejAiAnimator");
+        MethodDefinition aiAnimStart = aiAnim != null
+            ? aiAnim.Methods.SingleOrDefault(m => m.Name == "Start" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fAiAnimator = aiAnim != null ? aiAnim.Fields.SingleOrDefault(f => f.Name == "animator") : null;
+        if (animRef == null || aiAnimStart == null || fAiAnimator == null)
+        {
+            errors.Add("VitaScriptOpt: missing PejAiAnimator.Start() or animator field");
+        }
+        else if (!HasCallTo(aiAnimStart, ScriptOptCompatType, "ConfigureEnemyAnimator"))
+        {
+            var animatorType = new TypeReference("UnityEngine", "Animator", module, animRef);
+            var cfgAnimRef = new MethodReference("ConfigureEnemyAnimator", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+            cfgAnimRef.Parameters.Add(new ParameterDefinition(animatorType));
+            var attachShadowRef = new MethodReference("AttachEnemyContactShadow", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+            attachShadowRef.Parameters.Add(new ParameterDefinition(aiAnim));
+
+            Repairs.Cleanup.LongBranches(aiAnimStart.Body);
+            ILProcessor il = aiAnimStart.Body.GetILProcessor();
+            Instruction first = aiAnimStart.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAiAnimator));
+            il.InsertBefore(first, il.Create(OpCodes.Call, cfgAnimRef));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, attachShadowRef));
+            changed.Add(aiAnimStart);
+            sites += 2;
+            log.Add("VitaScriptOpt: wired ConfigureEnemyAnimator() + AttachEnemyContactShadow() in PejAiAnimator.Start()");
+        }
+
+        // 16b. PejAiController.CanSeePlayer() & CanSeePlayer360(): same-frame dedup + Vita slow-mo/distant stagger.
+        TypeDefinition aiCtrl = module.GetType("PejAiController");
+        MethodDefinition canSeePlayer = aiCtrl != null
+            ? aiCtrl.Methods.SingleOrDefault(m => m.Name == "CanSeePlayer" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        MethodDefinition canSeePlayer360 = aiCtrl != null
+            ? aiCtrl.Methods.SingleOrDefault(m => m.Name == "CanSeePlayer360" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fCurAfterGlow = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "_currentCanSeeAfterGlow") : null;
+        FieldDefinition fAfterGlowTime = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "canSeeAfterGlowTime") : null;
+        if (aiCtrl == null || canSeePlayer == null || canSeePlayer360 == null ||
+            fCurAfterGlow == null || fAfterGlowTime == null)
+        {
+            errors.Add("VitaScriptOpt: missing PejAiController.CanSeePlayer()/CanSeePlayer360() or afterglow fields");
+        }
+        else
+        {
+            var tryCachedSightRef = new MethodReference("TryGetCachedCanSeePlayer", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+            tryCachedSightRef.Parameters.Add(new ParameterDefinition(aiCtrl));
+            tryCachedSightRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+            tryCachedSightRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+            tryCachedSightRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Single)));
+            tryCachedSightRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            tryCachedSightRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+
+            var recordSightRef = new MethodReference("RecordCanSeePlayer", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+            recordSightRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+            recordSightRef.Parameters.Add(new ParameterDefinition(aiCtrl));
+            recordSightRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+            MethodDefinition[] sightMethods = new[] { canSeePlayer, canSeePlayer360 };
+            bool[] ignoreAngles = new[] { false, true };
+            bool[] updateAfterGlows = new[] { true, false };
+            int patchedSight = 0;
+
+            for (int mIdx = 0; mIdx < sightMethods.Length; mIdx++)
+            {
+                MethodDefinition sm = sightMethods[mIdx];
+                if (HasCallTo(sm, ScriptOptCompatType, "TryGetCachedCanSeePlayer"))
+                    continue;
+
+                Instruction targetCall = null;
+                foreach (Instruction ins in sm.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if ((ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt) &&
+                        mr != null && mr.Name == "CanSeeTarget" && mr.Parameters.Count == 2)
+                    {
+                        targetCall = ins;
+                        break;
+                    }
+                }
+                if (targetCall == null)
+                {
+                    errors.Add("VitaScriptOpt: unexpected IL pattern in PejAiController." + sm.Name + "()");
+                    continue;
+                }
+
+                Repairs.Cleanup.LongBranches(sm.Body);
+                sm.Body.InitLocals = true;
+                var cachedResVar = new VariableDefinition(module.TypeSystem.Boolean);
+                sm.Body.Variables.Add(cachedResVar);
+
+                ILProcessor il = sm.Body.GetILProcessor();
+                Instruction first = sm.Body.Instructions[0];
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(ignoreAngles[mIdx] ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0));
+                il.InsertBefore(first, il.Create(updateAfterGlows[mIdx] ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ldflda, fCurAfterGlow));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAfterGlowTime));
+                il.InsertBefore(first, il.Create(OpCodes.Ldloca, cachedResVar));
+                il.InsertBefore(first, il.Create(OpCodes.Call, tryCachedSightRef));
+                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+                il.InsertBefore(first, il.Create(OpCodes.Ldloc, cachedResVar));
+                il.InsertBefore(first, il.Create(OpCodes.Ret));
+
+                // Record CanSeeTarget() result right after the call.
+                Instruction ldSelf = il.Create(OpCodes.Ldarg_0);
+                Instruction ldIgn = il.Create(ignoreAngles[mIdx] ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+                Instruction callRec = il.Create(OpCodes.Call, recordSightRef);
+                il.InsertAfter(targetCall, ldSelf);
+                il.InsertAfter(ldSelf, ldIgn);
+                il.InsertAfter(ldIgn, callRec);
+
+                changed.Add(sm);
+                sites += 2;
+                patchedSight++;
+            }
+            if (patchedSight > 0)
+                log.Add("VitaScriptOpt: added sight raycast cache to " + patchedSight + " PejAiController.CanSeePlayer methods");
+        }
+
+        // 16c. EnemySFXModulation.Update(): skip when AudioSource is idle or staggered on Vita.
+        TypeDefinition enemySfx = module.GetType("EnemySFXModulation");
+        MethodDefinition enemySfxUpdate = enemySfx != null
+            ? enemySfx.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fEnemySfxSrc = enemySfx != null ? enemySfx.Fields.SingleOrDefault(f => f.Name == "audiosource") : null;
+        if (audioRef == null || enemySfx == null || enemySfxUpdate == null || fEnemySfxSrc == null)
+        {
+            errors.Add("VitaScriptOpt: missing EnemySFXModulation.Update() or audiosource field");
+        }
+        else if (!HasCallTo(enemySfxUpdate, ScriptOptCompatType, "ShouldSkipEnemySfxUpdate"))
+        {
+            var audioSrcType = new TypeReference("UnityEngine", "AudioSource", module, audioRef);
+            var skipSfxRef = new MethodReference("ShouldSkipEnemySfxUpdate", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+            skipSfxRef.Parameters.Add(new ParameterDefinition(enemySfx));
+            skipSfxRef.Parameters.Add(new ParameterDefinition(audioSrcType));
+
+            Repairs.Cleanup.LongBranches(enemySfxUpdate.Body);
+            ILProcessor il = enemySfxUpdate.Body.GetILProcessor();
+            Instruction first = enemySfxUpdate.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fEnemySfxSrc));
+            il.InsertBefore(first, il.Create(OpCodes.Call, skipSfxRef));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            changed.Add(enemySfxUpdate);
+            sites++;
+            log.Add("VitaScriptOpt: added Vita idle/stagger skip to EnemySFXModulation.Update()");
+        }
+
+        // 16f. MonitorScreenController.Update(): skip redundant per-frame UpdateMaterialValues() after initial setup on Vita.
+        TypeDefinition monCtrl = module.GetType("MonitorScreenController");
+        MethodDefinition monUpdate = monCtrl != null
+            ? monCtrl.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fMonPlayed = monCtrl != null ? monCtrl.Fields.SingleOrDefault(f => f.Name == "HasPlayedSoundAlready") : null;
+        FieldDefinition fMonNext = monCtrl != null ? monCtrl.Fields.SingleOrDefault(f => f.Name == "updateNextFrame") : null;
+        if (monCtrl == null || monUpdate == null || fMonPlayed == null || fMonNext == null)
+        {
+            errors.Add("VitaScriptOpt: missing MonitorScreenController.Update() or state fields");
+        }
+        else if (!HasCallTo(monUpdate, ScriptOptCompatType, "ShouldSkipMonitorScreenUpdate"))
+        {
+            var skipMonRef = new MethodReference("ShouldSkipMonitorScreenUpdate", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+            skipMonRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+            skipMonRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+            Repairs.Cleanup.LongBranches(monUpdate.Body);
+            ILProcessor il = monUpdate.Body.GetILProcessor();
+            Instruction first = monUpdate.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fMonPlayed));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fMonNext));
+            il.InsertBefore(first, il.Create(OpCodes.Call, skipMonRef));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            changed.Add(monUpdate);
+            sites++;
+            log.Add("VitaScriptOpt: added Vita post-init skip to MonitorScreenController.Update()");
+        }
+
+        // 16g. AudioManager.Update(): skip redundant Audios pitch loop when soundScale and count are unchanged.
+        TypeDefinition audioMgr = module.GetType("AudioManager");
+        MethodDefinition audioMgrUpdate = audioMgr != null
+            ? audioMgr.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fSoundScale = audioMgr != null ? audioMgr.Fields.SingleOrDefault(f => f.Name == "soundScale") : null;
+        FieldDefinition fAudios = audioMgr != null ? audioMgr.Fields.SingleOrDefault(f => f.Name == "Audios") : null;
+        if (audioMgr == null || audioMgrUpdate == null || fSoundScale == null || fAudios == null)
+        {
+            errors.Add("VitaScriptOpt: missing AudioManager.Update() or soundScale/Audios fields");
+        }
+        else if (!HasCallTo(audioMgrUpdate, ScriptOptCompatType, "ShouldUpdateAudioPitches"))
+        {
+            Instruction loopInit = null;
+            Instruction updateMixersLdarg = null;
+            MethodReference listGetCountRef = null;
+            var insns = audioMgrUpdate.Body.Instructions;
+            for (int i = 0; i < insns.Count; i++)
+            {
+                var mr = insns[i].Operand as MethodReference;
+                if (mr != null && mr.Name == "UpdateMixers" && i > 0 && insns[i - 1].OpCode == OpCodes.Ldarg_0)
+                {
+                    updateMixersLdarg = insns[i - 1];
+                    break;
+                }
+                if (mr != null && mr.Name == "get_Count" && mr.DeclaringType != null &&
+                    mr.DeclaringType.FullName.Contains("AudioSource"))
+                {
+                    listGetCountRef = mr;
+                }
+            }
+            if (updateMixersLdarg != null)
+            {
+                // Find the `ldc.i4.0; stloc` loop initializer immediately preceding the CompareTag/set_pitch loop.
+                int umIdx = insns.IndexOf(updateMixersLdarg);
+                for (int i = umIdx - 1; i >= 2; i--)
+                {
+                    if ((insns[i].OpCode == OpCodes.Br || insns[i].OpCode == OpCodes.Br_S) &&
+                        (insns[i - 1].OpCode == OpCodes.Stloc || insns[i - 1].OpCode == OpCodes.Stloc_S ||
+                         insns[i - 1].OpCode == OpCodes.Stloc_0 || insns[i - 1].OpCode == OpCodes.Stloc_1 ||
+                         insns[i - 1].OpCode == OpCodes.Stloc_2 || insns[i - 1].OpCode == OpCodes.Stloc_3) &&
+                        insns[i - 2].OpCode == OpCodes.Ldc_I4_0)
+                    {
+                        loopInit = insns[i - 2];
+                        break;
+                    }
+                }
+            }
+
+            if (loopInit == null || updateMixersLdarg == null || listGetCountRef == null)
+            {
+                errors.Add("VitaScriptOpt: unexpected IL pattern in AudioManager.Update()");
+            }
+            else
+            {
+                var shouldUpdatePitchRef = new MethodReference("ShouldUpdateAudioPitches", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                shouldUpdatePitchRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                shouldUpdatePitchRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+
+                Repairs.Cleanup.LongBranches(audioMgrUpdate.Body);
+                ILProcessor il = audioMgrUpdate.Body.GetILProcessor();
+
+                // Replace loopInit in-place with guard start so any branches to loopInit enter the guard.
+                Instruction guardStart = il.Create(OpCodes.Ldarg_0);
+                Instruction origLoopInit = il.Create(OpCodes.Ldc_I4_0);
+                foreach (Instruction ins in audioMgrUpdate.Body.Instructions)
+                {
+                    if (ins.Operand == loopInit)
+                        ins.Operand = guardStart;
+                }
+                il.InsertBefore(loopInit, guardStart);
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fSoundScale));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fAudios));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Callvirt, listGetCountRef));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Call, shouldUpdatePitchRef));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Brfalse, updateMixersLdarg));
+                il.InsertBefore(loopInit, origLoopInit);
+                il.Remove(loopInit);
+
+                changed.Add(audioMgrUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: deduplicated AudioManager.Update() pitch loop via ShouldUpdateAudioPitches()");
+            }
+        }
+
+        // 16h. PiotrThis.GetCurrentBone(): assign BonesCache = SkinnedMeshRenderer.bones directly (1 call instead of 2*N+1).
+        TypeDefinition piotrType = module.GetType("PiotrThis");
+        MethodDefinition getCurBone = piotrType != null
+            ? piotrType.Methods.SingleOrDefault(m => m.Name == "GetCurrentBone" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fBonesCache = piotrType != null ? piotrType.Fields.SingleOrDefault(f => f.Name == "BonesCache") : null;
+        FieldDefinition fSmr = piotrType != null ? piotrType.Fields.SingleOrDefault(f => f.Name == "SkinnedMeshRenderer") : null;
+        FieldDefinition fCurBoneIdx = piotrType != null ? piotrType.Fields.SingleOrDefault(f => f.Name == "CurrentBoneIndex") : null;
+        if (piotrType == null || getCurBone == null || fBonesCache == null || fSmr == null || fCurBoneIdx == null)
+        {
+            errors.Add("VitaScriptOpt: missing PiotrThis.GetCurrentBone() or bone cache fields");
+        }
+        else
+        {
+            MethodReference getBonesRef = null;
+            int getBonesCalls = 0;
+            foreach (Instruction ins in getCurBone.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if (mr != null && mr.Name == "get_bones")
+                {
+                    getBonesRef = mr;
+                    getBonesCalls++;
+                }
+            }
+            if (getBonesRef != null && getBonesCalls > 1)
+            {
+                getCurBone.Body.Instructions.Clear();
+                getCurBone.Body.Variables.Clear();
+                getCurBone.Body.ExceptionHandlers.Clear();
+                ILProcessor il = getCurBone.Body.GetILProcessor();
+                Instruction retBone = il.Create(OpCodes.Ldarg_0);
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldfld, fBonesCache));
+                il.Append(il.Create(OpCodes.Brtrue, retBone));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldfld, fSmr));
+                il.Append(il.Create(OpCodes.Callvirt, getBonesRef));
+                il.Append(il.Create(OpCodes.Stfld, fBonesCache));
+                il.Append(retBone);
+                il.Append(il.Create(OpCodes.Ldfld, fBonesCache));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldfld, fCurBoneIdx));
+                il.Append(il.Create(OpCodes.Ldelem_Ref));
+                il.Append(il.Create(OpCodes.Ret));
+                changed.Add(getCurBone);
+                sites++;
+                log.Add("VitaScriptOpt: collapsed PiotrThis.GetCurrentBone() O(N) get_bones() loop to single assignment");
+            }
+        }
+
+        return sites;
+    }
+
+    // =========================================================================
+    // 17. Wave 5 Final-Mile Vita CPU Optimizations
+    // =========================================================================
+    static int PatchWave5CombatScripts(
+        ModuleDefinition module,
+        AssemblyNameReference coreRef,
+        TypeReference scriptOptType,
+        MethodReference enabledRef,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        int sites = 0;
+
+        AssemblyNameReference animRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.AnimationModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference aiRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.AIModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference physRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.PhysicsModule", StringComparison.OrdinalIgnoreCase));
+
+        var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
+        var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
+        var gameObjectType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
+        var vec2Type = new TypeReference("UnityEngine", "Vector2", module, coreRef) { IsValueType = true };
+        var vec3Type = new TypeReference("UnityEngine", "Vector3", module, coreRef) { IsValueType = true };
+        var quatType = new TypeReference("UnityEngine", "Quaternion", module, coreRef) { IsValueType = true };
+        var animCurveType = new TypeReference("UnityEngine", "AnimationCurve", module, coreRef);
+        var getTransformRef = new MethodReference("get_transform", transformType, componentType) { HasThis = true };
+
+        // 17a. PejAiAnimator: reduced-rate 15 Hz staggered Animator stepping + Kill cleanup +
+        //      UpdateBodyRotation transform dirty-guard + GunfightLayerToAimIK curve cache +
+        //      Animator Float/Int/Guard-Bool deduplication.
+        TypeDefinition aiAnim = module.GetType("PejAiAnimator");
+        TypeDefinition aiCtrl = module.GetType("PejAiController");
+        TypeDefinition gunWeaponType = module.GetType("GunPejAiWeapon");
+        if (animRef == null || aiAnim == null || aiCtrl == null || gunWeaponType == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 5 missing PejAiAnimator/PejAiController/GunPejAiWeapon or AnimationModule");
+        }
+        else
+        {
+            var animatorType = new TypeReference("UnityEngine", "Animator", module, animRef);
+
+            MethodDefinition animLate = aiAnim.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0);
+            MethodDefinition animKill = aiAnim.Methods.SingleOrDefault(m => m.Name == "Kill" && m.HasBody && m.Parameters.Count == 1);
+            MethodDefinition animBodyRot = aiAnim.Methods.SingleOrDefault(m => m.Name == "UpdateBodyRotation" && m.HasBody && m.Parameters.Count == 0);
+            MethodDefinition animUpdate = aiAnim.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
+            MethodDefinition animUpdateMove = aiAnim.Methods.SingleOrDefault(m => m.Name == "UpdateMovement" && m.HasBody && m.Parameters.Count == 3);
+            MethodDefinition animSetGuard = aiAnim.Methods.SingleOrDefault(m => m.Name == "set_Guard" && m.HasBody && m.Parameters.Count == 1);
+
+            FieldDefinition fAnimator = aiAnim.Fields.SingleOrDefault(f => f.Name == "animator");
+            FieldDefinition fMind = aiAnim.Fields.SingleOrDefault(f => f.Name == "mind");
+            FieldDefinition fWeapon = aiAnim.Fields.SingleOrDefault(f => f.Name == "weapon");
+            FieldDefinition fToKill = aiAnim.Fields.SingleOrDefault(f => f.Name == "toKill");
+            FieldDefinition fGrabWeight = aiAnim.Fields.SingleOrDefault(f => f.Name == "grabIKWeight");
+            FieldDefinition fGrabDesired = aiAnim.Fields.SingleOrDefault(f => f.Name == "grabIKWeightDesired");
+            FieldDefinition fMeleeWeight = aiAnim.Fields.SingleOrDefault(f => f.Name == "meleeLayerWeight");
+            FieldDefinition fMeleeWepWeight = aiAnim.Fields.SingleOrDefault(f => f.Name == "meleeWeaponLayerWeight");
+            FieldDefinition fUseBodyRot = aiAnim.Fields.SingleOrDefault(f => f.Name == "useBodyRotation");
+            FieldDefinition fAnimAimWeight = aiAnim.Fields.SingleOrDefault(f => f.Name == "animAimIKWeight");
+            FieldDefinition fDeferredBullet = gunWeaponType.Fields.SingleOrDefault(f => f.Name == "deferredBulletSpawn");
+
+            if (animLate == null || animKill == null || animBodyRot == null || animUpdate == null ||
+                animUpdateMove == null || animSetGuard == null ||
+                fAnimator == null || fMind == null || fWeapon == null || fToKill == null ||
+                fGrabWeight == null || fGrabDesired == null || fMeleeWeight == null ||
+                fMeleeWepWeight == null || fUseBodyRot == null || fAnimAimWeight == null || fDeferredBullet == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 5 missing PejAiAnimator methods or fields");
+            }
+            else
+            {
+                if (!HasCallTo(animLate, ScriptOptCompatType, "PrepareEnemyAnimatorLateUpdate"))
+                {
+                    // Find `ldarg.0; ldfld PejAiAnimator::Poser` (bone-posing start right after UpdateBodyRotation).
+                    Instruction poserLoad = null;
+                    foreach (Instruction ins in animLate.Body.Instructions)
+                    {
+                        if (ins.OpCode == OpCodes.Ldfld && ins.Operand is FieldReference &&
+                            ((FieldReference)ins.Operand).Name == "Poser" &&
+                            ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldarg_0)
+                        {
+                            poserLoad = ins.Previous;
+                            break;
+                        }
+                    }
+
+                    // Find AnimationCurve::Evaluate call on GunfightLayerToAimIK.
+                    Instruction evalCall = null;
+                    foreach (Instruction ins in animLate.Body.Instructions)
+                    {
+                        var mr = ins.Operand as MethodReference;
+                        if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                            mr != null && mr.Name == "Evaluate" && mr.DeclaringType != null &&
+                            mr.DeclaringType.FullName == "UnityEngine.AnimationCurve")
+                        {
+                            evalCall = ins;
+                            break;
+                        }
+                    }
+
+                    Instruction retIns = animLate.Body.Instructions[animLate.Body.Instructions.Count - 1];
+                    if (poserLoad == null || retIns.OpCode != OpCodes.Ret)
+                    {
+                        errors.Add("VitaScriptOpt: Wave 5 unexpected IL pattern in PejAiAnimator.LateUpdate()");
+                    }
+                    else
+                    {
+                        var prepRef = new MethodReference("PrepareEnemyAnimatorLateUpdate", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                        prepRef.Parameters.Add(new ParameterDefinition(aiAnim));
+                        prepRef.Parameters.Add(new ParameterDefinition(animatorType));
+                        prepRef.Parameters.Add(new ParameterDefinition(aiCtrl));
+                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+                        Repairs.Cleanup.LongBranches(animLate.Body);
+                        animLate.Body.InitLocals = true;
+                        var steppedVar = new VariableDefinition(module.TypeSystem.Boolean);
+                        animLate.Body.Variables.Add(steppedVar);
+
+                        ILProcessor il = animLate.Body.GetILProcessor();
+                        Instruction first = animLate.Body.Instructions[0];
+                        Instruction notGunLbl = il.Create(OpCodes.Pop);
+                        Instruction afterGunLbl = il.Create(OpCodes.Ldarg_0);
+
+                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAnimator));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fMind));
+                        // deferredBulletSpawn = (weapon is GunPejAiWeapon) ? ((GunPejAiWeapon)weapon).deferredBulletSpawn : false
+                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fWeapon));
+                        il.InsertBefore(first, il.Create(OpCodes.Isinst, gunWeaponType));
+                        il.InsertBefore(first, il.Create(OpCodes.Dup));
+                        il.InsertBefore(first, il.Create(OpCodes.Brfalse, notGunLbl));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fDeferredBullet));
+                        il.InsertBefore(first, il.Create(OpCodes.Br, afterGunLbl));
+                        il.InsertBefore(first, notGunLbl);
+                        il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
+                        il.InsertBefore(first, afterGunLbl);
+                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fToKill));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fGrabWeight));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fGrabDesired));
+                        il.InsertBefore(first, il.Create(OpCodes.Add));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fMeleeWeight));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fMeleeWepWeight));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fUseBodyRot));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAnimAimWeight));
+                        il.InsertBefore(first, il.Create(OpCodes.Call, prepRef));
+                        il.InsertBefore(first, il.Create(OpCodes.Stloc, steppedVar));
+
+                        // After UpdateBodyRotation(), if !steppedVar skip bone posing (Poser, Spine.RotateAround, LookAtIK, WeaponSocketIK, meleeWeaponIK).
+                        // Redirect any branch targeting poserLoad to our check so both toKill branches hit it cleanly.
+                        Instruction checkStepped = il.Create(OpCodes.Ldloc, steppedVar);
+                        foreach (Instruction ins in animLate.Body.Instructions)
+                        {
+                            if (ins.Operand == poserLoad)
+                                ins.Operand = checkStepped;
+                        }
+                        il.InsertBefore(poserLoad, checkStepped);
+                        il.InsertBefore(poserLoad, il.Create(OpCodes.Brfalse, retIns));
+
+                        if (evalCall != null)
+                        {
+                            var evalCachedRef = new MethodReference("EvaluateGunfightAimIKCached", module.TypeSystem.Single, scriptOptType) { HasThis = false };
+                            evalCachedRef.Parameters.Add(new ParameterDefinition(animCurveType));
+                            evalCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                            evalCall.OpCode = OpCodes.Call;
+                            evalCall.Operand = evalCachedRef;
+                        }
+
+                        changed.Add(animLate);
+                        sites += 2;
+                        log.Add("VitaScriptOpt: wired 15 Hz reduced-rate Animator stepping + curve cache in PejAiAnimator.LateUpdate()");
+                    }
+                }
+
+                if (!HasCallTo(animKill, ScriptOptCompatType, "OnEnemyAnimatorKilled"))
+                {
+                    var onKillRef = new MethodReference("OnEnemyAnimatorKilled", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                    onKillRef.Parameters.Add(new ParameterDefinition(aiAnim));
+                    Repairs.Cleanup.LongBranches(animKill.Body);
+                    ILProcessor il = animKill.Body.GetILProcessor();
+                    Instruction first = animKill.Body.Instructions[0];
+                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(first, il.Create(OpCodes.Call, onKillRef));
+                    changed.Add(animKill);
+                    sites++;
+                }
+
+                // Filter PejAiAnimator.Kill() ragdoll GlassBreaker attachments to core bones on Vita.
+                TypeDefinition glassBreakerType = module.GetType("GlassBreaker");
+                if (glassBreakerType != null &&
+                    !HasCallTo(animKill, ScriptOptCompatType, "MaybeAddRagdollGlassBreaker"))
+                {
+                    int replacedGb = 0;
+                    var maybeGbRef = new MethodReference("MaybeAddRagdollGlassBreaker", glassBreakerType, scriptOptType) { HasThis = false };
+                    maybeGbRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+                    foreach (Instruction ins in animKill.Body.Instructions)
+                    {
+                        var gim = ins.Operand as GenericInstanceMethod;
+                        if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                            gim != null && gim.Name == "AddComponent" &&
+                            gim.DeclaringType != null && gim.DeclaringType.FullName == "UnityEngine.GameObject" &&
+                            gim.GenericArguments.Count == 1 &&
+                            gim.GenericArguments[0].FullName == "GlassBreaker")
+                        {
+                            ins.OpCode = OpCodes.Call;
+                            ins.Operand = maybeGbRef;
+                            replacedGb++;
+                        }
+                    }
+                    if (replacedGb > 0)
+                    {
+                        if (!changed.Contains(animKill))
+                            changed.Add(animKill);
+                        sites += replacedGb;
+                        log.Add("VitaScriptOpt: routed " + replacedGb + " ragdoll AddComponent<GlassBreaker>() call in PejAiAnimator.Kill() through MaybeAddRagdollGlassBreaker()");
+                    }
+                }
+
+                // PejAiAnimator.UpdateBodyRotation(): dirty-guard transform position/rotation writes.
+                if (!HasCallTo(animBodyRot, ScriptOptCompatType, "SetEnemyBodyTransformIfChanged"))
+                {
+                    MethodDefinition getBodyPos = aiCtrl.Methods.SingleOrDefault(m => m.Name == "GetBodyPosition" && m.Parameters.Count == 0);
+                    MethodDefinition getBodyRot = aiCtrl.Methods.SingleOrDefault(m => m.Name == "GetBodyRotation" && m.Parameters.Count == 0);
+                    Instruction opNeq = animBodyRot.Body.Instructions.FirstOrDefault(
+                        i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "op_Inequality");
+                    if (getBodyPos != null && getBodyRot != null && opNeq != null)
+                    {
+                        var setBodyTfRef = new MethodReference("SetEnemyBodyTransformIfChanged", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                        setBodyTfRef.Parameters.Add(new ParameterDefinition(transformType));
+                        setBodyTfRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                        setBodyTfRef.Parameters.Add(new ParameterDefinition(quatType));
+
+                        animBodyRot.Body.Instructions.Clear();
+                        animBodyRot.Body.Variables.Clear();
+                        animBodyRot.Body.ExceptionHandlers.Clear();
+                        ILProcessor il = animBodyRot.Body.GetILProcessor();
+                        Instruction done = il.Create(OpCodes.Ret);
+                        il.Append(il.Create(OpCodes.Ldarg_0));
+                        il.Append(il.Create(OpCodes.Ldfld, fMind));
+                        il.Append(il.Create(OpCodes.Ldnull));
+                        il.Append(il.Create(OpCodes.Call, (MethodReference)opNeq.Operand));
+                        il.Append(il.Create(OpCodes.Brfalse, done));
+                        il.Append(il.Create(OpCodes.Ldarg_0));
+                        il.Append(il.Create(OpCodes.Call, getTransformRef));
+                        il.Append(il.Create(OpCodes.Ldarg_0));
+                        il.Append(il.Create(OpCodes.Ldfld, fMind));
+                        il.Append(il.Create(OpCodes.Callvirt, getBodyPos));
+                        il.Append(il.Create(OpCodes.Ldarg_0));
+                        il.Append(il.Create(OpCodes.Ldfld, fMind));
+                        il.Append(il.Create(OpCodes.Callvirt, getBodyRot));
+                        il.Append(il.Create(OpCodes.Call, setBodyTfRef));
+                        il.Append(done);
+                        changed.Add(animBodyRot);
+                        sites++;
+                        log.Add("VitaScriptOpt: added transform dirty-guard to PejAiAnimator.UpdateBodyRotation()");
+                    }
+                }
+
+                // Deduplicate Animator.SetFloat / SetInteger / SetBool in UpdateMovement(), Update(), and set_Guard().
+                var setFloatCachedRef = new MethodReference("SetAnimatorFloatCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                setFloatCachedRef.Parameters.Add(new ParameterDefinition(animatorType));
+                setFloatCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                setFloatCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+                var setIntCachedRef = new MethodReference("SetAnimatorIntCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                setIntCachedRef.Parameters.Add(new ParameterDefinition(animatorType));
+                setIntCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                setIntCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+
+                var setBoolCachedRef = new MethodReference("SetAnimatorBoolCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                setBoolCachedRef.Parameters.Add(new ParameterDefinition(animatorType));
+                setBoolCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                setBoolCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+                int dedupAnimCalls = 0;
+                foreach (MethodDefinition m in new[] { animUpdateMove, animUpdate, animSetGuard })
+                {
+                    bool mod = false;
+                    foreach (Instruction ins in m.Body.Instructions)
+                    {
+                        var mr = ins.Operand as MethodReference;
+                        if ((ins.OpCode != OpCodes.Callvirt && ins.OpCode != OpCodes.Call) ||
+                            mr == null || mr.DeclaringType == null || mr.DeclaringType.FullName != "UnityEngine.Animator" ||
+                            mr.Parameters.Count != 2 || mr.Parameters[0].ParameterType.MetadataType != MetadataType.Int32)
+                            continue;
+                        if (mr.Name == "SetFloat")
+                        {
+                            ins.OpCode = OpCodes.Call;
+                            ins.Operand = setFloatCachedRef;
+                            dedupAnimCalls++;
+                            mod = true;
+                        }
+                        else if (mr.Name == "SetInteger")
+                        {
+                            ins.OpCode = OpCodes.Call;
+                            ins.Operand = setIntCachedRef;
+                            dedupAnimCalls++;
+                            mod = true;
+                        }
+                        else if (mr.Name == "SetBool")
+                        {
+                            ins.OpCode = OpCodes.Call;
+                            ins.Operand = setBoolCachedRef;
+                            dedupAnimCalls++;
+                            mod = true;
+                        }
+                    }
+                    if (mod)
+                        changed.Add(m);
+                }
+                if (dedupAnimCalls > 0)
+                {
+                    sites += dedupAnimCalls;
+                    log.Add("VitaScriptOpt: deduplicated " + dedupAnimCalls + " Animator SetFloat/SetInteger/SetBool calls in PejAiAnimator");
+                }
+            }
+        }
+
+        // 17b. PejAiController: per-frame cached GetCurrentVelocity, cached NavMeshAgent.set_speed,
+        //      and UpdateBodyFocus transform yaw dirty-guard.
+        if (aiRef == null || physRef == null || aiCtrl == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 5 missing AIModule/PhysicsModule/PejAiController");
+        }
+        else
+        {
+            var navAgentType = new TypeReference("UnityEngine.AI", "NavMeshAgent", module, aiRef);
+            var rigidbodyType = new TypeReference("UnityEngine", "Rigidbody", module, physRef);
+
+            MethodDefinition getCurVel = aiCtrl.Methods.SingleOrDefault(m => m.Name == "GetCurrentVelocity" && m.HasBody && m.Parameters.Count == 1);
+            MethodDefinition updateSpeed = aiCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateSpeed" && m.HasBody && m.Parameters.Count == 0);
+            MethodDefinition updateBodyFocus = aiCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateBodyFocus" && m.HasBody && m.Parameters.Count == 0);
+            FieldDefinition fIsBrick = aiCtrl.Fields.SingleOrDefault(f => f.Name == "IsBrick");
+            FieldDefinition fAgent = aiCtrl.Fields.SingleOrDefault(f => f.Name == "_agent");
+            FieldDefinition fRb = aiCtrl.Fields.SingleOrDefault(f => f.Name == "_rigidbody");
+            FieldDefinition fWalkSpeed = aiCtrl.Fields.SingleOrDefault(f => f.Name == "WalkingSpeed");
+            FieldDefinition fBodyRot = aiCtrl.Fields.SingleOrDefault(f => f.Name == "bodyRotation");
+
+            if (getCurVel != null && fIsBrick != null && fAgent != null && fRb != null && fWalkSpeed != null &&
+                !HasCallTo(getCurVel, ScriptOptCompatType, "FastGetCurrentVelocity"))
+            {
+                var fastVelRef = new MethodReference("FastGetCurrentVelocity", vec2Type, scriptOptType) { HasThis = false };
+                fastVelRef.Parameters.Add(new ParameterDefinition(aiCtrl));
+                fastVelRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                fastVelRef.Parameters.Add(new ParameterDefinition(navAgentType));
+                fastVelRef.Parameters.Add(new ParameterDefinition(rigidbodyType));
+                fastVelRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+                getCurVel.Body.Instructions.Clear();
+                getCurVel.Body.Variables.Clear();
+                getCurVel.Body.ExceptionHandlers.Clear();
+                ILProcessor il = getCurVel.Body.GetILProcessor();
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldfld, fIsBrick));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldfld, fAgent));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldfld, fRb));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldfld, fWalkSpeed));
+                il.Append(il.Create(OpCodes.Call, fastVelRef));
+                il.Append(il.Create(OpCodes.Ret));
+                changed.Add(getCurVel);
+                sites++;
+                log.Add("VitaScriptOpt: cached per-frame NavMeshAgent velocity in PejAiController.GetCurrentVelocity()");
+            }
+
+            if (updateSpeed != null && !HasCallTo(updateSpeed, ScriptOptCompatType, "SetAgentSpeedCached"))
+            {
+                var setSpeedRef = new MethodReference("SetAgentSpeedCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                setSpeedRef.Parameters.Add(new ParameterDefinition(navAgentType));
+                setSpeedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+                bool mod = false;
+                foreach (Instruction ins in updateSpeed.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                        mr != null && mr.Name == "set_speed" && mr.DeclaringType != null &&
+                        mr.DeclaringType.FullName == "UnityEngine.AI.NavMeshAgent")
+                    {
+                        ins.OpCode = OpCodes.Call;
+                        ins.Operand = setSpeedRef;
+                        mod = true;
+                    }
+                }
+                if (mod)
+                {
+                    changed.Add(updateSpeed);
+                    sites++;
+                    log.Add("VitaScriptOpt: deduplicated NavMeshAgent.set_speed in PejAiController.UpdateSpeed()");
+                }
+            }
+
+            if (updateBodyFocus != null && fBodyRot != null &&
+                !HasCallTo(updateBodyFocus, ScriptOptCompatType, "SetEnemyRootYawIfChanged"))
+            {
+                // Replace trailing `ldarg.0; call get_transform; ldc.r4 0; ldarg.0; ldfld bodyRotation; ldc.r4 0; call Euler; callvirt set_rotation`
+                Instruction setRotIns = null;
+                foreach (Instruction ins in updateBodyFocus.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                        mr != null && mr.Name == "set_rotation" && mr.DeclaringType != null &&
+                        mr.DeclaringType.FullName == "UnityEngine.Transform")
+                    {
+                        setRotIns = ins;
+                        break;
+                    }
+                }
+                if (setRotIns != null && setRotIns.Previous != null &&
+                    setRotIns.Previous.Operand is MethodReference &&
+                    ((MethodReference)setRotIns.Previous.Operand).Name == "Euler")
+                {
+                    // Walk back 7 instructions from setRotIns to the `ldarg.0` before `call get_transform`.
+                    Instruction eulerCall = setRotIns.Previous;
+                    Instruction ldc0b = eulerCall.Previous;
+                    Instruction ldfldYaw = ldc0b != null ? ldc0b.Previous : null;
+                    Instruction ldThis2 = ldfldYaw != null ? ldfldYaw.Previous : null;
+                    Instruction ldc0a = ldThis2 != null ? ldThis2.Previous : null;
+                    Instruction getTfCall = ldc0a != null ? ldc0a.Previous : null;
+                    Instruction ldThis1 = getTfCall != null ? getTfCall.Previous : null;
+                    if (ldThis1 != null && ldThis1.OpCode == OpCodes.Ldarg_0 &&
+                        ldfldYaw != null && ldfldYaw.OpCode == OpCodes.Ldfld &&
+                        ldfldYaw.Operand is FieldReference && ((FieldReference)ldfldYaw.Operand).Name == "bodyRotation")
+                    {
+                        var setYawRef = new MethodReference("SetEnemyRootYawIfChanged", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                        setYawRef.Parameters.Add(new ParameterDefinition(transformType));
+                        setYawRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+                        Repairs.Cleanup.LongBranches(updateBodyFocus.Body);
+                        ILProcessor il = updateBodyFocus.Body.GetILProcessor();
+                        // Keep ldThis1 (branch target!) and getTfCall, remove ldc0a, ldc0b, eulerCall, replace setRotIns.
+                        il.Remove(ldc0a);
+                        il.Remove(ldc0b);
+                        il.Remove(eulerCall);
+                        setRotIns.OpCode = OpCodes.Call;
+                        setRotIns.Operand = setYawRef;
+                        changed.Add(updateBodyFocus);
+                        sites++;
+                        log.Add("VitaScriptOpt: added yaw dirty-guard to PejAiController.UpdateBodyFocus()");
+                    }
+                }
+            }
+        }
+
+        // 17c. AIEnvironment.PickRandomLocation / PickWorstLocation: Vita lazy NavMesh path fast paths.
+        TypeDefinition aiEnvType = module.GetType("AIEnvironment");
+        TypeDefinition envProbeType = module.GetType("EnvironmentProbe");
+        if (aiEnvType != null && envProbeType != null)
+        {
+            MethodDefinition pickRand = aiEnvType.Methods.SingleOrDefault(m => m.Name == "PickRandomLocation" && m.HasBody && m.Parameters.Count == 2);
+            if (pickRand != null && !HasCallTo(pickRand, ScriptOptCompatType, "FastPickRandomLocation"))
+            {
+                var fastRandRef = new MethodReference("FastPickRandomLocation", vec3Type, scriptOptType) { HasThis = false };
+                fastRandRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                fastRandRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(envProbeType)));
+
+                Repairs.Cleanup.LongBranches(pickRand.Body);
+                ILProcessor il = pickRand.Body.GetILProcessor();
+                Instruction first = pickRand.Body.Instructions[0];
+                il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
+                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
+                il.InsertBefore(first, il.Create(OpCodes.Call, fastRandRef));
+                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                changed.Add(pickRand);
+                sites++;
+                log.Add("VitaScriptOpt: added Vita lazy NavMesh fast path to AIEnvironment.PickRandomLocation()");
+            }
+
+            MethodDefinition pickWorst = aiEnvType.Methods.SingleOrDefault(m => m.Name == "PickWorstLocation" && m.HasBody && m.Parameters.Count == 4);
+            if (pickWorst != null && !HasCallTo(pickWorst, ScriptOptCompatType, "FastPickWorstLocation"))
+            {
+                var fastWorstRef = new MethodReference("FastPickWorstLocation", vec3Type, scriptOptType) { HasThis = false };
+                fastWorstRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                fastWorstRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(envProbeType)));
+                fastWorstRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                fastWorstRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+                Repairs.Cleanup.LongBranches(pickWorst.Body);
+                ILProcessor il = pickWorst.Body.GetILProcessor();
+                Instruction first = pickWorst.Body.Instructions[0];
+                il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
+                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_3));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_S, pickWorst.Parameters[3]));
+                il.InsertBefore(first, il.Create(OpCodes.Call, fastWorstRef));
+                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                changed.Add(pickWorst);
+                sites++;
+                log.Add("VitaScriptOpt: added Vita lazy NavMesh fast path to AIEnvironment.PickWorstLocation()");
+            }
+        }
+
+        // 17d. Centralize PiotrThis.FixedUpdate() into SHReplays.SHReplays.FixedUpdate() +
+        //      O(1) SHMeshMimic lookup cache in PiotrThis.GetMimic().
+        TypeDefinition piotrType = module.GetType("PiotrThis");
+        TypeDefinition shReplaysType = module.GetType("SHReplays.SHReplays");
+        TypeDefinition mimicsMgrType = module.GetType("SHReplays.SHMimicsManager");
+        TypeDefinition meshMimicType = module.GetType("SHReplays.SHMeshMimic");
+        if (piotrType == null || shReplaysType == null || mimicsMgrType == null || meshMimicType == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 5 missing PiotrThis/SHReplays/SHMimicsManager/SHMeshMimic");
+        }
+        else
+        {
+            MethodDefinition piotrOnEnable = piotrType.Methods.SingleOrDefault(m => m.Name == "OnEnable" && m.HasBody && m.Parameters.Count == 0);
+            MethodDefinition piotrFixed = piotrType.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.HasBody && m.Parameters.Count == 0);
+            if (piotrOnEnable != null && piotrFixed != null && !HasCallTo(piotrOnEnable, ScriptOptCompatType, "RegisterActivePiotrFixed"))
+            {
+                var regFixedRef = new MethodReference("RegisterActivePiotrFixed", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                regFixedRef.Parameters.Add(new ParameterDefinition(piotrType));
+                Repairs.Cleanup.LongBranches(piotrOnEnable.Body);
+                ILProcessor il = piotrOnEnable.Body.GetILProcessor();
+                Instruction first = piotrOnEnable.Body.Instructions[0];
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(OpCodes.Call, regFixedRef));
+                changed.Add(piotrOnEnable);
+
+                piotrFixed.Name = "__VitaRemovedFixedUpdate";
+                sites++;
+
+                MethodDefinition replaysFixed = shReplaysType.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.Parameters.Count == 0);
+                if (replaysFixed == null)
+                {
+                    var tickFixedRef = new MethodReference("TickActivePiotrFixedUpdates", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                    replaysFixed = new MethodDefinition(
+                        "FixedUpdate",
+                        MethodAttributes.Private | MethodAttributes.HideBySig,
+                        module.TypeSystem.Void);
+                    ILProcessor ril = replaysFixed.Body.GetILProcessor();
+                    ril.Emit(OpCodes.Call, tickFixedRef);
+                    ril.Emit(OpCodes.Ret);
+                    shReplaysType.Methods.Add(replaysFixed);
+                    changed.Add(replaysFixed);
+                    sites++;
+                }
+                log.Add("VitaScriptOpt: centralized PiotrThis.FixedUpdate() into SHReplays.SHReplays.FixedUpdate()");
+            }
+
+            MethodDefinition getMimic = piotrType.Methods.SingleOrDefault(m => m.Name == "GetMimic" && m.HasBody && m.Parameters.Count == 0);
+            if (getMimic != null && !HasCallTo(getMimic, ScriptOptCompatType, "FastGetMeshMimic"))
+            {
+                Instruction meshMimicCall = null;
+                foreach (Instruction ins in getMimic.Body.Instructions)
+                {
+                    var gim = ins.Operand as GenericInstanceMethod;
+                    if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                        gim != null && gim.Name == "GetMimic" && gim.GenericArguments.Count == 1 &&
+                        gim.GenericArguments[0].FullName == "SHReplays.SHMeshMimic")
+                    {
+                        meshMimicCall = ins;
+                        break;
+                    }
+                }
+                if (meshMimicCall != null)
+                {
+                    var fastMeshRef = new MethodReference("FastGetMeshMimic", meshMimicType, scriptOptType) { HasThis = false };
+                    fastMeshRef.Parameters.Add(new ParameterDefinition(mimicsMgrType));
+                    fastMeshRef.Parameters.Add(new ParameterDefinition(piotrType));
+                    meshMimicCall.OpCode = OpCodes.Call;
+                    meshMimicCall.Operand = fastMeshRef;
+                    changed.Add(getMimic);
+                    sites++;
+                    log.Add("VitaScriptOpt: added O(1) SHMeshMimic cache to PiotrThis.GetMimic()");
+                }
+            }
+        }
+
+        // 17e. GunPickup.ShatterInternal(): disable shard PiotrThis components BEFORE shatteredInstance.SetActive(true)
+        //      on Vita when debris shard recording is off (eliminates f273 4.0ms PiotrThis.OnEnable spike).
+        TypeDefinition gunPickup = module.GetType("GunPickup");
+        MethodDefinition shatterInt = gunPickup != null
+            ? gunPickup.Methods.SingleOrDefault(m => m.Name == "ShatterInternal" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        FieldDefinition fShatteredInst = gunPickup != null ? gunPickup.Fields.SingleOrDefault(f => f.Name == "shatteredInstance") : null;
+        if (shatterInt != null && fShatteredInst != null &&
+            !HasCallTo(shatterInt, ScriptOptCompatType, "PrepareGunShatterBeforeActivate"))
+        {
+            Instruction setActiveTrue = null;
+            foreach (Instruction ins in shatterInt.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if (ins.OpCode == OpCodes.Callvirt && mr != null &&
+                    mr.FullName == "System.Void UnityEngine.GameObject::SetActive(System.Boolean)" &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldc_I4_1 &&
+                    ins.Previous.Previous != null && ins.Previous.Previous.OpCode == OpCodes.Ldfld &&
+                    ins.Previous.Previous.Operand is FieldReference &&
+                    ((FieldReference)ins.Previous.Previous.Operand).Name == "shatteredInstance" &&
+                    ins.Previous.Previous.Previous != null && ins.Previous.Previous.Previous.OpCode == OpCodes.Ldarg_0)
+                {
+                    setActiveTrue = ins;
+                    break;
+                }
+            }
+            if (setActiveTrue != null)
+            {
+                var prepShatterRef = new MethodReference("PrepareGunShatterBeforeActivate", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                prepShatterRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+                Repairs.Cleanup.LongBranches(shatterInt.Body);
+                ILProcessor il = shatterInt.Body.GetILProcessor();
+                Instruction targetStart = setActiveTrue.Previous.Previous.Previous;
+                il.InsertBefore(targetStart, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(targetStart, il.Create(OpCodes.Ldfld, fShatteredInst));
+                il.InsertBefore(targetStart, il.Create(OpCodes.Call, prepShatterRef));
+                changed.Add(shatterInt);
+                sites++;
+                log.Add("VitaScriptOpt: suppressed wasted shard PiotrThis.OnEnable before GunPickup.ShatterInternal() SetActive(true)");
+            }
+        }
+
+        // 17f. RendererWrapper.Init(): reuse V0 (sharedMaterials[]) instead of calling get_sharedMaterials() 3 times.
+        TypeDefinition rwType = module.GetType("RendererWrapper");
+        MethodDefinition rwInit = rwType != null
+            ? rwType.Methods.SingleOrDefault(m => m.Name == "Init" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (rwInit != null && rwInit.Body.Variables.Count >= 1 &&
+            rwInit.Body.Variables[0].VariableType.FullName == "UnityEngine.Material[]")
+        {
+            var redundantCalls = new List<Instruction>();
+            int seen = 0;
+            foreach (Instruction ins in rwInit.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if (ins.OpCode == OpCodes.Callvirt && mr != null && mr.Name == "get_sharedMaterials")
+                {
+                    seen++;
+                    if (seen > 1 && ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldfld &&
+                        ins.Previous.Previous != null && ins.Previous.Previous.OpCode == OpCodes.Ldarg_0)
+                    {
+                        redundantCalls.Add(ins);
+                    }
+                }
+            }
+            if (redundantCalls.Count > 0)
+            {
+                Repairs.Cleanup.LongBranches(rwInit.Body);
+                ILProcessor il = rwInit.Body.GetILProcessor();
+                foreach (Instruction callIns in redundantCalls)
+                {
+                    Instruction ldfld = callIns.Previous;
+                    Instruction ldarg0 = ldfld.Previous;
+                    // Replace ldarg0 in-place with ldloc.0 so branch targets stay valid, then remove ldfld & callvirt.
+                    ldarg0.OpCode = OpCodes.Ldloc_0;
+                    ldarg0.Operand = null;
+                    il.Remove(ldfld);
+                    il.Remove(callIns);
+                }
+                changed.Add(rwInit);
+                sites += redundantCalls.Count;
+                log.Add("VitaScriptOpt: eliminated " + redundantCalls.Count + " redundant get_sharedMaterials() calls in RendererWrapper.Init()");
+            }
+        }
+
+        // 17g. PejAiTarget.Update(): single-read fast path (PejAiLookAtTarget + AimTarget).
+        TypeDefinition aiTargetType = module.GetType("PejAiTarget");
+        MethodDefinition aiTargetUpdate = aiTargetType != null
+            ? aiTargetType.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (aiTargetType != null && aiTargetUpdate != null &&
+            !HasCallTo(aiTargetUpdate, ScriptOptCompatType, "FastPejAiTargetUpdate"))
+        {
+            FieldDefinition fTargetPos = aiTargetType.Fields.SingleOrDefault(f => f.Name == "TargetPosition");
+            FieldDefinition fPrevPivot = aiTargetType.Fields.SingleOrDefault(f => f.Name == "prevPivotExists");
+            FieldDefinition fInSight = aiTargetType.Fields.SingleOrDefault(f => f.Name == "isTargetInSight");
+            MethodDefinition mOnCorrect = aiTargetType.Methods.SingleOrDefault(m => m.Name == "OnTargetPositionCorrect" && m.Parameters.Count == 1);
+            MethodDefinition mCorrectPos = aiTargetType.Methods.SingleOrDefault(m => m.Name == "CorrectPosition" && m.Parameters.Count == 0);
+            if (fTargetPos != null && fPrevPivot != null && fInSight != null && mOnCorrect != null && mCorrectPos != null)
+            {
+                var fastTargetRef = new MethodReference("FastPejAiTargetUpdate", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                fastTargetRef.Parameters.Add(new ParameterDefinition(aiTargetType));
+                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(vec3Type)));
+                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Single)));
+                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+
+                aiTargetUpdate.Body.Instructions.Clear();
+                aiTargetUpdate.Body.Variables.Clear();
+                aiTargetUpdate.Body.ExceptionHandlers.Clear();
+                aiTargetUpdate.Body.InitLocals = true;
+                var vCallOnCorrect = new VariableDefinition(module.TypeSystem.Boolean);
+                var vCorrectAngle = new VariableDefinition(module.TypeSystem.Single);
+                var vCallCorrectPos = new VariableDefinition(module.TypeSystem.Boolean);
+                aiTargetUpdate.Body.Variables.Add(vCallOnCorrect);
+                aiTargetUpdate.Body.Variables.Add(vCorrectAngle);
+                aiTargetUpdate.Body.Variables.Add(vCallCorrectPos);
+
+                ILProcessor il = aiTargetUpdate.Body.GetILProcessor();
+                Instruction checkPos = il.Create(OpCodes.Ldloc, vCallCorrectPos);
+                Instruction done = il.Create(OpCodes.Ret);
+
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldflda, fTargetPos));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldflda, fPrevPivot));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldflda, fInSight));
+                il.Append(il.Create(OpCodes.Ldloca, vCallOnCorrect));
+                il.Append(il.Create(OpCodes.Ldloca, vCorrectAngle));
+                il.Append(il.Create(OpCodes.Ldloca, vCallCorrectPos));
+                il.Append(il.Create(OpCodes.Call, fastTargetRef));
+                il.Append(il.Create(OpCodes.Ldloc, vCallOnCorrect));
+                il.Append(il.Create(OpCodes.Brfalse, checkPos));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Ldloc, vCorrectAngle));
+                il.Append(il.Create(OpCodes.Callvirt, mOnCorrect));
+                il.Append(checkPos);
+                il.Append(il.Create(OpCodes.Brfalse, done));
+                il.Append(il.Create(OpCodes.Ldarg_0));
+                il.Append(il.Create(OpCodes.Callvirt, mCorrectPos));
+                il.Append(done);
+                changed.Add(aiTargetUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: replaced PejAiTarget.Update() with single-read FastPejAiTargetUpdate()");
+            }
+        }
+
+        // 17h. PejAiBody.Update(): skip redundant 11-renderer MaterialWrapper.Reset() loop once clean.
+        TypeDefinition aiBodyType = module.GetType("PejAiBody");
+        MethodDefinition aiBodyUpdate = aiBodyType != null
+            ? aiBodyType.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (aiBodyType != null && aiBodyUpdate != null &&
+            !HasCallTo(aiBodyUpdate, ScriptOptCompatType, "ShouldSkipPejAiBodyCleanReset"))
+        {
+            FieldDefinition fPickupInt = aiBodyType.Fields.SingleOrDefault(f => f.Name == "pickupEffectIntensity");
+            FieldDefinition fHotInt = aiBodyType.Fields.SingleOrDefault(f => f.Name == "hotswitchEffectIntensity");
+            FieldDefinition fSpawnFx = aiBodyType.Fields.SingleOrDefault(f => f.Name == "enemySpawnEffect");
+            FieldDefinition fMatSwitch = aiBodyType.Fields.SingleOrDefault(f => f.Name == "materialSwitchManager");
+            TypeDefinition spawnFxType = module.GetType("EnemySpawnEffect");
+            TypeDefinition matSwitchType = module.GetType("MaterialSwitchEffectManager");
+            FieldDefinition fSpawnCount = spawnFxType != null ? spawnFxType.Fields.SingleOrDefault(f => f.Name == "SpawnEffectsCount") : null;
+            FieldDefinition fIsSwitch = matSwitchType != null ? matSwitchType.Fields.SingleOrDefault(f => f.Name == "IsSwitchingEffect") : null;
+
+            Instruction loopInit = null;
+            Instruction afterLoop = null;
+            foreach (Instruction ins in aiBodyUpdate.Body.Instructions)
+            {
+                if (loopInit == null && ins.OpCode == OpCodes.Ldc_I4_0 &&
+                    ins.Next != null && ins.Next.OpCode == OpCodes.Stloc_0)
+                {
+                    loopInit = ins;
+                }
+                var mr = ins.Operand as MethodReference;
+                if (afterLoop == null && mr != null && mr.Name == "AvailablePickupEffectFadeOut" &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldarg_0)
+                {
+                    afterLoop = ins.Previous;
+                }
+            }
+
+            if (fPickupInt != null && fHotInt != null && fSpawnFx != null && fMatSwitch != null &&
+                fSpawnCount != null && fIsSwitch != null && loopInit != null && afterLoop != null)
+            {
+                var skipBodyRef = new MethodReference("ShouldSkipPejAiBodyCleanReset", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                skipBodyRef.Parameters.Add(new ParameterDefinition(aiBodyType));
+                skipBodyRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+                Repairs.Cleanup.LongBranches(aiBodyUpdate.Body);
+                aiBodyUpdate.Body.InitLocals = true;
+                var vHasFx = new VariableDefinition(module.TypeSystem.Boolean);
+                aiBodyUpdate.Body.Variables.Add(vHasFx);
+
+                ILProcessor il = aiBodyUpdate.Body.GetILProcessor();
+                Instruction setActive = il.Create(OpCodes.Ldc_I4_1);
+                Instruction callSkip = il.Create(OpCodes.Ldarg_0);
+                Instruction chkSpawn = il.Create(OpCodes.Ldarg_0);
+                Instruction chkSwitch = il.Create(OpCodes.Ldarg_0);
+
+                // hasFx = false;
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldc_I4_0));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Stloc, vHasFx));
+                // if (pickupEffectIntensity > 0f || hotswitchEffectIntensity > 0f) hasFx = true;
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fPickupInt));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldc_R4, 0f));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Bgt, setActive));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fHotInt));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldc_R4, 0f));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Bgt, setActive));
+                // if (enemySpawnEffect != null && enemySpawnEffect.SpawnEffectsCount > 0) hasFx = true;
+                il.InsertBefore(loopInit, chkSpawn);
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fSpawnFx));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Dup));
+                Instruction popToSwitch = il.Create(OpCodes.Pop);
+                il.InsertBefore(loopInit, il.Create(OpCodes.Brfalse, popToSwitch));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fSpawnCount));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldc_I4_0));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Bgt, setActive));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Br, chkSwitch));
+                il.InsertBefore(loopInit, popToSwitch);
+                // if (materialSwitchManager != null && materialSwitchManager.IsSwitchingEffect) hasFx = true;
+                il.InsertBefore(loopInit, chkSwitch);
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fMatSwitch));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Dup));
+                Instruction popToCall = il.Create(OpCodes.Pop);
+                il.InsertBefore(loopInit, il.Create(OpCodes.Brfalse, popToCall));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fIsSwitch));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Brtrue, setActive));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Br, callSkip));
+                il.InsertBefore(loopInit, popToCall);
+                il.InsertBefore(loopInit, il.Create(OpCodes.Br, callSkip));
+                il.InsertBefore(loopInit, setActive);
+                il.InsertBefore(loopInit, il.Create(OpCodes.Stloc, vHasFx));
+                // if (ShouldSkipPejAiBodyCleanReset(this, hasFx)) goto afterLoop;
+                il.InsertBefore(loopInit, callSkip);
+                il.InsertBefore(loopInit, il.Create(OpCodes.Ldloc, vHasFx));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Call, skipBodyRef));
+                il.InsertBefore(loopInit, il.Create(OpCodes.Brtrue, afterLoop));
+
+                changed.Add(aiBodyUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: added clean-material loop skip to PejAiBody.Update()");
+            }
+        }
+
+        // 17i. Throttle simultaneous collision AudioManager.PlaySound bursts on Vita and
+        //      skip redundant second AudioSource.Play() in AudioManager.PlaySound().
+        var colSoundTargets = new[]
+        {
+            new { TypeName = "PlaySoundOnCollision", MethodName = "OnCollisionEnter" },
+            new { TypeName = "PejAiBodyPart", MethodName = "OnCollisionEnter" },
+        };
+        int colSoundSites = 0;
+        foreach (var target in colSoundTargets)
+        {
+            TypeDefinition td = module.GetType(target.TypeName);
+            MethodDefinition md = td != null
+                ? td.Methods.SingleOrDefault(m => m.Name == target.MethodName && m.HasBody)
+                : null;
+            if (md == null || HasCallTo(md, ScriptOptCompatType, "PlayCollisionSoundThrottled"))
+                continue;
+            bool mod = false;
+            foreach (Instruction ins in md.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                    mr != null && mr.Name == "PlaySound" &&
+                    mr.DeclaringType != null && mr.DeclaringType.FullName == "AudioManager" &&
+                    mr.Parameters.Count == 4 &&
+                    mr.Parameters[0].ParameterType.FullName == "UnityEngine.GameObject" &&
+                    mr.Parameters[1].ParameterType.FullName == "UnityEngine.Vector3")
+                {
+                    var throttledRef = new MethodReference("PlayCollisionSoundThrottled", mr.ReturnType, scriptOptType) { HasThis = false };
+                    throttledRef.Parameters.Add(new ParameterDefinition(mr.DeclaringType));
+                    throttledRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+                    throttledRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                    throttledRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                    throttledRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                    ins.OpCode = OpCodes.Call;
+                    ins.Operand = throttledRef;
+                    colSoundSites++;
+                    mod = true;
+                }
+            }
+            if (mod)
+                changed.Add(md);
+        }
+        if (colSoundSites > 0)
+        {
+            sites += colSoundSites;
+            log.Add("VitaScriptOpt: throttled " + colSoundSites + " collision AudioManager.PlaySound bursts via PlayCollisionSoundThrottled()");
+        }
+
+        TypeDefinition audioMgrType = module.GetType("AudioManager");
+        MethodDefinition audioPlaySound = audioMgrType != null
+            ? audioMgrType.Methods.SingleOrDefault(m => m.Name == "PlaySound" && m.HasBody && m.Parameters.Count == 4 &&
+                m.Parameters[0].ParameterType.FullName == "UnityEngine.GameObject")
+            : null;
+        if (audioPlaySound != null && !HasCallTo(audioPlaySound, ScriptOptCompatType, "PlayAudioSourceIfNotPlaying"))
+        {
+            bool mod = false;
+            foreach (Instruction ins in audioPlaySound.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                    mr != null && mr.Name == "Play" && mr.Parameters.Count == 0 &&
+                    mr.DeclaringType != null && mr.DeclaringType.FullName == "UnityEngine.AudioSource")
+                {
+                    var playIfRef = new MethodReference("PlayAudioSourceIfNotPlaying", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                    playIfRef.Parameters.Add(new ParameterDefinition(mr.DeclaringType));
+                    ins.OpCode = OpCodes.Call;
+                    ins.Operand = playIfRef;
+                    mod = true;
+                    sites++;
+                }
+            }
+            if (mod)
+            {
+                changed.Add(audioPlaySound);
+                log.Add("VitaScriptOpt: skipped duplicate AudioSource.Play() in AudioManager.PlaySound()");
+            }
         }
 
         return sites;

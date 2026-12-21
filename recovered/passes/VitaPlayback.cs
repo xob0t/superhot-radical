@@ -310,6 +310,51 @@ static class VitaPlayback
                 changed.Add(prepScene);
                 count += 2;
             }
+
+            // During PreprareSceneForPlayback(), all live PiotrThis objects are deactivated solely
+            // to hand off the screen to replay mimics at t=T_end. Skipping the redundant final
+            // keyframe write in SHMimicObject.Release() avoids ~10 ms of PiotrThis.OnDisable work
+            // AND preserves VitaPlayback's pre-snapshotted timeline arrays (zero-copy handoff).
+            var releaseMethod = leaf.Methods.SingleOrDefault(
+                m => m.Name == "Release" && m.HasBody && m.Parameters.Count == 1);
+            if (releaseMethod != null)
+            {
+                var beginPrep = Hook(compat, "BeginPlaybackScenePrep", ts.Void);
+                var endPrep = Hook(compat, "EndPlaybackScenePrep", ts.Void);
+                var skipRel = Hook(compat, "ShouldSkipReleaseRecord", ts.Boolean);
+
+                Repairs.Cleanup.LongBranches(prepScene.Body);
+                var psIl = prepScene.Body.GetILProcessor();
+                var psFirst = prepScene.Body.Instructions[0];
+                psIl.InsertBefore(psFirst, psIl.Create(OpCodes.Call, beginPrep));
+                var psRets = prepScene.Body.Instructions.Where(i => i.OpCode == OpCodes.Ret).ToList();
+                foreach (var r in psRets)
+                    psIl.InsertBefore(r, psIl.Create(OpCodes.Call, endPrep));
+                if (!changed.Contains(prepScene))
+                    changed.Add(prepScene);
+
+                Instruction afterAcquire = null;
+                foreach (var ins in releaseMethod.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if ((ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt) &&
+                        mr != null && mr.Name == "set_IsAcquired")
+                    {
+                        afterAcquire = ins.Next;
+                        break;
+                    }
+                }
+                if (afterAcquire != null)
+                {
+                    Repairs.Cleanup.LongBranches(releaseMethod.Body);
+                    var rIl = releaseMethod.Body.GetILProcessor();
+                    rIl.InsertBefore(afterAcquire, rIl.Create(OpCodes.Call, skipRel));
+                    rIl.InsertBefore(afterAcquire, rIl.Create(OpCodes.Brfalse, afterAcquire));
+                    rIl.InsertBefore(afterAcquire, rIl.Create(OpCodes.Ret));
+                    changed.Add(releaseMethod);
+                    count += 2;
+                }
+            }
         }
 
         var cleanupAi = aiManager.Methods.SingleOrDefault(m => m.Name == "CleanupAllEnemies" && m.HasBody);

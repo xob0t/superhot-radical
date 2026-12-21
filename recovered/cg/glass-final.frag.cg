@@ -1,5 +1,5 @@
 // Cleanroom XULM/FINAL Glass XULM 2.5 single-pass FP16 fragment program for PS Vita GXM.
-// Pure FP16 Fresnel + streak reflection with zero rsqrt/pow.
+// Pure FP16 cool sky-cyan Fresnel + crisp icy-white diagonal streak with zero rsqrt/pow.
 #ifdef HAS__ReflectionPower
 uniform float _ReflectionPower;
 #else
@@ -20,6 +20,16 @@ uniform float _BlikPower;
 #else
 #define _BlikPower 0.5
 #endif
+#ifdef HAS__HDRPhase
+uniform float _HDRPhase;
+#else
+#define _HDRPhase 0.0
+#endif
+#ifdef HAS__GlobalRegularPassPower
+uniform float _GlobalRegularPassPower;
+#else
+#define _GlobalRegularPassPower 1.0
+#endif
 
 half4 main(half4 wnormal : TEXCOORD0, half4 v_in : TEXCOORD1) : COLOR {
     half3 n = wnormal.xyz;
@@ -29,16 +39,20 @@ half4 main(half4 wnormal : TEXCOORD0, half4 v_in : TEXCOORD1) : COLOR {
 
     half2 rxy = (half(2.0) * ndv_raw) * n.xy - v.xy;
     half f1 = half(1.0) - ndotv;
-    half fresnel = f1 * f1 * f1;
-    half s = saturate(abs(rxy.x * half(0.6) + rxy.y * half(0.8)));
+    half fresnel = f1 * f1;
+    half s = dot(rxy, half2(0.6, 0.8));
     half s2 = s * s;
     half s4 = s2 * s2;
     half streak = s4 * s4;
 
-    half base_refl = saturate((half)_DefaultReflectionPower) * half(0.18);
-    half fres_gain = saturate((half)max(_ReflectionPower, _RimPower)) * half(0.45);
-    half strk_gain = saturate((half)_BlikPower) * half(0.55);
+    half base_refl = saturate((half)_DefaultReflectionPower) * half(0.14);
+    half sky_gain = saturate((half)max(_ReflectionPower, _RimPower) * half(0.35)) * half(0.28);
+    half strk_gain = saturate((half)_BlikPower) * half(0.50);
+    half sky_refl = base_refl + sky_gain * (half(0.65) + half(0.35) * rxy.y + fresnel);
+    half strk_refl = streak * strk_gain;
+    half3 flash = half3(0.90, 0.96, 1.0) * ((half)_HDRPhase * half(4.0));
+    half scale = (half)_GlobalRegularPassPower;
 
-    half refl = base_refl + fresnel * fres_gain + streak * strk_gain;
-    return half4(half3(0.88, 0.94, 1.0) * refl, saturate(refl));
+    half3 rgb = (half3(0.46, 0.90, 1.0) * sky_refl + half3(0.94, 0.98, 1.0) * strk_refl + flash) * scale;
+    return half4(rgb, saturate(sky_refl + strk_refl));
 }

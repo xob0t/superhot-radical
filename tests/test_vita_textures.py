@@ -25,10 +25,10 @@ class VitaTextureRuleTests(unittest.TestCase):
     def test_lightmaps_halved_in_dxt5(self):
         opaque = np.full((8, 8, 4), 255, dtype=np.uint8)
         fmt, w, h, mips, why = bvt.decide("Lightmap-0_comp_light", 2048, 2048, 12, 12, 1, opaque)
-        self.assertEqual((fmt, w, h, mips, why), ("DXT5", 1024, 1024, 11, "lightmap-cap"))
-
-        fmt, w, h, mips, why = bvt.decide("Lightmap-3_comp_dir", 2048, 2048, 12, 12, 1, opaque, lightmap_cap=512)
         self.assertEqual((fmt, w, h, mips, why), ("DXT5", 512, 512, 10, "lightmap-cap"))
+
+        fmt, w, h, mips, why = bvt.decide("Lightmap-3_comp_dir", 2048, 2048, 12, 12, 1, opaque, lightmap_cap=1024)
+        self.assertEqual((fmt, w, h, mips, why), ("DXT5", 1024, 1024, 11, "lightmap-cap"))
 
     def test_normal_maps_preserve_dxt5_and_cap_1024(self):
         opaque = np.full((8, 8, 4), 255, dtype=np.uint8)
