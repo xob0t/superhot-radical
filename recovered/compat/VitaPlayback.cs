@@ -24,6 +24,7 @@ namespace SHCompat
         static readonly HashSet<int> mimicWrapperIds = new HashSet<int>();
         static readonly List<RendererWrapper> mimicWrappers = new List<RendererWrapper>();
         static bool releasingMimicWrappers;
+        static bool inPlaybackScenePrep;
         static SHMimicsManager sourceManager;
         static int scene = int.MinValue, frame = -1;
         static int stage;
@@ -614,6 +615,21 @@ namespace SHCompat
 
         // --- Live registries replacing FindObjectsOfType scans during replay setup ---
 
+        public static void BeginPlaybackScenePrep()
+        {
+            inPlaybackScenePrep = true;
+        }
+
+        public static void EndPlaybackScenePrep()
+        {
+            inPlaybackScenePrep = false;
+        }
+
+        public static bool ShouldSkipReleaseRecord()
+        {
+            return inPlaybackScenePrep && VitaPostFX.Enabled();
+        }
+
         public static void RegisterPiotr(PiotrThis p)
         {
             if (p == null) return;
@@ -776,6 +792,7 @@ namespace SHCompat
             frame = -1;
             cleanupFrame = -1;
             cleanupSlot = 0;
+            inPlaybackScenePrep = false;
         }
 
         public static void ClearAll()

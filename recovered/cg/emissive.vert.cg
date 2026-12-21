@@ -1,0 +1,31 @@
+// Cleanroom XULM/Emissive, Fallback Emission & Police beacon vertex program for PS Vita GXM.
+// Passes linear clip-space view depth (c.w) so emissive.frag.cg can apply atmospheric fog cleanly
+// to distant lanterns and lights with zero extra vertex uniforms.
+#ifdef HAS_glstate_matrix_mvp
+uniform float4 glstate_matrix_mvp[4];
+#else
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#endif
+
+void main(float3 position : POSITION,
+          out float4 o_position : POSITION,
+          out float2 o_depth : TEXCOORD0) {
+#ifdef HAS_glstate_matrix_mvp
+    float4 c = glstate_matrix_mvp[0] * position.x;
+    c = glstate_matrix_mvp[1] * position.y + c;
+    c = glstate_matrix_mvp[2] * position.z + c;
+    c = c + glstate_matrix_mvp[3];
+#else
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+#endif
+    o_position = c;
+    o_depth = float2(c.w, 0.0);
+}

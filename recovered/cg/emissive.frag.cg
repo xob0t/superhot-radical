@@ -1,4 +1,5 @@
 // Cleanroom XULM/Emissive, Fallback Emission & Police beacon fragment program for PS Vita GXM.
+// Respects per-material _UseFog + scene _LocalFogColor so distant emissive lanterns blend into fog.
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
@@ -12,13 +13,35 @@ uniform float _HDRscale;
 #ifdef HAS__Time
 uniform float4 _Time;
 #endif
+#ifdef HAS__UseFog
+uniform float _UseFog;
+#endif
+#ifdef HAS__LocalShowFog
+uniform float _LocalShowFog;
+#endif
+#ifdef HAS__LocalFogColor
+uniform float4 _LocalFogColor;
+#endif
+#ifdef HAS__LocalFogScale
+uniform float _LocalFogScale;
+#endif
+#ifdef HAS__LocalFogPower
+uniform float _LocalFogPower;
+#endif
 
-half4 main() : COLOR {
+half4 main(float2 depth : TEXCOORD0) : COLOR {
     half scale = max((half)_HDRscale, half(1.0));
 #if defined(HAS__Time) && !defined(HAS__HDRscale)
     half pulse = (half)(0.75 + 0.25 * sin(_Time.y * 8.0));
-    return half4((half3)_Color.rgb * pulse, (half)_Color.a);
+    half3 col = (half3)_Color.rgb * pulse;
 #else
-    return half4((half3)_Color.rgb * scale, (half)_Color.a);
+    half3 col = (half3)_Color.rgb * scale;
 #endif
+#if defined(HAS__UseFog) && defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor) && defined(HAS__LocalFogScale) && defined(HAS__LocalFogPower)
+    half fog_on = saturate((half)abs(_UseFog) * half(1000.0)) * saturate((half)abs(_LocalShowFog) * half(1000.0));
+    half ft = saturate((half)(depth.x / max(_LocalFogScale, 1e-3)));
+    half fw = saturate((ft * (half(0.35) + half(0.65) * ft)) * max((half)_LocalFogPower, half(0.0)) * fog_on);
+    col = lerp(col, (half3)_LocalFogColor.rgb, fw);
+#endif
+    return half4(saturate(col), (half)_Color.a);
 }

@@ -77,6 +77,12 @@ uniform float _GlobalScale;
 #ifdef HAS__LightColor0
 uniform float4 _LightColor0;
 #endif
+#ifdef HAS__StripePower
+uniform float _StripePower;
+#endif
+#ifdef HAS__GlobalCrystalStripesPower
+uniform float _GlobalCrystalStripesPower;
+#endif
 
 half4 main(float2 uv0 : TEXCOORD0,
            half4 wnormal_fbase : TEXCOORD1,
@@ -90,10 +96,11 @@ half4 main(float2 uv0 : TEXCOORD0,
 
     half s2 = ndh * ndh;
     half s4 = s2 * s2;
-    // Tight highlights leave room for the diffuse facets on the LDR target.
-    // The material supplies a separate, warmer colour for the narrow lobe.
+    // Tight glossy crystal lobes (ndh^32 primary, ndh^64 core) keep highlights crisp
+    // on sharp bevels without turning broad chest triangles into flat blobs.
     half s8 = s4 * s4;
-    half spec_s = s8 * s8;
+    half s16 = s8 * s8;
+    half spec_s = s16 * s16;
     half f1 = half(1.0) - ndv;
     half rim_s = f1 * f1 * f1;
 
@@ -116,19 +123,39 @@ half4 main(float2 uv0 : TEXCOORD0,
     half diff_gain = max((half)_AlbedoPower, half(0.15)) * max((half)_ReceivedLightPower, half(0.35));
     half3 diff_tint = color_tint * (lcol * (diff_gain * gscale));
     half3 const_add = ((half3)_EmissionColor.rgb + half3(0.22, 0.22, 0.22) * saturate((half)_Focus)) * gscale;
-    half3 spec_col = (half3)_SpecColor.rgb * (gscale * max((half)_SpecularPower, half(0.0)));
-    half3 super_col = (half3)_SuperSpecColor.rgb * (gscale * max((half)_SuperSpecularPower, half(0.0)));
-    half3 rim_col = (half3)_PrimaryRimColor.rgb * (saturate((half)_RimPower) * gscale);
-    half refl_gain = saturate((half)_ReflectionPower) * (half(0.65) * gscale);
-    half3 env_base = (color_tint * half(0.45)) * refl_gain;
-    half3 env_sky = (half3(0.95, 0.96, 1.0) * half(0.55)) * refl_gain;
+    // Attenuate HDR specular multipliers for LDR and blend narrow core toward warm incandescent white.
+    half3 spec_col = (half3)_SpecColor.rgb * (gscale * max((half)_SpecularPower, half(0.0)) * half(0.55));
+    half3 super_raw = (half3)_SuperSpecColor.rgb * (gscale * max((half)_SuperSpecularPower, half(0.0)) * half(0.75));
+    half3 super_col = lerp(super_raw, half3(1.0, 0.90, 0.80) * max(super_raw.r, max(super_raw.g, super_raw.b)), half(0.45));
+    half3 rim_col = (half3)_PrimaryRimColor.rgb * (saturate((half)_RimPower) * (half(0.75) * gscale));
+    half refl_gain = saturate((half)_ReflectionPower) * (half(0.48) * gscale);
+    half3 env_base = (color_tint * half(0.55)) * refl_gain;
+    // Sleek cool-cyan studio reflection keeps dark obsidian bottles/weapons glossy, not washed-out gray.
+    half3 env_sky = (half3(0.48, 0.74, 0.90) * half(0.22)) * refl_gain;
     half clamp_cap = (_FinalValueClamp > 0.01) ? (half)_FinalValueClamp : half(65504.0);
+#if defined(HAS__StripePower) && defined(HAS__GlobalCrystalStripesPower)
+    half stripe_gain = saturate((half)_StripePower * (half)_GlobalCrystalStripesPower) * half(0.09);
+#else
+    const half stripe_gain = half(0.0);
+#endif
 
-    half facet = wnormal_fbase.w + half(0.16) * ndv;
+    half facet = wnormal_fbase.w + half(0.18) * ndv;
+#if defined(HAS__StripePower) && defined(HAS__GlobalCrystalStripesPower)
+    half st = frac((half)(uv0.x * 10.0 + uv0.y * 10.0));
+    half stripe = (abs(st * half(2.0) - half(1.0)) - half(0.5)) * stripe_gain;
+    facet += stripe;
+#endif
     half3 col = tex_rgb * (diff_tint * facet + env_base * v_env.w) + (const_add + env_sky * v_env.w);
     col += spec_s * spec_col;
-    col += spec_s * spec_s * super_col;
+    col += (spec_s * spec_s) * super_col;
     col += rim_col * rim_s;
+
+    // Compact FP16 highlight shoulder + incandescent channel spill: prevents saturated crimson +
+    // warm specular from clipping R at 1.0 while G rockets to 0.9 (garish canary-yellow triangles).
+    half3 over = max(col - half3(0.88, 0.88, 0.88), half3(0.0, 0.0, 0.0));
+    half spill = dot(over, half3(0.30, 0.30, 0.25));
+    col = saturate(col) + half3(spill, spill * half(0.86), spill * half(0.76));
+
     col = min(col, half3(clamp_cap, clamp_cap, clamp_cap));
     col = col * hv_fmul.w + fog_add.xyz;
     return half4(col, half(1.0));

@@ -284,6 +284,30 @@ class CgProgramsTests(unittest.TestCase):
             self.assertIn("_LocalFogColor", fs_text, f"{fs_name} must apply distance fog per pixel")
             self.assertIn("lerp(col, (half3)_LocalFogColor.rgb", fs_text, f"{fs_name} must lerp fog per pixel")
 
+    def test_concrete_lean_fetches_and_skybox_procedural_vs_colors(self):
+        # Concrete stays at <=3 non-dependent texture fetches (no tiled pore fetch thrashing SGX543 L1)
+        # while keeping the soft LDR highlight shoulder and cool VS shadow offset.
+        c_vs = (CG_DIR / "concrete-final.vert.cg").read_text(encoding="utf-8")
+        c_fs = (CG_DIR / "concrete-final.frag.cg").read_text(encoding="utf-8")
+        self.assertNotIn("_GlobalConcretePoreAlbedoTexture", c_fs)
+        self.assertIn("o_amb_scaled", c_vs)
+        self.assertIn("half(1.32) - half(0.32) * sc", c_fs)
+        # Skybox/Procedural binds _SkyTint/_GroundColor/_Exposure on VS only.
+        s_vs = (CG_DIR / "skybox-procedural.vert.cg").read_text(encoding="utf-8")
+        s_fs = (CG_DIR / "skybox-procedural.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("HAS__SkyTint", s_vs)
+        self.assertIn("HAS__GroundColor", s_vs)
+        self.assertIn("HAS__Exposure", s_vs)
+        self.assertNotIn("HAS__SkyTint", s_fs)
+        self.assertIn("o_horizon_exp", s_vs)
+        self.assertIn("horizon_exp", s_fs)
+        # Emissive shader passes linear depth from emissive.vert.cg for optional fog.
+        e_vs = (CG_DIR / "emissive.vert.cg").read_text(encoding="utf-8")
+        e_fs = (CG_DIR / "emissive.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("o_depth", e_vs)
+        self.assertIn("HAS__UseFog", e_fs)
+        self.assertIn("lerp(col, (half3)_LocalFogColor.rgb", e_fs)
+
     def test_pack_py_validates_manifest_and_digest(self):
         pack = _find_radical_pack_module()
         if pack is None:

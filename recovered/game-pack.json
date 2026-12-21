@@ -153,6 +153,8 @@
           "System.dll",
           "System.Core.dll",
           "UnityEngine.CoreModule.dll",
+          "UnityEngine.AIModule.dll",
+          "UnityEngine.AnimationModule.dll",
           "UnityEngine.AudioModule.dll",
           "UnityEngine.InputLegacyModule.dll",
           "UnityEngine.ParticleSystemModule.dll",

@@ -50,7 +50,7 @@ half4 main(half4 wnormal : TEXCOORD0, half4 v_in : TEXCOORD1) : COLOR {
     // before clamping so the panes retain some sky at near-normal incidence.
     half sky = saturate((half)max(_ReflectionPower, _RimPower) * half(0.20)) * half(0.0625);
     half base = saturate((half)_DefaultReflectionPower) * half(0.0625);
-    half3 tint = half3(0.26, 0.88, 1.0);
+    half3 tint = half3(0.42, 0.90, 1.0);
     half3 flash = half3(0.86, 0.94, 1.0) * ((half)_HDRPhase * half(5.0));
     half scale = half(0.90) * (half)_GlobalRegularPassPower;
     // Map reflected height from [-1,1] into the daylight lobe. Fold the

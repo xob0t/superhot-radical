@@ -15,7 +15,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using RootMotion.FinalIK;
+using SHReplays;
 using UnityEngine;
+using UnityEngine.AI;
 using UnityEngine.Audio;
 using UnityEngine.SceneManagement;
 
@@ -379,6 +382,12 @@ namespace SHCompat
             if (!s_LookAtHasPlayer || s_LookAtDt <= 0f)
                 return;
 
+            // Stagger decorative look-at props on Vita (15 Hz moving, ~7.5 Hz in slow-mo)
+            // with stride-compensated step so angular velocity stays identical.
+            int stride = Time.timeScale < 0.25f ? 4 : 2;
+            if (((frame + vt.GetInstanceID()) % stride) != 0)
+                return;
+
             Vector3 dir = s_LookAtPlayerPos - vt.position;
             if (dir.sqrMagnitude < 1e-8f)
                 return;
@@ -391,7 +400,7 @@ namespace SHCompat
             delta.y = WrapAngleDelta(curEuler.y, targetEuler.y);
             delta.z = WrapAngleDelta(curEuler.z, targetEuler.z);
 
-            float maxStep = speed * s_LookAtDt;
+            float maxStep = speed * s_LookAtDt * stride;
             float sqrMag = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
             if (sqrMag > maxStep * maxStep && sqrMag > 1e-12f)
             {
@@ -431,6 +440,7 @@ namespace SHCompat
 
         public static void FlushPendingPiotrStarts()
         {
+            GetActiveSceneHandleCached();
             VitaShatter.PrepareNextWrapper();
             int count = s_PendingPiotrStarts.Count;
             if (count == 0)
@@ -451,12 +461,51 @@ namespace SHCompat
             }
         }
 
+        // Per-frame cached active scene handle (avoids repeated SceneManager.GetActiveScene() icalls).
+        static int s_CachedFrameSceneFrame = -1;
+        static int s_CachedFrameSceneHandle = int.MinValue;
+
+        static int GetActiveSceneHandleCached()
+        {
+            int frame = Time.frameCount;
+            if (frame != s_CachedFrameSceneFrame)
+            {
+                s_CachedFrameSceneFrame = frame;
+                int handle = SceneManager.GetActiveScene().handle;
+                if (handle != s_CachedFrameSceneHandle)
+                {
+                    s_CachedFrameSceneHandle = handle;
+                    ClearInstanceIdScopedCaches();
+                }
+            }
+            return s_CachedFrameSceneHandle;
+        }
+
+        static void ClearInstanceIdScopedCaches()
+        {
+            s_AnimLayerWeights.Clear();
+            s_AnimBools.Clear();
+            s_AnimFloats.Clear();
+            s_AnimInts.Clear();
+            s_LastAimCurve = null;
+            s_LastAimCurveIn = float.NaN;
+            s_EnemyVelCache.Clear();
+            s_AgentSpeedCache.Clear();
+            s_EnemyBodyPosCache.Clear();
+            s_EnemyBodyRotCache.Clear();
+            s_EnemyRootYawCache.Clear();
+            s_CleanBodyIds.Clear();
+            s_SightCache.Clear();
+            s_EnemyAnimLod.Clear();
+            s_EnemyContactShadows.Clear();
+        }
+
         public static void RegisterPendingPiotrRecord(PiotrThis p)
         {
             // Only the master records the skeleton. Record() on a slave is a no-op.
             if (p == null || p.mode == PiotrThis.PiotringMode.EnemySlave)
                 return;
-            int handle = SceneManager.GetActiveScene().handle;
+            int handle = GetActiveSceneHandleCached();
             if (handle != s_PendingPiotrRecordScene)
             {
                 s_PendingPiotrRecordScene = handle;
@@ -477,14 +526,28 @@ namespace SHCompat
             if (!p.AutoRecording || p.mode == PiotrThis.PiotringMode.EnemySlave)
                 return;
             RegisterPendingPiotrRecord(p);
-            s_SettledRecorderIds.Add(p.GetInstanceID());
+            int id = p.GetInstanceID();
+            s_SettledRecorderIds.Add(id);
+            UnregisterActivePiotrFixedById(id);
         }
 
         public static void ForgetSettledPose(PiotrThis p)
         {
+            if (p == null)
+                return;
+            if (s_SettledRecorderIds.Count == 0 && s_ActiveFixedPiotrs.Count == 0)
+                return;
+            int id = p.GetInstanceID();
             if (s_SettledRecorderIds.Count != 0)
-                s_SettledRecorderIds.Remove(p.GetInstanceID());
+                s_SettledRecorderIds.Remove(id);
+            if (s_ActiveFixedPiotrs.Count != 0)
+                UnregisterActivePiotrFixedById(id);
         }
+
+        static bool s_InFlushPendingPiotrRecords;
+        static bool s_FlushVita;
+        static bool s_FlushSkipBoneScale;
+        static float s_FlushCurrentTime;
 
         public static void FlushPendingPiotrRecords()
         {
@@ -492,7 +555,7 @@ namespace SHCompat
             if (count == 0)
                 return;
 
-            int handle = SceneManager.GetActiveScene().handle;
+            int handle = GetActiveSceneHandleCached();
             if (handle != s_PendingPiotrRecordScene)
             {
                 s_PendingPiotrRecordScene = handle;
@@ -505,11 +568,23 @@ namespace SHCompat
             if (mgr == null || !mgr.IsRecording)
                 return;
 
-            for (int i = 0; i < count; i++)
+            s_FlushVita = VitaPostFX.Enabled();
+            s_FlushCurrentTime = mgr.CurrentTime;
+            s_FlushSkipBoneScale = s_FlushVita &&
+                (GameplayModifiers.CURRENT == null || (!GameplayModifiers.CURRENT.Chibi && !GameplayModifiers.CURRENT.BigHead));
+            s_InFlushPendingPiotrRecords = true;
+            try
             {
-                PiotrThis p = s_PendingPiotrRecords[i];
-                if (p != null && p.isActiveAndEnabled)
-                    p.Record();
+                for (int i = 0; i < count; i++)
+                {
+                    PiotrThis p = s_PendingPiotrRecords[i];
+                    if (p != null && p.isActiveAndEnabled)
+                        p.Record();
+                }
+            }
+            finally
+            {
+                s_InFlushPendingPiotrRecords = false;
             }
             s_PendingPiotrRecords.Clear();
             s_PendingPiotrRecordIds.Clear();
@@ -876,9 +951,8 @@ namespace SHCompat
             EnsureCombatConfig();
             if (s_AISlowMoStride <= 1)
                 return false;
-            if (Time.timeScale >= 0.25f)
-                return false;
-            return (Time.frameCount % s_AISlowMoStride) != 0;
+            int stride = Time.timeScale < 0.25f ? s_AISlowMoStride : 2;
+            return (Time.frameCount % stride) != 0;
         }
 
         public static int EffectiveAIProbesPerFrame(int originalProbes)
@@ -889,6 +963,28 @@ namespace SHCompat
             return originalProbes > s_AIProbesPerFrame ? s_AIProbesPerFrame : originalProbes;
         }
 
+        static int s_WeaponRbSceneHandle = int.MinValue;
+        static readonly Dictionary<int, Rigidbody> s_PiotrWeaponRbCache = new Dictionary<int, Rigidbody>();
+        static int s_PiotrPhaseSceneHandle = int.MinValue;
+        static readonly HashSet<int> s_PiotrStaggeredIds = new HashSet<int>();
+        static int s_PiotrPhaseSlot;
+
+        static int ApplyPiotrInitialPhaseStagger(int stride, PiotrThis recorder)
+        {
+            if (stride <= 1 || recorder == null)
+                return stride;
+            int sh = GetActiveSceneHandleCached();
+            if (sh != s_PiotrPhaseSceneHandle)
+            {
+                s_PiotrPhaseSceneHandle = sh;
+                s_PiotrStaggeredIds.Clear();
+                s_PiotrPhaseSlot = 0;
+            }
+            if (s_PiotrStaggeredIds.Add(recorder.GetInstanceID()))
+                return 1 + ((s_PiotrPhaseSlot++) % stride);
+            return stride;
+        }
+
         public static int EffectivePiotrStride(int originalStride, PiotrThis recorder)
         {
             if (!VitaPostFX.Enabled())
@@ -897,17 +993,406 @@ namespace SHCompat
             if (s_ReplayStrideOverride == 0)
                 return originalStride;
             if (s_ReplayStrideOverride > 0)
-                return s_ReplayStrideOverride;
+                return ApplyPiotrInitialPhaseStagger(s_ReplayStrideOverride, recorder);
+            if (originalStride == 0)
+            {
+                // Weapon / WeaponSkinnedMesh: skip per-FixedUpdate recording when stationary/sleeping,
+                // use 7.5 Hz interpolated for held weapons (no Rigidbody), and 10 Hz while flying.
+                int sh = GetActiveSceneHandleCached();
+                if (sh != s_WeaponRbSceneHandle)
+                {
+                    s_WeaponRbSceneHandle = sh;
+                    s_PiotrWeaponRbCache.Clear();
+                }
+                int id = recorder.GetInstanceID();
+                Rigidbody rb;
+                if (!s_PiotrWeaponRbCache.TryGetValue(id, out rb))
+                {
+                    rb = recorder.GetComponent<Rigidbody>();
+                    s_PiotrWeaponRbCache[id] = rb;
+                }
+                int wStride;
+                if (rb == null)
+                    wStride = Time.fixedDeltaTime >= 0.025f ? 4 : 6;
+                else if (rb.IsSleeping() || rb.velocity.sqrMagnitude < 0.01f)
+                    wStride = 8;
+                else
+                    wStride = Time.fixedDeltaTime >= 0.025f ? 3 : 4;
+                return ApplyPiotrInitialPhaseStagger(wStride, recorder);
+            }
             // A fall may last only a quarter of a second before the FIFO freezes
             // it. Keep the authored cadence for moving ragdolls.
             if (recorder.mode == PiotrThis.PiotringMode.EnemyMaster)
+            {
                 for (int i = 0; i < s_ActiveRagdolls.Count; i++)
                     if (object.ReferenceEquals(s_ActiveRagdolls[i].Recorder, recorder))
                         return originalStride;
-            // At 30 Hz fixedDeltaTime (0.0333s), 6/8 keeps smooth ~4-5 Hz interpolated replay keyframes.
+            }
+            // At 30 Hz fixedDeltaTime (0.0333s), 6/8 keeps smooth ~4-5 Hz interpolated replay keyframes,
+            // phase-staggered on first registration to eliminate synchronized thundering-herd spikes.
+            int stride;
             if (Time.fixedDeltaTime >= 0.025f)
-                return originalStride >= 6 ? 8 : 6;
-            return originalStride >= 6 ? 12 : 9;
+            {
+                if (originalStride >= 6)
+                {
+                    stride = 8;
+                }
+                else if (recorder.mode == PiotrThis.PiotringMode.EnemyMaster &&
+                         IsFarOrBehindCamera(recorder.Transform, 49f))
+                {
+                    stride = 8;
+                }
+                else
+                {
+                    stride = 6;
+                }
+            }
+            else
+            {
+                stride = originalStride >= 6 ? 12 : 9;
+            }
+            return ApplyPiotrInitialPhaseStagger(stride, recorder);
+        }
+
+        static bool IsFarOrBehindCamera(Transform tf, float farSqrDist)
+        {
+            if (tf == null)
+                return false;
+            EnsureLookAtCam();
+            if (!s_LookAtHasCam)
+                return false;
+            Vector3 toObj = tf.position - s_LookAtCamPos;
+            float sqrDist = toObj.x * toObj.x + toObj.y * toObj.y + toObj.z * toObj.z;
+            if (sqrDist > farSqrDist)
+                return true;
+            if (sqrDist > 6.25f)
+            {
+                float dot = toObj.x * s_LookAtCamFwd.x + toObj.y * s_LookAtCamFwd.y + toObj.z * s_LookAtCamFwd.z;
+                if (dot < 0f && (dot * dot) > 0.0225f * sqrDist)
+                    return true;
+            }
+            return false;
+        }
+
+        // Fast single-read recording path for SHTransformKeyFrame / SHBoneTransformKeyFrame timelines.
+        // On PC: 100% exact equality semantics while eliminating duplicate get_position/get_rotation/get_lossyScale icalls.
+        // On Vita: also skips get_lossyScale() on enemy bones when Chibi/BigHead are off and filters sub-2mm bone jitter.
+        public static bool TryFastRecordTransformTimeline(
+            SHTimeline timeline,
+            PiotrThis recorder,
+            ref float prevTime)
+        {
+            if (timeline == null || recorder == null || timeline.Timeline == null || timeline.Timeline.Count == 0)
+                return false;
+
+            SHTransformKeyFrame lastTf = timeline.Timeline.Last.Value as SHTransformKeyFrame;
+            if (lastTf == null || lastTf.CameraRelative)
+                return false;
+
+            bool isBone = lastTf is SHBoneTransformKeyFrame;
+            Transform tf = isBone ? recorder.GetCurrentBone() : recorder.Transform;
+            if (tf == null)
+                return false;
+
+            Vector3 pos = tf.position;
+            Quaternion rot = tf.rotation;
+            bool vita = s_InFlushPendingPiotrRecords ? s_FlushVita : VitaPostFX.Enabled();
+            bool skipBoneScale = isBone && (s_InFlushPendingPiotrRecords
+                ? s_FlushSkipBoneScale
+                : (vita && (GameplayModifiers.CURRENT == null || (!GameplayModifiers.CURRENT.Chibi && !GameplayModifiers.CURRENT.BigHead))));
+
+            Vector3 scale;
+            bool equal;
+            if (vita && isBone)
+            {
+                Vector3 dp = pos - lastTf.Position;
+                bool posEq = (dp.x * dp.x + dp.y * dp.y + dp.z * dp.z) < 4e-6f;
+                bool rotEq = posEq && Math.Abs(Quaternion.Dot(rot, lastTf.Rotation)) > 0.9996f;
+                scale = skipBoneScale ? lastTf.Scale : tf.lossyScale;
+                equal = rotEq && (skipBoneScale || lastTf.Scale == scale);
+            }
+            else
+            {
+                bool posEq = (lastTf.Position == pos);
+                bool rotEq = posEq && (lastTf.Rotation == rot);
+                scale = tf.lossyScale;
+                equal = rotEq && (lastTf.Scale == scale);
+            }
+
+            if (equal)
+            {
+                prevTime = s_InFlushPendingPiotrRecords ? s_FlushCurrentTime : SHReplaysManager.Instance.CurrentTime;
+                return true;
+            }
+
+            if (prevTime != 0f)
+            {
+                SHKeyFrame copy = lastTf.GetCopy();
+                copy.Time = prevTime;
+                timeline.Timeline.AddLast(copy);
+                prevTime = 0f;
+            }
+
+            SHTransformKeyFrame kf = isBone ? (SHTransformKeyFrame)new SHBoneTransformKeyFrame() : new SHTransformKeyFrame();
+            kf.CameraRelative = recorder.CameraRelative;
+            kf.Position = pos;
+            kf.Rotation = rot;
+            kf.Scale = scale;
+            timeline.Timeline.AddLast(kf);
+            return true;
+        }
+
+        // --- PejAiController.GetNearestGunPickup sorted zero-alloc + Vita cache fast path ---
+        struct PickupCandidate
+        {
+            public Transform Tf;
+            public Vector3 Pos;
+            public float Euclid;
+        }
+
+        struct PickupScanCacheEntry
+        {
+            public int Frame;
+            public int ChildCount;
+            public Vector3 EnemyPos;
+            public GameObject BestGo;
+            public GunPickup BestGp;
+            public Rigidbody BestRb;
+            public float Distance;
+        }
+
+        static NavMeshPath s_PickupPath;
+        static readonly Vector3[] s_PathCornersBuf = new Vector3[64];
+        static PickupCandidate[] s_PickupCandBuf = new PickupCandidate[32];
+        static int s_PickupCacheScene = int.MinValue;
+        static readonly Dictionary<int, PickupScanCacheEntry> s_PickupScanCache = new Dictionary<int, PickupScanCacheEntry>();
+
+        static float ComputePathLengthNoAlloc(NavMeshPath path)
+        {
+            int count = path.GetCornersNonAlloc(s_PathCornersBuf);
+            if (count <= 1)
+                return 0f;
+            float total = 0f;
+            for (int i = 0; i < count - 1; i++)
+                total += (s_PathCornersBuf[i] - s_PathCornersBuf[i + 1]).magnitude;
+            return total;
+        }
+
+        public static GameObject FastGetNearestGunPickup(
+            PejAiController ctrl,
+            NavMeshAgent agent,
+            out float distance,
+            int mask)
+        {
+            distance = float.MaxValue;
+            Transform pickupsRoot = Folders.Pickups;
+            if (ctrl == null || agent == null || pickupsRoot == null)
+                return null;
+
+            int childCount = pickupsRoot.childCount;
+            Vector3 myPos = ctrl.transform.position;
+            bool vita = VitaPostFX.Enabled();
+            int frame = Time.frameCount;
+            int cacheKey = 0;
+
+            if (vita)
+            {
+                int sh = GetActiveSceneHandleCached();
+                if (sh != s_PickupCacheScene)
+                {
+                    s_PickupCacheScene = sh;
+                    s_PickupScanCache.Clear();
+                }
+                cacheKey = (ctrl.GetInstanceID() << 2) | (mask & 3);
+                PickupScanCacheEntry cached;
+                if (s_PickupScanCache.TryGetValue(cacheKey, out cached))
+                {
+                    int ttl = Time.timeScale < 0.25f ? 10 : 5;
+                    int age = frame - cached.Frame;
+                    if (age >= 0 && age < ttl && cached.ChildCount == childCount)
+                    {
+                        Vector3 dm = myPos - cached.EnemyPos;
+                        if (dm.x * dm.x + dm.y * dm.y + dm.z * dm.z < 1.0f)
+                        {
+                            GameObject cgo = cached.BestGo;
+                            if (cgo == null)
+                            {
+                                distance = float.MaxValue;
+                                return null;
+                            }
+                            GunPickup cgp = cached.BestGp;
+                            if (cgo.activeSelf && cgp != null && cgp.isActiveAndEnabled &&
+                                !cgp.used && !cgp.unpickableByEnemy && !cgp.IsReserved &&
+                                (cached.BestRb == null || cached.BestRb.velocity.sqrMagnitude <= 9.0f))
+                            {
+                                distance = cached.Distance;
+                                return cgo;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (s_PickupPath == null)
+                s_PickupPath = new NavMeshPath();
+
+            // Collect eligible pickups and sort by Euclidean distance ascending so the
+            // first reachable pickup establishes a tight triangle-inequality bound.
+            int candCount = 0;
+            for (int i = 0; i < childCount; i++)
+            {
+                Transform child = pickupsRoot.GetChild(i);
+                if (child == null)
+                    continue;
+                GameObject go = child.gameObject;
+                if (!go.activeSelf)
+                    continue;
+
+                GunPickup gp = go.GetComponent<GunPickup>();
+                if (gp == null || !gp.isActiveAndEnabled || gp.enemyGunPrefab == null ||
+                    gp.used || gp.unpickableByEnemy || gp.IsReserved)
+                    continue;
+
+                Rigidbody rb = go.GetComponent<Rigidbody>();
+                if (rb != null && rb.velocity.sqrMagnitude > 9.0f)
+                    continue;
+
+                if (mask == 1)
+                {
+                    if (go.GetComponent<SimpleMeleeWeaponPickup>() == null)
+                        continue;
+                }
+                else if (mask == 2)
+                {
+                    if (go.GetComponent<SimpleMeleeWeaponPickup>() != null)
+                        continue;
+                }
+
+                Vector3 childPos = child.position;
+                Vector3 diff = childPos - myPos;
+                float euclid = (float)Math.Sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z);
+
+                if (candCount >= s_PickupCandBuf.Length)
+                {
+                    var grown = new PickupCandidate[s_PickupCandBuf.Length * 2];
+                    Array.Copy(s_PickupCandBuf, grown, candCount);
+                    s_PickupCandBuf = grown;
+                }
+                int ins = candCount;
+                while (ins > 0 && s_PickupCandBuf[ins - 1].Euclid > euclid)
+                {
+                    s_PickupCandBuf[ins] = s_PickupCandBuf[ins - 1];
+                    ins--;
+                }
+                s_PickupCandBuf[ins].Tf = child;
+                s_PickupCandBuf[ins].Pos = childPos;
+                s_PickupCandBuf[ins].Euclid = euclid;
+                candCount++;
+            }
+
+            Transform bestTf = null;
+            float bestDist = float.MaxValue;
+            Vector3 myPosUp = new Vector3(myPos.x, myPos.y + 1f, myPos.z);
+
+            int pickupPathChecks = 0;
+            for (int i = 0; i < candCount; i++)
+            {
+                PickupCandidate c = s_PickupCandBuf[i];
+                if (bestDist < float.MaxValue && c.Euclid > 1.5f && (c.Euclid - 1.5f) >= bestDist)
+                    break;
+
+                if (vita)
+                {
+                    if (pickupPathChecks >= 2)
+                        break;
+                    if (!TryConsumeNavPathBudget() && (pickupPathChecks > 0 || bestTf != null))
+                        break;
+                    pickupPathChecks++;
+                }
+
+                s_PickupPath.ClearCorners();
+                agent.CalculatePath(c.Pos, s_PickupPath);
+                bool reachable = (s_PickupPath.status == NavMeshPathStatus.PathComplete);
+                if (!reachable)
+                {
+                    Vector3 dUp = myPosUp - c.Pos;
+                    if ((dUp.x * dUp.x + dUp.y * dUp.y + dUp.z * dUp.z) <= 1.0f)
+                        reachable = true;
+                }
+                if (!reachable)
+                    continue;
+
+                float pathLen = ComputePathLengthNoAlloc(s_PickupPath);
+                if (pathLen < bestDist)
+                {
+                    bestDist = pathLen;
+                    bestTf = c.Tf;
+                }
+            }
+
+            distance = bestDist;
+            GameObject bestGo = bestTf != null ? bestTf.gameObject : null;
+            if (vita)
+            {
+                PickupScanCacheEntry e;
+                e.Frame = frame;
+                e.ChildCount = childCount;
+                e.EnemyPos = myPos;
+                e.BestGo = bestGo;
+                e.BestGp = bestGo != null ? bestGo.GetComponent<GunPickup>() : null;
+                e.BestRb = bestGo != null ? bestGo.GetComponent<Rigidbody>() : null;
+                e.Distance = bestDist;
+                s_PickupScanCache[cacheKey] = e;
+            }
+            return bestGo;
+        }
+
+        // --- PejAiLookAtController.UpdateIK Vita offscreen/distance cull ---
+        static int s_LookAtCamFrame = -1;
+        static bool s_LookAtHasCam;
+        static Vector3 s_LookAtCamPos;
+        static Vector3 s_LookAtCamFwd;
+
+        static void EnsureLookAtCam()
+        {
+            int frame = Time.frameCount;
+            if (frame == s_LookAtCamFrame)
+                return;
+            s_LookAtCamFrame = frame;
+            Camera cam = Camera.main;
+            if (cam != null)
+            {
+                Transform ctf = cam.transform;
+                s_LookAtHasCam = true;
+                s_LookAtCamPos = ctf.position;
+                s_LookAtCamFwd = ctf.forward;
+            }
+            else
+            {
+                s_LookAtHasCam = false;
+            }
+        }
+
+        public static bool ShouldSkipLookAtIK(Transform enemyTf)
+        {
+            if (!VitaPostFX.Enabled() || enemyTf == null)
+                return false;
+
+            EnsureLookAtCam();
+            if (!s_LookAtHasCam)
+                return false;
+
+            Vector3 toEnemy = enemyTf.position - s_LookAtCamPos;
+            float sqrDist = toEnemy.x * toEnemy.x + toEnemy.y * toEnemy.y + toEnemy.z * toEnemy.z;
+            if (sqrDist > 196f) // > 14 m away: subtle head look-at AimIK not visible at 960x544
+                return true;
+            if (sqrDist > 6.25f) // > 2.5 m away and behind camera
+            {
+                float dot = toEnemy.x * s_LookAtCamFwd.x + toEnemy.y * s_LookAtCamFwd.y + toEnemy.z * s_LookAtCamFwd.z;
+                if (dot < 0f && (dot * dot) > 0.0225f * sqrDist) // cos(angle) < -0.15
+                    return true;
+            }
+            return false;
         }
 
         static bool IsDescendantOf(Transform t, Transform root)
@@ -1018,14 +1503,51 @@ namespace SHCompat
             return bestCol != null && bestCol.transform.GetInstanceID() == target.GetInstanceID();
         }
 
+        static Vector3 s_TdLastCamPos;
+        static Vector3 s_TdLastCamFwd;
+        static int s_TdLastCheckFrame = -100;
+
         // Throttles TakedownWeapon.Update() passive crosshair hover raycast (onlyCheck=true) on Vita;
         // actual player attack/grab clicks (onlyCheck=false) always run immediately.
         public static bool ShouldSkipTakedownHoverCheck()
         {
             if (!VitaPostFX.Enabled())
                 return false;
-            int stride = Time.timeScale < 0.25f ? 5 : 3;
-            return (Time.frameCount % stride) != 0;
+            int frame = Time.frameCount;
+            int age = frame - s_TdLastCheckFrame;
+            bool slowMo = Time.timeScale < 0.25f;
+            int minStride = slowMo ? 6 : 4;
+            if (age >= 0 && age < minStride)
+                return true;
+            if (slowMo && age >= 0 && age < 10)
+            {
+                EnsureLookAtCam();
+                if (s_LookAtHasCam)
+                {
+                    Vector3 dp = s_LookAtCamPos - s_TdLastCamPos;
+                    float dot = s_LookAtCamFwd.x * s_TdLastCamFwd.x +
+                                s_LookAtCamFwd.y * s_TdLastCamFwd.y +
+                                s_LookAtCamFwd.z * s_TdLastCamFwd.z;
+                    if (dp.x * dp.x + dp.y * dp.y + dp.z * dp.z < 1e-4f && dot > 0.9999f)
+                        return true;
+                }
+            }
+            s_TdLastCheckFrame = frame;
+            if (s_LookAtHasCam)
+            {
+                s_TdLastCamPos = s_LookAtCamPos;
+                s_TdLastCamFwd = s_LookAtCamFwd;
+            }
+            else
+            {
+                EnsureLookAtCam();
+                if (s_LookAtHasCam)
+                {
+                    s_TdLastCamPos = s_LookAtCamPos;
+                    s_TdLastCamFwd = s_LookAtCamFwd;
+                }
+            }
+            return false;
         }
 
         // Reduces redundant AnimHDRPhase curve/matrix/material churn during UnscaledTimeDelay and slow-mo
@@ -1037,7 +1559,7 @@ namespace SHCompat
             if (t >= duration)
                 return false;
 
-            int sceneHandle = SceneManager.GetActiveScene().handle;
+            int sceneHandle = GetActiveSceneHandleCached();
             if (sceneHandle != s_AnimHdrSceneHandle)
             {
                 s_AnimHdrSceneHandle = sceneHandle;
@@ -1343,7 +1865,8 @@ namespace SHCompat
             int id = rb.GetInstanceID();
             if (!s_TrackedDebrisIds.Add(id))
                 return;
-            rb.collisionDetectionMode = s_KeepDebrisCCD ? rb.collisionDetectionMode : CollisionDetectionMode.Discrete;
+            if (!s_KeepDebrisCCD && rb.collisionDetectionMode != CollisionDetectionMode.Discrete)
+                rb.collisionDetectionMode = CollisionDetectionMode.Discrete;
             rb.solverIterations = 1;
             rb.sleepThreshold = 0.12f;
             if (rb.angularDrag < 0.25f)
@@ -1514,9 +2037,9 @@ namespace SHCompat
                 Rigidbody rb = all[i];
                 if (rb == null)
                     continue;
-                if (rb.gameObject.GetComponent<GunPickup>() != null)
+                if (rb.GetComponent<GunPickup>() != null)
                     continue;
-                if (!s_KeepDebrisCCD)
+                if (!s_KeepDebrisCCD && rb.collisionDetectionMode != CollisionDetectionMode.Discrete)
                     rb.collisionDetectionMode = CollisionDetectionMode.Discrete;
                 rb.solverIterations = 2;
                 rb.sleepThreshold = 0.12f;
@@ -1560,6 +2083,2143 @@ namespace SHCompat
             if (s_FrozenDebris.Count > s_MaxVisibleFrozenDebris ||
                 s_FrozenRagdolls.Count > s_MaxVisibleFrozenRagdolls)
                 PruneVisibleFrozenQueues(now, unscaledNow);
+        }
+
+        // --- ObjectSinner.Update() Vita fast path ---
+        static int s_SinnerFrame = -1;
+        static float s_SinnerDt;
+        static float s_SinnerUnscaledDt;
+
+        public static void FastObjectSinnerUpdate(
+            ObjectSinner os,
+            ref float timeElapsed,
+            float startX, float startY, float startZ,
+            float startRotX, float startRotY, float startRotZ)
+        {
+            if (os == null)
+                return;
+
+            int frame = Time.frameCount;
+            if (frame != s_SinnerFrame)
+            {
+                s_SinnerFrame = frame;
+                s_SinnerDt = Time.deltaTime;
+                s_SinnerUnscaledDt = Time.unscaledDeltaTime;
+            }
+
+            bool hasMove = os.moveX != 0f || os.moveY != 0f || os.moveZ != 0f;
+            bool hasRot = os.rotateX != 0f || os.rotateY != 0f || os.rotateZ != 0f;
+
+            float dt = os.unscaledTime ? s_SinnerUnscaledDt : s_SinnerDt;
+            float t = timeElapsed;
+            timeElapsed = t + dt;
+
+            if (!hasMove && !hasRot)
+            {
+                if (t == 0f)
+                {
+                    Transform tf0 = os.transform;
+                    tf0.localPosition = new Vector3(startX, startY, startZ);
+                    tf0.localEulerAngles = new Vector3(startRotX, startRotY, startRotZ);
+                }
+                os.enabled = false;
+                return;
+            }
+
+            if (t > 0f)
+            {
+                if (dt <= 0f)
+                    return;
+                // Stagger background sine-wave props at 15 Hz on Vita while still advancing
+                // timeElapsed every frame so phase never drifts and static collider churn halves.
+                if (!os.unscaledTime && (((frame + os.GetHashCode()) & 1) != 0))
+                    return;
+            }
+
+            float period = os.period;
+            float s = period != 0f ? Mathf.Sin((t % period) / period * 6.2831855f) : 0f;
+            Transform tf = os.transform;
+            if (hasMove)
+                tf.localPosition = new Vector3(startX + os.moveX * s, startY + os.moveY * s, startZ + os.moveZ * s);
+            else if (t == 0f)
+                tf.localPosition = new Vector3(startX, startY, startZ);
+
+            if (hasRot)
+                tf.localEulerAngles = new Vector3(startRotX + os.rotateX * s, startRotY + os.rotateY * s, startRotZ + os.rotateZ * s);
+            else if (t == 0f)
+                tf.localEulerAngles = new Vector3(startRotX, startRotY, startRotZ);
+        }
+
+        // --- TeleportPower.Update() cooldown & hover raycast throttle ---
+        static TeleportPower s_TpCacheOwner;
+        static int s_TpCacheScene = int.MinValue;
+        static int s_TpCacheFrame = -100;
+        static GameObject s_TpCacheEnemy;
+        static Vector3 s_TpCacheHitPos;
+        static bool s_TpCacheAimingAtServer;
+
+        static Vector3 s_TpCacheCamPos;
+        static Vector3 s_TpCacheCamFwd;
+
+        public static bool TryReuseTeleportEnemy(
+            TeleportPower tp,
+            bool forceHotswitch,
+            ref bool aimingAtServer,
+            out Vector3 hitPos,
+            out GameObject enemy)
+        {
+            hitPos = Vector3.zero;
+            enemy = null;
+            if (!VitaPostFX.Enabled() || tp == null)
+                return false;
+
+            bool wantsUse = forceHotswitch;
+            if (!wantsUse)
+            {
+                PlayerActions pa = PlayerActions.CURRENT;
+                if (pa != null && pa.CanPerformActions() &&
+                    InputSystem.SHInput.hotswitch != null &&
+                    InputSystem.SHInput.hotswitch.GetInput().activate)
+                {
+                    wantsUse = true;
+                }
+            }
+            if (wantsUse)
+                return false;
+
+            // While on cooldown and not activating, TeleportPower.Update() ignores GetEnemy() completely.
+            if (tp.time >= 0f)
+                return true;
+
+            int frame = Time.frameCount;
+            int sceneHandle = GetActiveSceneHandleCached();
+            int age = frame - s_TpCacheFrame;
+            bool slowMo = Time.timeScale < 0.25f;
+            int maxAge = slowMo ? 8 : 4;
+            if (object.ReferenceEquals(s_TpCacheOwner, tp) &&
+                s_TpCacheScene == sceneHandle &&
+                age >= 0)
+            {
+                bool reuse = age < maxAge;
+                if (!reuse && slowMo && age < 12)
+                {
+                    EnsureLookAtCam();
+                    if (s_LookAtHasCam)
+                    {
+                        Vector3 dp = s_LookAtCamPos - s_TpCacheCamPos;
+                        float dot = s_LookAtCamFwd.x * s_TpCacheCamFwd.x +
+                                    s_LookAtCamFwd.y * s_TpCacheCamFwd.y +
+                                    s_LookAtCamFwd.z * s_TpCacheCamFwd.z;
+                        if (dp.x * dp.x + dp.y * dp.y + dp.z * dp.z < 1e-4f && dot > 0.9999f)
+                            reuse = true;
+                    }
+                }
+                if (reuse)
+                {
+                    GameObject cached = s_TpCacheEnemy;
+                    if (cached == null || cached.activeInHierarchy)
+                    {
+                        enemy = cached;
+                        hitPos = s_TpCacheHitPos;
+                        aimingAtServer = s_TpCacheAimingAtServer;
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+
+        public static void RecordTeleportEnemy(
+            TeleportPower tp,
+            bool aimingAtServer,
+            GameObject enemy,
+            Vector3 hitPos)
+        {
+            if (!VitaPostFX.Enabled() || tp == null)
+                return;
+            s_TpCacheOwner = tp;
+            s_TpCacheScene = GetActiveSceneHandleCached();
+            s_TpCacheFrame = Time.frameCount;
+            s_TpCacheEnemy = enemy;
+            s_TpCacheHitPos = hitPos;
+            s_TpCacheAimingAtServer = aimingAtServer;
+            EnsureLookAtCam();
+            if (s_LookAtHasCam)
+            {
+                s_TpCacheCamPos = s_LookAtCamPos;
+                s_TpCacheCamFwd = s_LookAtCamFwd;
+            }
+        }
+
+        // =========================================================================
+        // Wave 3 combat script optimizations
+        // =========================================================================
+
+        // --- 1. Centralized ObjectSinner driver on Vita (eliminates 136 Update dispatches/frame in TheBridge2) ---
+        struct CentralizedSinner
+        {
+            public ObjectSinner Comp;
+            public Transform Tf;
+            public GameObject Go;
+            public Vector3 BaseWorldPos;
+            public float StartX, StartY, StartZ;
+            public float StartRotX, StartRotY, StartRotZ;
+            public float StartTime;
+            public bool HasMove;
+            public bool HasRot;
+            public bool UnscaledTime;
+            public bool Active;
+            public bool HasParent;
+        }
+
+        static int s_CentralSinnerScene = int.MinValue;
+        static readonly List<CentralizedSinner> s_CentralSinners = new List<CentralizedSinner>();
+        static readonly Dictionary<int, int> s_CentralSinnerIndex = new Dictionary<int, int>();
+        static float s_CentralSinnerScaledTime;
+        static float s_CentralSinnerUnscaledTime;
+
+        static void ResetCentralSinnersIfSceneChanged(int sceneHandle)
+        {
+            if (s_CentralSinnerScene == sceneHandle)
+                return;
+            s_CentralSinnerScene = sceneHandle;
+            s_CentralSinners.Clear();
+            s_CentralSinnerIndex.Clear();
+            s_CentralSinnerScaledTime = 0f;
+            s_CentralSinnerUnscaledTime = 0f;
+        }
+
+        public static void RegisterObjectSinner(
+            ObjectSinner os,
+            bool animate,
+            float startX, float startY, float startZ,
+            float startRotX, float startRotY, float startRotZ)
+        {
+            if (!VitaPostFX.Enabled() || os == null)
+                return;
+
+            int sh = GetActiveSceneHandleCached();
+            ResetCentralSinnersIfSceneChanged(sh);
+
+            // Disable the MonoBehaviour so Radical's per-frame Update loop never dispatches it.
+            if (os.enabled)
+                os.enabled = false;
+
+            bool hasMove = os.moveX != 0f || os.moveY != 0f || os.moveZ != 0f;
+            bool hasRot = os.rotateX != 0f || os.rotateY != 0f || os.rotateZ != 0f;
+            if (!hasMove && !hasRot)
+                return;
+
+            Transform tf = os.transform;
+            int id = os.GetInstanceID();
+            int existingIdx;
+            if (s_CentralSinnerIndex.TryGetValue(id, out existingIdx) && existingIdx >= 0 && existingIdx < s_CentralSinners.Count)
+            {
+                CentralizedSinner ex = s_CentralSinners[existingIdx];
+                ex.Active = animate;
+                ex.BaseWorldPos = tf.position;
+                ex.StartX = startX; ex.StartY = startY; ex.StartZ = startZ;
+                ex.StartRotX = startRotX; ex.StartRotY = startRotY; ex.StartRotZ = startRotZ;
+                ex.StartTime = os.unscaledTime ? s_CentralSinnerUnscaledTime : s_CentralSinnerScaledTime;
+                s_CentralSinners[existingIdx] = ex;
+                return;
+            }
+
+            CentralizedSinner entry;
+            entry.Comp = os;
+            entry.Tf = tf;
+            entry.Go = os.gameObject;
+            entry.BaseWorldPos = tf.position;
+            entry.StartX = startX;
+            entry.StartY = startY;
+            entry.StartZ = startZ;
+            entry.StartRotX = startRotX;
+            entry.StartRotY = startRotY;
+            entry.StartRotZ = startRotZ;
+            entry.UnscaledTime = os.unscaledTime;
+            entry.StartTime = os.unscaledTime ? s_CentralSinnerUnscaledTime : s_CentralSinnerScaledTime;
+            entry.HasMove = hasMove;
+            entry.HasRot = hasRot;
+            entry.Active = animate;
+            entry.HasParent = tf.parent != null;
+
+            s_CentralSinnerIndex[id] = s_CentralSinners.Count;
+            s_CentralSinners.Add(entry);
+        }
+
+        public static void ActivateObjectSinner(ObjectSinner os)
+        {
+            if (!VitaPostFX.Enabled() || os == null)
+                return;
+            int id = os.GetInstanceID();
+            int idx;
+            if (s_CentralSinnerIndex.TryGetValue(id, out idx) && idx >= 0 && idx < s_CentralSinners.Count)
+            {
+                CentralizedSinner e = s_CentralSinners[idx];
+                if (!e.Active)
+                {
+                    e.Active = true;
+                    e.StartTime = e.UnscaledTime ? s_CentralSinnerUnscaledTime : s_CentralSinnerScaledTime;
+                    s_CentralSinners[idx] = e;
+                }
+            }
+        }
+
+        public static void TickObjectSinners(int sceneHandle)
+        {
+            if (!VitaPostFX.Enabled())
+                return;
+            ResetCentralSinnersIfSceneChanged(sceneHandle);
+
+            int count = s_CentralSinners.Count;
+            if (count == 0)
+                return;
+
+            float dt = Time.deltaTime;
+            float udt = Time.unscaledDeltaTime;
+            s_CentralSinnerScaledTime += dt;
+            s_CentralSinnerUnscaledTime += udt;
+
+            EnsureLookAtCam();
+            bool hasCam = s_LookAtHasCam;
+            Vector3 camPos = s_LookAtCamPos;
+            Vector3 camFwd = s_LookAtCamFwd;
+
+            int frame = Time.frameCount;
+            // One-third of the list per frame at normal speed (10 Hz), one-sixth in slow-mo (~5 Hz at 5% speed).
+            int step = Time.timeScale < 0.25f ? 6 : 3;
+            int i = frame % step;
+            while (i < s_CentralSinners.Count)
+            {
+                CentralizedSinner e = s_CentralSinners[i];
+                if (e.Comp == null || e.Tf == null || e.Go == null)
+                {
+                    int last = s_CentralSinners.Count - 1;
+                    if (i < last)
+                    {
+                        CentralizedSinner moved = s_CentralSinners[last];
+                        s_CentralSinners[i] = moved;
+                        if (moved.Comp != null)
+                            s_CentralSinnerIndex[moved.Comp.GetInstanceID()] = i;
+                    }
+                    s_CentralSinners.RemoveAt(last);
+                    continue;
+                }
+
+                if (!e.Active || (!e.UnscaledTime && dt <= 0f))
+                {
+                    i += step;
+                    continue;
+                }
+
+                if (!e.UnscaledTime && hasCam)
+                {
+                    // Refresh cached world position rarely and only for parented props; root props stay near BaseWorldPos.
+                    if (e.HasParent && (((frame + i) & 31) == 0))
+                    {
+                        e.BaseWorldPos = e.Tf.position;
+                        s_CentralSinners[i] = e;
+                    }
+                    float dx = e.BaseWorldPos.x - camPos.x;
+                    float dy = e.BaseWorldPos.y - camPos.y;
+                    float dz = e.BaseWorldPos.z - camPos.z;
+                    float sqrDist = dx * dx + dy * dy + dz * dz;
+                    if (sqrDist > 400f) // > 20m away: skip before calling activeInHierarchy
+                    {
+                        i += step;
+                        continue;
+                    }
+                    if (sqrDist > 9f) // > 3m away and behind camera
+                    {
+                        float dot = dx * camFwd.x + dy * camFwd.y + dz * camFwd.z;
+                        if (dot < 0f && (dot * dot) > 0.0225f * sqrDist)
+                        {
+                            i += step;
+                            continue;
+                        }
+                    }
+                }
+
+                if (!e.Go.activeSelf || (e.HasParent && !e.Go.activeInHierarchy))
+                {
+                    i += step;
+                    continue;
+                }
+
+                float t = e.UnscaledTime
+                    ? (s_CentralSinnerUnscaledTime - e.StartTime)
+                    : (s_CentralSinnerScaledTime - e.StartTime);
+                float period = e.Comp.period;
+                float s = period != 0f ? Mathf.Sin((t % period) / period * 6.2831855f) : 0f;
+
+                if (e.HasMove)
+                    e.Tf.localPosition = new Vector3(
+                        e.StartX + e.Comp.moveX * s,
+                        e.StartY + e.Comp.moveY * s,
+                        e.StartZ + e.Comp.moveZ * s);
+                if (e.HasRot)
+                    e.Tf.localEulerAngles = new Vector3(
+                        e.StartRotX + e.Comp.rotateX * s,
+                        e.StartRotY + e.Comp.rotateY * s,
+                        e.StartRotZ + e.Comp.rotateZ * s);
+
+                i += step;
+            }
+        }
+
+        // --- 2. LocationPicker sort-first + lazy NavMesh.CalculatePath (fixes PickNearestGoodLocation infinite loop) ---
+        struct ProbeCandidate
+        {
+            public EnvironmentProbe Probe;
+            public float SqrDist;
+            public byte Reach; // 0=untested, 1=reachable, 2=unreachable
+        }
+
+        static NavMeshPath s_LocPickerPath;
+        static ProbeCandidate[] s_ProbeBuf = new ProbeCandidate[128];
+
+        static void SortProbeCandidates(int count)
+        {
+            // Shell/insertion sort: zero GC allocation, very fast for 20-200 probes.
+            int gap = 1;
+            while (gap < count / 3)
+                gap = gap * 3 + 1;
+            while (gap >= 1)
+            {
+                for (int i = gap; i < count; i++)
+                {
+                    ProbeCandidate cur = s_ProbeBuf[i];
+                    int j = i;
+                    while (j >= gap && s_ProbeBuf[j - gap].SqrDist > cur.SqrDist)
+                    {
+                        s_ProbeBuf[j] = s_ProbeBuf[j - gap];
+                        j -= gap;
+                    }
+                    s_ProbeBuf[j] = cur;
+                }
+                gap /= 3;
+            }
+        }
+
+        public static bool FastPickGoodLocation(
+            Vector3 startLoc,
+            AIEnvironment env,
+            ref EnvironmentProbe probe,
+            ref Vector3 location,
+            ref bool locationPicked)
+        {
+            List<EnvironmentProbe> probes = AIEnvironment.GetEnvironmentProbes();
+            if (probes == null || probes.Count == 0)
+                return false;
+
+            int pCount = probes.Count;
+            if (s_ProbeBuf.Length < pCount)
+                s_ProbeBuf = new ProbeCandidate[pCount * 2];
+
+            int n = 0;
+            for (int i = 0; i < pCount; i++)
+            {
+                EnvironmentProbe p = probes[i];
+                if (p == null || p.TacticalUtility <= 0f || p.IsTaken)
+                    continue;
+                Vector3 d = p.Position - startLoc;
+                s_ProbeBuf[n].Probe = p;
+                s_ProbeBuf[n].SqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
+                s_ProbeBuf[n].Reach = 0;
+                n++;
+            }
+            if (n == 0)
+                return false;
+
+            SortProbeCandidates(n);
+            if (s_LocPickerPath == null)
+                s_LocPickerPath = new NavMeshPath();
+
+            float threshold = 0.9f;
+            int pathChecks = 0;
+            bool vita = VitaPostFX.Enabled();
+            int maxPathChecks = vita ? 2 : 4;
+
+            for (int step = 0; step < 10; step++)
+            {
+                for (int i = 0; i < n; i++)
+                {
+                    EnvironmentProbe p = s_ProbeBuf[i].Probe;
+                    if (p.TacticalUtility < threshold || p.IsTaken)
+                        continue;
+
+                    byte r = s_ProbeBuf[i].Reach;
+                    if (r == 2)
+                        continue;
+                    if (r == 0)
+                    {
+                        if (pathChecks >= maxPathChecks)
+                            break;
+                        if (vita && !TryConsumeNavPathBudget())
+                            return false;
+                        pathChecks++;
+                        s_LocPickerPath.ClearCorners();
+                        bool ok = NavMesh.CalculatePath(startLoc, p.Position, -1, s_LocPickerPath);
+                        s_ProbeBuf[i].Reach = ok ? (byte)1 : (byte)2;
+                        if (!ok)
+                            continue;
+                    }
+
+                    if (env != null)
+                        env.UpdateProbe(p);
+                    if (p.TacticalUtility >= threshold && !p.IsTaken)
+                    {
+                        probe = p;
+                        location = p.Position;
+                        locationPicked = true;
+                        return true;
+                    }
+                    // Candidate failed live recheck; drop threshold and try next tier just like original.
+                    break;
+                }
+                threshold *= 0.8f;
+            }
+            return false;
+        }
+
+        public static bool FastPickNearestGoodLocation(
+            Vector3 startLoc,
+            ref EnvironmentProbe probe,
+            float minDistance,
+            Vector3 targetPos,
+            ref Vector3 location,
+            ref bool locationPicked)
+        {
+            List<EnvironmentProbe> probes = AIEnvironment.GetEnvironmentProbes();
+            if (probes == null || probes.Count == 0)
+                return false;
+
+            int pCount = probes.Count;
+            if (s_ProbeBuf.Length < pCount)
+                s_ProbeBuf = new ProbeCandidate[pCount * 2];
+
+            float minDistSq = minDistance > 0f ? (minDistance * minDistance) : 0f;
+            int n = 0;
+            for (int i = 0; i < pCount; i++)
+            {
+                EnvironmentProbe p = probes[i];
+                if (p == null || p.TacticalUtility <= 0f || p.IsTaken)
+                    continue;
+                Vector3 dt = targetPos - p.Position;
+                if (dt.x * dt.x + dt.y * dt.y + dt.z * dt.z <= minDistSq)
+                    continue;
+                Vector3 ds = p.Position - startLoc;
+                s_ProbeBuf[n].Probe = p;
+                s_ProbeBuf[n].SqrDist = ds.x * ds.x + ds.y * ds.y + ds.z * ds.z;
+                s_ProbeBuf[n].Reach = 0;
+                n++;
+            }
+            if (n == 0)
+                return false;
+
+            SortProbeCandidates(n);
+            if (s_LocPickerPath == null)
+                s_LocPickerPath = new NavMeshPath();
+
+            bool vita = VitaPostFX.Enabled();
+            int limit = n < (vita ? 2 : 4) ? n : (vita ? 2 : 4);
+            for (int i = 0; i < limit; i++)
+            {
+                if (vita && !TryConsumeNavPathBudget())
+                    return false;
+                EnvironmentProbe p = s_ProbeBuf[i].Probe;
+                s_LocPickerPath.ClearCorners();
+                if (NavMesh.CalculatePath(startLoc, p.Position, -1, s_LocPickerPath))
+                {
+                    probe = p;
+                    location = p.Position;
+                    locationPicked = true;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // --- 4. PlayerController grounding & CustomCollider bounding-sphere pre-checks ---
+        static int s_PcGroundScene = int.MinValue;
+        static int s_PcGroundFrame = -100;
+        static Vector3 s_PcGroundPos;
+
+        public static bool FastGroundRaycast(
+            Vector3 origin,
+            Vector3 dir,
+            out RaycastHit hit,
+            float maxDist,
+            int layerMask)
+        {
+            // Single direct raycast (isRaycastGrounded origin can lie below floor plane on flat ground,
+            // so a short pre-ray would miss and double raycast count).
+            return Physics.Raycast(origin, dir, out hit, maxDist, layerMask);
+        }
+
+        public static bool ShouldSkipUpdateGrounding(PlayerController pc, float lastJumpTime)
+        {
+            if (!VitaPostFX.Enabled() || pc == null)
+                return false;
+
+            int sh = GetActiveSceneHandleCached();
+            int frame = Time.frameCount;
+            Vector3 pos = pc.transform.position;
+            if (sh != s_PcGroundScene)
+            {
+                s_PcGroundScene = sh;
+                s_PcGroundFrame = frame;
+                s_PcGroundPos = pos;
+                return false;
+            }
+
+            if (pc.IsGrounded && (Time.time - lastJumpTime) > (pc.jumpDuration + 0.15f))
+            {
+                int age = frame - s_PcGroundFrame;
+                Vector3 dp = pos - s_PcGroundPos;
+                if (age >= 0 && age < 2 && (dp.x * dp.x + dp.y * dp.y + dp.z * dp.z) < 1e-6f)
+                    return true;
+            }
+
+            s_PcGroundFrame = frame;
+            s_PcGroundPos = pos;
+            return false;
+        }
+
+        // Replaces the discarded-return isRaycastGrounded() call at the end of PlayerController.UpdateMovement()
+        // on Vita: skips when stationary, in jump grace window, or on odd steady-walk frames, and runs a
+        // tight 1.0m raycast (zero SphereCast) only when moving and eligible to snap to ground.
+        public static bool PostMoveGroundSnap(
+            PlayerController pc,
+            Vector3 move,
+            float lastJumpTime,
+            CharacterController cc,
+            int groundLayers,
+            ref RaycastHit hitInfo,
+            ref bool gotHit)
+        {
+            if (pc == null || cc == null)
+                return false;
+
+            if (pc.IsGrounded && (move.x * move.x + move.y * move.y + move.z * move.z) < 1e-8f)
+                return false;
+
+            if ((Time.time - lastJumpTime) <= (pc.jumpDuration + 0.1f))
+                return false;
+
+            if (pc.IsGrounded && Math.Abs(move.y) < 0.01f && ((Time.frameCount & 1) != 0))
+                return false;
+
+            Vector3 p = pc.transform.position;
+            p.y -= cc.center.y * 0.5f;
+            p.y -= cc.height;
+
+            gotHit = Physics.Raycast(p, Vector3.down, out hitInfo, 1.0f, groundLayers);
+            if (gotHit)
+            {
+                pc.PositionOnGround = hitInfo.point;
+                if (hitInfo.distance < 0.3f)
+                    return true;
+            }
+            return false;
+        }
+
+        // NEVER call Collider.bounds here: UnityEngine.Collider::get_bounds_Injected forces a
+        // full Physics3D dirty-transform sync (~1.3-1.5 ms per call on Vita!). Use the transform's
+        // cached world position + generous 2.75m bounding radius around the player collider instead.
+        static int s_CcPosFrame = -1;
+        static int s_CcPosId;
+        static Vector3 s_CcPos;
+
+        public static bool CanBulletHitCustomCollider(
+            Transform myTf,
+            Collider col,
+            GameObject body,
+            Vector3 prevPos,
+            bool isPrevValid)
+        {
+            if (myTf == null || body == null)
+                return true;
+            if (col != null && !col.enabled)
+                return false;
+
+            int frame = Time.frameCount;
+            int id = myTf.GetInstanceID();
+            if (frame != s_CcPosFrame || id != s_CcPosId)
+            {
+                s_CcPosFrame = frame;
+                s_CcPosId = id;
+                s_CcPos = myTf.position;
+            }
+
+            const float padRadius = 2.75f;
+            Vector3 bPos = body.transform.position;
+            float dx = bPos.x - s_CcPos.x;
+            float dy = bPos.y - s_CcPos.y;
+            float dz = bPos.z - s_CcPos.z;
+            float distSq = dx * dx + dy * dy + dz * dz;
+
+            if (!isPrevValid)
+                return distSq <= (padRadius * padRadius);
+
+            float sx = bPos.x - prevPos.x;
+            float sy = bPos.y - prevPos.y;
+            float sz = bPos.z - prevPos.z;
+            float segLen = (float)Math.Sqrt(sx * sx + sy * sy + sz * sz);
+            float maxR = padRadius + segLen;
+            return distSq <= (maxR * maxR);
+        }
+
+        // --- 5. PejAiAnimator FinalIK bone-rotation replay cache & Animator setter deduplication ---
+        sealed class IKReplayCache
+        {
+            public Quaternion[] AimRots;
+            public Quaternion[] LeftRots;
+            public float LastAimWeight;
+            public float LastLeftWeight;
+            public int LastSolveFrame;
+        }
+
+        static int s_IkCacheScene = int.MinValue;
+        static readonly Dictionary<int, IKReplayCache> s_IkCaches = new Dictionary<int, IKReplayCache>();
+
+        static void ResetIkCacheIfSceneChanged()
+        {
+            int sh = GetActiveSceneHandleCached();
+            if (sh != s_IkCacheScene)
+            {
+                s_IkCacheScene = sh;
+                s_IkCaches.Clear();
+            }
+        }
+
+        static void CaptureBoneLocalRots(IKSolver.Bone[] bones, ref Quaternion[] dst)
+        {
+            if (bones == null || bones.Length == 0)
+            {
+                dst = null;
+                return;
+            }
+            int len = bones.Length;
+            if (dst == null || dst.Length != len)
+                dst = new Quaternion[len];
+            for (int i = 0; i < len; i++)
+            {
+                Transform t = bones[i].transform;
+                if (t != null)
+                    dst[i] = t.localRotation;
+            }
+        }
+
+        static void ReplayBoneLocalRots(IKSolver.Bone[] bones, Quaternion[] src)
+        {
+            if (bones == null || src == null || bones.Length != src.Length)
+                return;
+            for (int i = 0; i < bones.Length; i++)
+            {
+                Transform t = bones[i].transform;
+                if (t != null)
+                    t.localRotation = src[i];
+            }
+        }
+
+        public static void FastUpdateLookAtIK(AimIK aimIK, Transform ownerTf)
+        {
+            if (aimIK == null)
+                return;
+            IKSolverAim solver = aimIK.solver;
+            if (solver == null || solver.IKPositionWeight <= 0.001f)
+                return;
+
+            if (!VitaPostFX.Enabled())
+            {
+                solver.DoUpdate = true;
+                solver.Update();
+                solver.DoUpdate = false;
+                return;
+            }
+
+            ResetIkCacheIfSceneChanged();
+            int id = aimIK.GetInstanceID();
+            IKReplayCache cache;
+            if (!s_IkCaches.TryGetValue(id, out cache))
+            {
+                cache = new IKReplayCache();
+                cache.LastSolveFrame = -100;
+                s_IkCaches[id] = cache;
+            }
+
+            int frame = Time.frameCount;
+            bool slowMo = Time.timeScale < 0.25f;
+            bool canReplay = cache.AimRots != null &&
+                             solver.bones != null &&
+                             cache.AimRots.Length == solver.bones.Length &&
+                             Math.Abs(solver.IKPositionWeight - cache.LastAimWeight) < 0.02f &&
+                             (frame - cache.LastSolveFrame) <= 3 &&
+                             (frame - cache.LastSolveFrame) > 0;
+
+            if (canReplay)
+            {
+                if (slowMo && (((frame + id) % 3) != 0))
+                {
+                    ReplayBoneLocalRots(solver.bones, cache.AimRots);
+                    return;
+                }
+                if (!slowMo && ownerTf != null)
+                {
+                    EnsureLookAtCam();
+                    if (s_LookAtHasCam)
+                    {
+                        Vector3 d = ownerTf.position - s_LookAtCamPos;
+                        if ((d.x * d.x + d.y * d.y + d.z * d.z) > 49f && (((frame + id) & 1) != 0))
+                        {
+                            ReplayBoneLocalRots(solver.bones, cache.AimRots);
+                            return;
+                        }
+                    }
+                }
+            }
+
+            solver.DoUpdate = true;
+            solver.Update();
+            solver.DoUpdate = false;
+
+            CaptureBoneLocalRots(solver.bones, ref cache.AimRots);
+            cache.LastAimWeight = solver.IKPositionWeight;
+            cache.LastSolveFrame = frame;
+        }
+
+        public static void FastUpdateWeaponSocketIK(WeaponSocket ws, bool mustSolveNow, Transform ownerTf)
+        {
+            if (ws == null || ws.AimIK == null)
+                return;
+
+            IKSolverAim aimSolver = ws.AimIK.solver;
+            if (aimSolver == null)
+                return;
+
+            IKSolverCCD leftSolver = ws.LeftHandIK != null ? ws.LeftHandIK.solver : null;
+            bool aimZero = aimSolver.IKPositionWeight <= 0.001f;
+            bool leftZero = leftSolver == null || leftSolver.IKPositionWeight <= 0.001f;
+            if (aimZero && leftZero)
+                return;
+
+            if (!VitaPostFX.Enabled())
+            {
+                aimSolver.DoUpdate = true;
+                aimSolver.Update();
+                aimSolver.DoUpdate = false;
+                return;
+            }
+
+            ResetIkCacheIfSceneChanged();
+            int id = ws.GetInstanceID();
+            IKReplayCache cache;
+            if (!s_IkCaches.TryGetValue(id, out cache))
+            {
+                cache = new IKReplayCache();
+                cache.LastSolveFrame = -100;
+                s_IkCaches[id] = cache;
+            }
+
+            int frame = Time.frameCount;
+            bool slowMo = Time.timeScale < 0.25f;
+            if (!mustSolveNow && ownerTf != null)
+            {
+                EnsureLookAtCam();
+                if (s_LookAtHasCam)
+                {
+                    Vector3 d = ownerTf.position - s_LookAtCamPos;
+                    float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
+                    // Skip AimIK/CCDIK for enemies behind the camera when not firing this frame.
+                    if (sqrDist > 6.25f)
+                    {
+                        float dot = d.x * s_LookAtCamFwd.x + d.y * s_LookAtCamFwd.y + d.z * s_LookAtCamFwd.z;
+                        if (dot < 0f && (dot * dot) > 0.0225f * sqrDist)
+                            return;
+                    }
+
+                    if (slowMo && sqrDist >= 12.25f && (((frame + id) & 1) != 0) &&
+                        cache.AimRots != null && aimSolver.bones != null &&
+                        cache.AimRots.Length == aimSolver.bones.Length &&
+                        Math.Abs(aimSolver.IKPositionWeight - cache.LastAimWeight) < 0.02f &&
+                        (frame - cache.LastSolveFrame) <= 2 && (frame - cache.LastSolveFrame) > 0)
+                    {
+                        bool leftOk = (leftSolver == null || leftZero) ||
+                                      (cache.LeftRots != null && leftSolver.bones != null &&
+                                       cache.LeftRots.Length == leftSolver.bones.Length &&
+                                       Math.Abs(leftSolver.IKPositionWeight - cache.LastLeftWeight) < 0.02f);
+                        if (leftOk)
+                        {
+                            ReplayBoneLocalRots(aimSolver.bones, cache.AimRots);
+                            if (leftSolver != null && !leftZero && cache.LeftRots != null)
+                                ReplayBoneLocalRots(leftSolver.bones, cache.LeftRots);
+                            return;
+                        }
+                    }
+                }
+            }
+
+            aimSolver.DoUpdate = true;
+            aimSolver.Update();
+            aimSolver.DoUpdate = false;
+
+            CaptureBoneLocalRots(aimSolver.bones, ref cache.AimRots);
+            cache.LastAimWeight = aimSolver.IKPositionWeight;
+            if (leftSolver != null && !leftZero)
+            {
+                CaptureBoneLocalRots(leftSolver.bones, ref cache.LeftRots);
+                cache.LastLeftWeight = leftSolver.IKPositionWeight;
+            }
+            else
+            {
+                cache.LeftRots = null;
+                cache.LastLeftWeight = 0f;
+            }
+            cache.LastSolveFrame = frame;
+        }
+
+        // Exact cross-platform Animator.SetLayerWeight / SetBool deduplication.
+        // Cleared on scene change via ClearInstanceIdScopedCaches(); Unity instance IDs are globally unique.
+        static readonly Dictionary<long, float> s_AnimLayerWeights = new Dictionary<long, float>();
+        static readonly Dictionary<long, bool> s_AnimBools = new Dictionary<long, bool>();
+
+        public static void SetAnimatorLayerWeightCached(Animator anim, int layer, float weight)
+        {
+            if (anim == null)
+                return;
+            long key = ((long)anim.GetInstanceID() << 32) | (uint)layer;
+            float prev;
+            if (s_AnimLayerWeights.TryGetValue(key, out prev) && Math.Abs(prev - weight) < 1e-5f)
+                return;
+            s_AnimLayerWeights[key] = weight;
+            anim.SetLayerWeight(layer, weight);
+        }
+
+        public static void SetAnimatorBoolCached(Animator anim, int paramId, bool value)
+        {
+            if (anim == null)
+                return;
+            long key = ((long)anim.GetInstanceID() << 32) | (uint)paramId;
+            bool prev;
+            if (s_AnimBools.TryGetValue(key, out prev) && prev == value)
+                return;
+            s_AnimBools[key] = value;
+            anim.SetBool(paramId, value);
+        }
+
+        // --- 6. MaterialWrapper.SetFloat default-value clone skip (eliminates 8.5ms CreateWithMaterial spikes) ---
+        struct DefaultMatFloatEntry
+        {
+            public bool HasProp;
+            public float Value;
+        }
+
+        static int s_MatDefScene = int.MinValue;
+        static readonly Dictionary<long, DefaultMatFloatEntry> s_MatDefFloats = new Dictionary<long, DefaultMatFloatEntry>();
+
+        public static bool ShouldSkipMaterialCloneFloat(MaterialWrapper mw, int propId, float value)
+        {
+            if (mw == null || mw.MaterialInstance != null)
+                return false;
+            MaterialDefinition def = mw.MaterialDefinition;
+            if (def == null || def.Material == null)
+                return false;
+
+            int sh = GetActiveSceneHandleCached();
+            if (sh != s_MatDefScene)
+            {
+                s_MatDefScene = sh;
+                s_MatDefFloats.Clear();
+            }
+
+            Material defMat = def.Material;
+            long key = ((long)defMat.GetInstanceID() << 32) | (uint)propId;
+            DefaultMatFloatEntry entry;
+            if (!s_MatDefFloats.TryGetValue(key, out entry))
+            {
+                entry.HasProp = defMat.HasProperty(propId);
+                entry.Value = entry.HasProp ? defMat.GetFloat(propId) : 0f;
+                s_MatDefFloats[key] = entry;
+            }
+            if (!entry.HasProp)
+                return true;
+            return Math.Abs(entry.Value - value) < 1e-5f;
+        }
+
+        // --- 7. AIEnvironment.IsPlayerInSight range early-out + tight ray length ---
+        public static bool FastIsPlayerInSight(AIEnvironment env, Vector3 probePos)
+        {
+            if (env == null || env.Player == null)
+                return false;
+            Vector3 eyePos = new Vector3(probePos.x, probePos.y + env.AIEyeHeight, probePos.z);
+            Transform playerTf = env.Player.transform;
+            Vector3 diff = playerTf.position - eyePos;
+            float sqrDist = diff.x * diff.x + diff.y * diff.y + diff.z * diff.z;
+            float range = env.AIVisionRange;
+            if (sqrDist > range * range)
+                return false;
+            float dist = (float)Math.Sqrt(sqrDist);
+            Vector3 dir = dist > 1e-5f ? (diff / dist) : Vector3.zero;
+            float rayLen = dist + 0.5f;
+            if (rayLen > range)
+                rayLen = range;
+
+            RaycastHit hit;
+            if (Physics.Raycast(eyePos, dir, out hit, rayLen, (int)env.LayersAICanSee))
+            {
+                Transform hitTf = hit.collider.transform;
+                if (hitTf == playerTf || hitTf.parent == playerTf)
+                    return true;
+            }
+            return false;
+        }
+
+        // --- 8. WanderBehaviour stuck-check & WeaponPickupBehaviour moving-gun path throttles ---
+        public static bool ShouldSkipWanderStuckPathCheck(PejAiController ctrl)
+        {
+            if (!VitaPostFX.Enabled() || ctrl == null)
+                return false;
+            if (((Time.frameCount + ctrl.GetInstanceID()) & 7) != 0)
+                return true;
+            return !TryConsumeNavPathBudget();
+        }
+
+        public static bool ShouldSkipPickupTargetRepath(Vector3 prevPos, Vector3 curPos)
+        {
+            if (!VitaPostFX.Enabled())
+                return false;
+            Vector3 d = curPos - prevPos;
+            return (d.x * d.x + d.y * d.y + d.z * d.z) < 0.25f; // < 0.5m slide
+        }
+
+        // --- 9. EnemySpawnEffect Vita no-op _ColorSwap material-clone bypass ---
+        // Vita's crystal-final.frag.cg / black-crystal.frag.cg do not use _ColorSwap / _ColorSwapFlag / _Cutoff,
+        // so spawning 11 EnemyBodyPartSpawnEffect components + 11 Material clones per enemy is pure overhead (~14ms spike).
+        public static bool TryFastSetupSpawnEffect(EnemySpawnEffect fx, bool reversed)
+        {
+            if (!VitaPostFX.Enabled() || fx == null)
+                return false;
+            Renderer[] rends = fx.gameObject.GetComponentsInChildren<Renderer>();
+            if (rends != null)
+            {
+                for (int i = 0; i < rends.Length; i++)
+                {
+                    Renderer r = rends[i];
+                    if (r == null)
+                        continue;
+                    RendererWrapper rw = r.GetComponent<RendererWrapper>();
+                    if (rw != null)
+                    {
+                        rw.enabled = !reversed;
+                        if (rw.material != null)
+                            rw.material.Reset();
+                    }
+                    else
+                    {
+                        r.enabled = !reversed;
+                    }
+                }
+            }
+            return true;
+        }
+
+        // =========================================================================
+        // Wave 4 combat script & Animator optimizations
+        // =========================================================================
+
+        // --- 1. Disable controller-less static prop Animators once per scene on Vita ---
+        static int s_AnimPruneScene = int.MinValue;
+        static bool s_AnimCullConfigParsed;
+        // Keep enemy Animators on AlwaysAnimate by default: SUPERHOT enemies can aim and
+        // shoot from off-screen and need accurate arm/gun/hitbox transforms when the player
+        // turns around; staggered 15 Hz stepping (s_EnableEnemyAnimLod) saves off-screen/far
+        // CPU without freezing bones. Set SUPERHOT_VITA_ANIM_CULL=1 to opt into CullUpdateTransforms.
+        static bool s_EnableEnemyAnimCull = false;
+        static bool s_EnableEnemyAnimLod = true;
+
+        static void EnsureAnimConfigParsed()
+        {
+            if (s_AnimCullConfigParsed)
+                return;
+            s_AnimCullConfigParsed = true;
+            string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_ANIM_CULL");
+            if (env == "0")
+                s_EnableEnemyAnimCull = false;
+            else if (env == "1")
+                s_EnableEnemyAnimCull = true;
+
+            string lodEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_ANIM_LOD");
+            if (lodEnv == "0")
+                s_EnableEnemyAnimLod = false;
+            else if (lodEnv == "1")
+                s_EnableEnemyAnimLod = true;
+        }
+
+        public static void DisableNoControllerAnimators(int sceneHandle)
+        {
+            if (!VitaPostFX.Enabled() || sceneHandle == s_AnimPruneScene)
+                return;
+            s_AnimPruneScene = sceneHandle;
+
+            Animator[] anims = UnityEngine.Object.FindObjectsOfType<Animator>();
+            if (anims == null || anims.Length == 0)
+                return;
+            for (int i = 0; i < anims.Length; i++)
+            {
+                Animator a = anims[i];
+                if (a == null || !a.enabled || a.runtimeAnimatorController != null)
+                    continue;
+                // Keep any Animator belonging to an enemy or weapon (EnemyPistol/Shotgun/Machinegun.Wield
+                // may assign runtimeAnimatorController dynamically).
+                if (a.GetComponentInParent<PejAiController>() != null ||
+                    a.GetComponentInParent<PejAiWeapon>() != null ||
+                    a.GetComponentInParent<Weapon>() != null)
+                    continue;
+                a.enabled = false;
+            }
+        }
+
+        public static void ConfigureEnemyAnimator(Animator anim)
+        {
+            if (!VitaPostFX.Enabled() || anim == null)
+                return;
+            EnsureAnimConfigParsed();
+            if (s_EnableEnemyAnimCull && anim.cullingMode == AnimatorCullingMode.AlwaysAnimate)
+                anim.cullingMode = AnimatorCullingMode.CullUpdateTransforms;
+            if (s_EnableEnemyAnimLod && !anim.keepAnimatorControllerStateOnDisable)
+                anim.keepAnimatorControllerStateOnDisable = true;
+        }
+
+        // --- 2. PejAiController.CanSeePlayer / CanSeePlayer360 per-frame dedup & Vita slow-mo/distant stagger ---
+        struct SightCacheEntry
+        {
+            public int Frame;
+            public int Frame360;
+            public int AfterGlowFrame;
+            public bool Saw;
+            public bool Saw360;
+        }
+
+        static readonly Dictionary<int, SightCacheEntry> s_SightCache = new Dictionary<int, SightCacheEntry>();
+
+        public static bool TryGetCachedCanSeePlayer(
+            PejAiController ctrl,
+            bool ignoreAngle,
+            bool updateAfterGlow,
+            ref float currentAfterGlow,
+            float afterGlowTime,
+            out bool result)
+        {
+            result = false;
+            if (ctrl == null)
+                return false;
+
+            int frame = Time.frameCount;
+            int id = ctrl.GetInstanceID();
+            SightCacheEntry e;
+            if (!s_SightCache.TryGetValue(id, out e))
+                return false;
+
+            // Cross-platform exact same-frame deduplication (eliminates duplicate raycast when
+            // BehaviourTree AND trailing PejAiController.Update() both call CanSeePlayer() on frame N
+            // without altering cross-frame detection or shot timing).
+            if (!ignoreAngle && e.Frame == frame)
+            {
+                result = e.Saw || currentAfterGlow > 0f;
+                return true;
+            }
+            if (ignoreAngle)
+            {
+                if (e.Frame == frame && e.Saw)
+                {
+                    result = true;
+                    return true;
+                }
+                if (e.Frame360 == frame)
+                {
+                    result = e.Saw360 || currentAfterGlow > 0f;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        public static bool RecordCanSeePlayer(bool saw, PejAiController ctrl, bool ignoreAngle)
+        {
+            if (ctrl == null)
+                return saw;
+            int frame = Time.frameCount;
+            int id = ctrl.GetInstanceID();
+            SightCacheEntry e;
+            s_SightCache.TryGetValue(id, out e);
+            if (ignoreAngle)
+            {
+                e.Frame360 = frame;
+                e.Saw360 = saw;
+            }
+            else
+            {
+                e.Frame = frame;
+                e.AfterGlowFrame = frame;
+                e.Saw = saw;
+            }
+            s_SightCache[id] = e;
+            return saw;
+        }
+
+        // --- 3. EnemySFXModulation Vita idle/stagger skip ---
+        public static bool ShouldSkipEnemySfxUpdate(EnemySFXModulation comp, AudioSource src)
+        {
+            if (!VitaPostFX.Enabled() || comp == null)
+                return false;
+            if (src == null || !src.isPlaying)
+                return true;
+            return ((Time.frameCount + comp.GetInstanceID()) & 3) != 0;
+        }
+
+        // --- 6. MonitorScreenController one-shot completion skip on Vita ---
+        public static bool ShouldSkipMonitorScreenUpdate(bool hasPlayedSound, bool updateNextFrame)
+        {
+            return VitaPostFX.Enabled() && hasPlayedSound && !updateNextFrame;
+        }
+
+        // --- 7. AudioManager.Update pitch-loop change deduplication ---
+        static int s_AudioPitchScene = int.MinValue;
+        static float s_LastAudioPitchScale = -1f;
+        static int s_LastAudioPitchCount = -1;
+
+        public static bool ShouldUpdateAudioPitches(float soundScale, int audioCount)
+        {
+            if (audioCount <= 0)
+                return false;
+            int sh = GetActiveSceneHandleCached();
+            if (sh != s_AudioPitchScene ||
+                audioCount != s_LastAudioPitchCount ||
+                Math.Abs(soundScale - s_LastAudioPitchScale) >= 1e-4f ||
+                (Time.frameCount & 7) == 0)
+            {
+                s_AudioPitchScene = sh;
+                s_LastAudioPitchScale = soundScale;
+                s_LastAudioPitchCount = audioCount;
+                return true;
+            }
+            return false;
+        }
+
+        // =========================================================================
+        // Wave 5 Final-Mile Vita CPU Optimizations
+        // =========================================================================
+
+        // --- 1. Global per-frame Vita NavMesh.CalculatePath budget ---
+        static bool s_NavBudgetParsed;
+        static int s_NavBudgetPerFrame = 1;
+        static int s_NavBudgetFrame = -1;
+        static int s_NavBudgetUsed;
+
+        static bool TryConsumeNavPathBudget()
+        {
+            if (!s_NavBudgetParsed)
+            {
+                s_NavBudgetParsed = true;
+                string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_NAV_BUDGET");
+                int v;
+                if (!string.IsNullOrEmpty(env) && int.TryParse(env, NumberStyles.Integer, CultureInfo.InvariantCulture, out v))
+                    s_NavBudgetPerFrame = v < 1 ? 1 : v;
+            }
+            int frame = Time.frameCount;
+            if (frame != s_NavBudgetFrame)
+            {
+                s_NavBudgetFrame = frame;
+                s_NavBudgetUsed = 0;
+            }
+            if (s_NavBudgetUsed >= s_NavBudgetPerFrame)
+                return false;
+            s_NavBudgetUsed++;
+            return true;
+        }
+
+        // Lazy zero-alloc replacements for AIEnvironment.PickRandomLocation / PickWorstLocation on Vita.
+        public static Vector3 FastPickRandomLocation(Vector3 startLoc, ref EnvironmentProbe probe)
+        {
+            probe = null;
+            List<EnvironmentProbe> probes = AIEnvironment.GetEnvironmentProbes();
+            if (probes == null || probes.Count == 0)
+                return startLoc;
+
+            int pCount = probes.Count;
+            if (s_ProbeBuf.Length < pCount)
+                s_ProbeBuf = new ProbeCandidate[pCount * 2];
+
+            int n = 0;
+            for (int i = 0; i < pCount; i++)
+            {
+                EnvironmentProbe p = probes[i];
+                if (p == null || p.TacticalUtility <= 0f)
+                    continue;
+                s_ProbeBuf[n].Probe = p;
+                n++;
+            }
+            if (n <= 1)
+                return startLoc;
+
+            if (s_LocPickerPath == null)
+                s_LocPickerPath = new NavMeshPath();
+
+            int startIdx = UnityEngine.Random.Range(0, n);
+            int checks = n < 3 ? n : 3;
+            for (int k = 0; k < checks; k++)
+            {
+                if (!TryConsumeNavPathBudget() && k > 0)
+                    break;
+                EnvironmentProbe p = s_ProbeBuf[(startIdx + k) % n].Probe;
+                s_LocPickerPath.ClearCorners();
+                if (NavMesh.CalculatePath(startLoc, p.Position, -1, s_LocPickerPath) &&
+                    s_LocPickerPath.status == NavMeshPathStatus.PathComplete)
+                {
+                    probe = p;
+                    return p.Position;
+                }
+            }
+            return startLoc;
+        }
+
+        public static Vector3 FastPickWorstLocation(
+            Vector3 startLoc,
+            ref EnvironmentProbe probe,
+            float utilityThreshold,
+            float distanceThreshold)
+        {
+            probe = null;
+            List<EnvironmentProbe> probes = AIEnvironment.GetEnvironmentProbes();
+            if (probes == null || probes.Count == 0)
+                return startLoc;
+
+            int pCount = probes.Count;
+            if (s_ProbeBuf.Length < pCount)
+                s_ProbeBuf = new ProbeCandidate[pCount * 2];
+
+            float minUtil = 1f;
+            for (int i = 0; i < pCount; i++)
+            {
+                EnvironmentProbe p = probes[i];
+                if (p != null && p.TacticalUtility < minUtil)
+                    minUtil = p.TacticalUtility;
+            }
+
+            float utilCut = minUtil + utilityThreshold;
+            int n = 0;
+            for (int i = 0; i < pCount; i++)
+            {
+                EnvironmentProbe p = probes[i];
+                if (p == null || p.TacticalUtility >= utilCut)
+                    continue;
+                Vector3 d = p.Position - startLoc;
+                // Store NEGATIVE sqrDist so SortProbeCandidates puts farthest first.
+                s_ProbeBuf[n].Probe = p;
+                s_ProbeBuf[n].SqrDist = -(d.x * d.x + d.y * d.y + d.z * d.z);
+                s_ProbeBuf[n].Reach = 0;
+                n++;
+            }
+            if (n == 0)
+                return startLoc;
+
+            SortProbeCandidates(n);
+            if (s_LocPickerPath == null)
+                s_LocPickerPath = new NavMeshPath();
+
+            int checks = n < 3 ? n : 3;
+            for (int i = 0; i < checks; i++)
+            {
+                if (!TryConsumeNavPathBudget() && i > 0)
+                    break;
+                EnvironmentProbe p = s_ProbeBuf[i].Probe;
+                s_LocPickerPath.ClearCorners();
+                if (NavMesh.CalculatePath(startLoc, p.Position, -1, s_LocPickerPath) &&
+                    s_LocPickerPath.status == NavMeshPathStatus.PathComplete)
+                {
+                    probe = p;
+                    return p.Position;
+                }
+            }
+            return startLoc;
+        }
+
+        // --- 2. Enemy Animator 15 Hz staggered reduced-rate stepping (SUPERHOT_VITA_ANIM_LOD) ---
+        struct EnemyAnimLodState
+        {
+            public int SpawnFrame;
+            public int LastFrame;
+            public float AccumDt;
+            public bool ManualMode;
+            public bool SteppedThisFrame;
+        }
+
+        static readonly Dictionary<int, EnemyAnimLodState> s_EnemyAnimLod = new Dictionary<int, EnemyAnimLodState>();
+
+        // --- Vita grounded enemy contact shadows (1 shared 32x32 texture, 1 material, 1 quad mesh) ---
+        static bool s_ContactShadowConfigParsed;
+        static bool s_ContactShadowsEnabled = true;
+        static bool s_ContactShadowAssetsAttempted;
+        static Texture2D s_ContactShadowTex;
+        static Material s_ContactShadowMat;
+        static Mesh s_ContactShadowMesh;
+        static readonly Dictionary<int, GameObject> s_EnemyContactShadows = new Dictionary<int, GameObject>();
+
+        static bool EnsureContactShadowConfig()
+        {
+            if (!s_ContactShadowConfigParsed)
+            {
+                s_ContactShadowConfigParsed = true;
+                string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_CONTACT_SHADOWS");
+                if (env == "0")
+                    s_ContactShadowsEnabled = false;
+                else if (env == "1")
+                    s_ContactShadowsEnabled = true;
+            }
+            return s_ContactShadowsEnabled && VitaPostFX.Enabled() && !VitaPostFX.ShadowsEnabled();
+        }
+
+        static bool EnsureContactShadowAssets()
+        {
+            if (s_ContactShadowMat != null && s_ContactShadowMesh != null && s_ContactShadowTex != null)
+                return true;
+            if (s_ContactShadowAssetsAttempted && (s_ContactShadowMat == null || s_ContactShadowMesh == null))
+                return false;
+            s_ContactShadowAssetsAttempted = true;
+
+            Shader sh = Shader.Find("Legacy Shaders/Particles/Alpha Blended");
+            if (sh == null)
+                sh = Shader.Find("Particles/Alpha Blended");
+            if (sh == null)
+                return false;
+
+            const int size = 32;
+            Texture2D tex = new Texture2D(size, size, TextureFormat.RGBA32, false);
+            tex.name = "VitaContactShadow32";
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.hideFlags = HideFlags.HideAndDontSave;
+            Color32[] pixels = new Color32[size * size];
+            for (int y = 0; y < size; y++)
+            {
+                float ny = ((y + 0.5f) / size - 0.5f) * 2.0f;
+                for (int x = 0; x < size; x++)
+                {
+                    float nx = ((x + 0.5f) / size - 0.5f) * 2.0f;
+                    float r = (float)Math.Sqrt(nx * nx + ny * ny) / 0.92f;
+                    float t = r < 1.0f ? (1.0f - r) : 0.0f;
+                    float a = 0.44f * t * t * (3.0f - 2.0f * t);
+                    byte ab = (byte)(a * 255f + 0.5f);
+                    // Cool blue-slate shadow tint matching SUPERHOT's concrete rooms.
+                    pixels[y * size + x] = new Color32(28, 38, 48, ab);
+                }
+            }
+            tex.SetPixels32(pixels);
+            tex.Apply(false, true);
+
+            Material mat = new Material(sh);
+            mat.name = "VitaContactShadowMat";
+            mat.hideFlags = HideFlags.HideAndDontSave;
+            mat.mainTexture = tex;
+            mat.SetColor("_TintColor", new Color(0.5f, 0.5f, 0.5f, 0.5f));
+
+            Mesh mesh = new Mesh();
+            mesh.name = "VitaContactShadowQuad";
+            mesh.hideFlags = HideFlags.HideAndDontSave;
+            const float halfW = 0.46f;
+            const float halfD = 0.52f;
+            const float offX = 0.06f;
+            const float offZ = 0.05f;
+            mesh.vertices = new Vector3[]
+            {
+                new Vector3(offX - halfW, 0f, offZ - halfD),
+                new Vector3(offX + halfW, 0f, offZ - halfD),
+                new Vector3(offX + halfW, 0f, offZ + halfD),
+                new Vector3(offX - halfW, 0f, offZ + halfD),
+            };
+            mesh.uv = new Vector2[]
+            {
+                new Vector2(0f, 0f),
+                new Vector2(1f, 0f),
+                new Vector2(1f, 1f),
+                new Vector2(0f, 1f),
+            };
+            mesh.colors = new Color[]
+            {
+                Color.white,
+                Color.white,
+                Color.white,
+                Color.white,
+            };
+            mesh.normals = new Vector3[]
+            {
+                Vector3.up,
+                Vector3.up,
+                Vector3.up,
+                Vector3.up,
+            };
+            mesh.triangles = new int[] { 0, 3, 2, 0, 2, 1 };
+            mesh.RecalculateBounds();
+
+            s_ContactShadowTex = tex;
+            s_ContactShadowMat = mat;
+            s_ContactShadowMesh = mesh;
+            return true;
+        }
+
+        public static void AttachEnemyContactShadow(PejAiAnimator pa)
+        {
+            if (pa == null || !EnsureContactShadowConfig())
+                return;
+            if (!EnsureContactShadowAssets())
+                return;
+
+            GetActiveSceneHandleCached();
+            int id = pa.GetInstanceID();
+            GameObject existing;
+            if (s_EnemyContactShadows.TryGetValue(id, out existing) && existing != null)
+            {
+                if (!existing.activeSelf)
+                    existing.SetActive(true);
+                return;
+            }
+
+            Transform parent = pa.transform;
+            if (parent == null)
+                return;
+
+            GameObject go = new GameObject("VitaContactShadow");
+            go.layer = 0;
+            Transform tf = go.transform;
+            tf.SetParent(parent, false);
+            tf.localPosition = new Vector3(0f, 0.016f, 0f);
+            tf.localRotation = Quaternion.identity;
+            tf.localScale = Vector3.one;
+
+            MeshFilter mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = s_ContactShadowMesh;
+
+            MeshRenderer mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = s_ContactShadowMat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+
+            s_EnemyContactShadows[id] = go;
+        }
+
+        public static void OnEnemyAnimatorKilled(PejAiAnimator pa)
+        {
+            if (pa == null)
+                return;
+            int id = pa.GetInstanceID();
+            if (s_EnemyAnimLod.Count != 0)
+                s_EnemyAnimLod.Remove(id);
+            GameObject shadowGo;
+            if (s_EnemyContactShadows.Count != 0 && s_EnemyContactShadows.TryGetValue(id, out shadowGo))
+            {
+                s_EnemyContactShadows.Remove(id);
+                if (shadowGo != null && shadowGo.activeSelf)
+                    shadowGo.SetActive(false);
+            }
+        }
+
+        public static bool PrepareEnemyAnimatorLateUpdate(
+            PejAiAnimator pa,
+            Animator anim,
+            PejAiController mind,
+            bool deferredBulletSpawn,
+            bool toKill,
+            float grabIKWeight,
+            float meleeWeight,
+            float meleeWeaponWeight,
+            bool useBodyRotation,
+            bool animAimIKWeight)
+        {
+            if (!VitaPostFX.Enabled() || pa == null || anim == null || mind == null)
+                return true;
+            EnsureAnimConfigParsed();
+            if (!s_EnableEnemyAnimLod)
+                return true;
+
+            int id = pa.GetInstanceID();
+            if (toKill || mind.IsDead)
+            {
+                s_EnemyAnimLod.Remove(id);
+                return true;
+            }
+
+            int frame = Time.frameCount;
+            EnemyAnimLodState st;
+            if (!s_EnemyAnimLod.TryGetValue(id, out st))
+            {
+                st.SpawnFrame = frame;
+                st.LastFrame = frame;
+                st.AccumDt = 0f;
+                st.ManualMode = false;
+                st.SteppedThisFrame = true;
+                s_EnemyAnimLod[id] = st;
+                return true;
+            }
+
+            if (st.LastFrame == frame)
+                return st.SteppedThisFrame;
+            st.LastFrame = frame;
+
+            // Keep full 30 Hz Animator stepping for first 6 frames after spawn so initial bind/pose completes cleanly.
+            if ((frame - st.SpawnFrame) < 6)
+            {
+                st.SteppedThisFrame = true;
+                s_EnemyAnimLod[id] = st;
+                return true;
+            }
+
+            bool critical = deferredBulletSpawn || grabIKWeight > 0.01f || useBodyRotation || animAimIKWeight;
+
+            bool wantStagger = false;
+            if (!critical)
+            {
+                EnsureLookAtCam();
+                if (s_LookAtHasCam)
+                {
+                    Vector3 d = pa.transform.position - s_LookAtCamPos;
+                    float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
+                    bool closeMelee = (meleeWeight > 0.25f || meleeWeaponWeight > 0.25f) && sqrDist < 25f;
+                    if (!closeMelee)
+                    {
+                        bool behindCam = false;
+                        if (sqrDist > 6.25f)
+                        {
+                            float dot = d.x * s_LookAtCamFwd.x + d.y * s_LookAtCamFwd.y + d.z * s_LookAtCamFwd.z;
+                            behindCam = dot < 0f && (dot * dot) > 0.0225f * sqrDist;
+                        }
+                        bool farEnemy = sqrDist > 100f; // > 10m away
+                        bool slowMoDist = Time.timeScale <= 0.15f && sqrDist > 12.25f; // resting slow-mo > 3.5m
+                        wantStagger = behindCam || farEnemy || slowMoDist;
+                    }
+                }
+            }
+
+            if (!st.ManualMode)
+            {
+                if (wantStagger)
+                {
+                    if (!anim.keepAnimatorControllerStateOnDisable)
+                        anim.keepAnimatorControllerStateOnDisable = true;
+                    if (anim.enabled)
+                        anim.enabled = false;
+                    st.ManualMode = true;
+                    st.AccumDt = 0f;
+                }
+                // Automatic animator::update() already ran earlier on this transition frame.
+                st.SteppedThisFrame = true;
+                s_EnemyAnimLod[id] = st;
+                return true;
+            }
+
+            st.AccumDt += Time.deltaTime;
+            bool stepNow = !wantStagger || (((frame + id) & 1) == 0);
+            if (stepNow)
+            {
+                float stepDt = st.AccumDt;
+                st.AccumDt = 0f;
+                if (anim.enabled)
+                    anim.enabled = false;
+                anim.Update(stepDt);
+                st.SteppedThisFrame = true;
+                s_EnemyAnimLod[id] = st;
+                return true;
+            }
+
+            st.SteppedThisFrame = false;
+            s_EnemyAnimLod[id] = st;
+            return false;
+        }
+
+        // --- 3. Animator Float/Int value cache + GunfightLayerToAimIK curve cache ---
+        static readonly Dictionary<long, float> s_AnimFloats = new Dictionary<long, float>();
+        static readonly Dictionary<long, int> s_AnimInts = new Dictionary<long, int>();
+        static AnimationCurve s_LastAimCurve;
+        static float s_LastAimCurveIn = float.NaN;
+        static float s_LastAimCurveOut;
+
+        public static void SetAnimatorFloatCached(Animator anim, int paramId, float value)
+        {
+            if (anim == null)
+                return;
+            long key = ((long)anim.GetInstanceID() << 32) | (uint)paramId;
+            float prev;
+            if (s_AnimFloats.TryGetValue(key, out prev) && Math.Abs(prev - value) < 1e-4f)
+                return;
+            s_AnimFloats[key] = value;
+            anim.SetFloat(paramId, value);
+        }
+
+        public static void SetAnimatorIntCached(Animator anim, int paramId, int value)
+        {
+            if (anim == null)
+                return;
+            long key = ((long)anim.GetInstanceID() << 32) | (uint)paramId;
+            int prev;
+            if (s_AnimInts.TryGetValue(key, out prev) && prev == value)
+                return;
+            s_AnimInts[key] = value;
+            anim.SetInteger(paramId, value);
+        }
+
+        public static float EvaluateGunfightAimIKCached(AnimationCurve curve, float weight)
+        {
+            if (curve == null)
+                return 0f;
+            if (object.ReferenceEquals(curve, s_LastAimCurve) && Math.Abs(weight - s_LastAimCurveIn) < 1e-5f)
+                return s_LastAimCurveOut;
+            float res = curve.Evaluate(weight);
+            s_LastAimCurve = curve;
+            s_LastAimCurveIn = weight;
+            s_LastAimCurveOut = res;
+            return res;
+        }
+
+        // --- 4. PejAiController velocity cache, agent speed cache, and transform dirty-guard ---
+        struct EnemyVelCacheEntry
+        {
+            public int Frame;
+            public Vector3 Vel;
+        }
+
+        static readonly Dictionary<int, EnemyVelCacheEntry> s_EnemyVelCache = new Dictionary<int, EnemyVelCacheEntry>();
+        static readonly Dictionary<int, float> s_AgentSpeedCache = new Dictionary<int, float>();
+        static readonly Dictionary<int, Vector3> s_EnemyBodyPosCache = new Dictionary<int, Vector3>();
+        static readonly Dictionary<int, Quaternion> s_EnemyBodyRotCache = new Dictionary<int, Quaternion>();
+        static readonly Dictionary<int, float> s_EnemyRootYawCache = new Dictionary<int, float>();
+
+        public static Vector2 FastGetCurrentVelocity(
+            PejAiController ctrl,
+            bool isBrick,
+            NavMeshAgent agent,
+            Rigidbody rb,
+            float walkingSpeed)
+        {
+            if (ctrl == null)
+                return Vector2.zero;
+
+            int id = ctrl.GetInstanceID();
+            int frame = Time.frameCount;
+            EnemyVelCacheEntry e;
+            Vector3 v;
+            if (s_EnemyVelCache.TryGetValue(id, out e) && e.Frame == frame)
+            {
+                v = e.Vel;
+            }
+            else
+            {
+                if (isBrick)
+                    v = rb != null ? rb.velocity : Vector3.zero;
+                else
+                    v = agent != null ? agent.velocity : Vector3.zero;
+                e.Frame = frame;
+                e.Vel = v;
+                s_EnemyVelCache[id] = e;
+            }
+
+            if (isBrick)
+            {
+                float x = Mathf.Clamp(v.x, -walkingSpeed, walkingSpeed);
+                float z = Mathf.Clamp(v.z, -walkingSpeed, walkingSpeed);
+                return new Vector2(x, z);
+            }
+            return new Vector2(v.x, v.z);
+        }
+
+        public static void SetAgentSpeedCached(NavMeshAgent agent, float speed)
+        {
+            if (agent == null)
+                return;
+            int id = agent.GetInstanceID();
+            float prev;
+            if (s_AgentSpeedCache.TryGetValue(id, out prev) && Math.Abs(prev - speed) < 1e-5f)
+                return;
+            s_AgentSpeedCache[id] = speed;
+            agent.speed = speed;
+        }
+
+        public static void SetEnemyRootYawIfChanged(Transform tf, float yaw)
+        {
+            if (tf == null)
+                return;
+            int id = tf.GetInstanceID();
+            float prev;
+            if (s_EnemyRootYawCache.TryGetValue(id, out prev) && Math.Abs(prev - yaw) < 1e-4f)
+                return;
+            s_EnemyRootYawCache[id] = yaw;
+            tf.rotation = Quaternion.Euler(0f, yaw, 0f);
+        }
+
+        public static void SetEnemyBodyTransformIfChanged(Transform tf, Vector3 pos, Quaternion rot)
+        {
+            if (tf == null)
+                return;
+            int id = tf.GetInstanceID();
+            Vector3 prevPos;
+            if (!s_EnemyBodyPosCache.TryGetValue(id, out prevPos) ||
+                (pos - prevPos).sqrMagnitude > 1e-8f)
+            {
+                s_EnemyBodyPosCache[id] = pos;
+                tf.position = pos;
+            }
+            Quaternion prevRot;
+            if (!s_EnemyBodyRotCache.TryGetValue(id, out prevRot) ||
+                Math.Abs(Quaternion.Dot(rot, prevRot)) < 0.999999f)
+            {
+                s_EnemyBodyRotCache[id] = rot;
+                tf.rotation = rot;
+            }
+        }
+
+        // --- 5. Centralized PiotrThis.FixedUpdate (eliminates ~22,800 MonoBehaviour dispatches) ---
+        struct ActivePiotrFixedEntry
+        {
+            public PiotrThis Comp;
+            public int Id;
+            public int OrigStride;
+        }
+
+        static readonly List<ActivePiotrFixedEntry> s_ActiveFixedPiotrs = new List<ActivePiotrFixedEntry>();
+        static readonly List<int> s_ActiveFixedCounters = new List<int>();
+        static readonly Dictionary<int, int> s_ActiveFixedPiotrIndex = new Dictionary<int, int>();
+
+        public static void RegisterActivePiotrFixed(PiotrThis p)
+        {
+            if (p == null || !p.AutoRecording || p.mode == PiotrThis.PiotringMode.EnemySlave)
+                return;
+            int id = p.GetInstanceID();
+            if (s_SettledRecorderIds.Contains(id))
+                return;
+            int idx;
+            if (s_ActiveFixedPiotrIndex.TryGetValue(id, out idx) && idx >= 0 && idx < s_ActiveFixedPiotrs.Count)
+                return;
+            ActivePiotrFixedEntry entry;
+            entry.Comp = p;
+            entry.Id = id;
+            if (p.mode == PiotrThis.PiotringMode.Weapon || p.mode == PiotrThis.PiotringMode.WeaponSkinnedMesh)
+                entry.OrigStride = 0;
+            else if (p.mode == PiotrThis.PiotringMode.Light)
+                entry.OrigStride = 6;
+            else
+                entry.OrigStride = 3;
+            s_ActiveFixedPiotrIndex[id] = s_ActiveFixedPiotrs.Count;
+            s_ActiveFixedPiotrs.Add(entry);
+            s_ActiveFixedCounters.Add(0);
+        }
+
+        static void UnregisterActivePiotrFixedById(int id)
+        {
+            int idx;
+            if (!s_ActiveFixedPiotrIndex.TryGetValue(id, out idx))
+                return;
+            s_ActiveFixedPiotrIndex.Remove(id);
+            int last = s_ActiveFixedPiotrs.Count - 1;
+            if (idx >= 0 && idx < last)
+            {
+                ActivePiotrFixedEntry moved = s_ActiveFixedPiotrs[last];
+                s_ActiveFixedPiotrs[idx] = moved;
+                s_ActiveFixedCounters[idx] = s_ActiveFixedCounters[last];
+                s_ActiveFixedPiotrIndex[moved.Id] = idx;
+            }
+            if (last >= 0 && idx >= 0 && idx <= last)
+            {
+                s_ActiveFixedPiotrs.RemoveAt(last);
+                s_ActiveFixedCounters.RemoveAt(last);
+            }
+        }
+
+        public static void TickActivePiotrFixedUpdates()
+        {
+            int count = s_ActiveFixedPiotrs.Count;
+            if (count == 0)
+                return;
+
+            for (int i = count - 1; i >= 0; i--)
+            {
+                ActivePiotrFixedEntry e = s_ActiveFixedPiotrs[i];
+                PiotrThis p = e.Comp;
+                if (p == null)
+                {
+                    UnregisterActivePiotrFixedById(e.Id);
+                    continue;
+                }
+
+                int c = s_ActiveFixedCounters[i] - 1;
+                if (c <= 0)
+                {
+                    RegisterPendingPiotrRecord(p);
+                    c = EffectivePiotrStride(e.OrigStride, p);
+                }
+                s_ActiveFixedCounters[i] = c;
+            }
+        }
+
+        // --- 6. O(1) SHMeshMimic lookup cache + gun-shard pre-activation PiotrThis suppression ---
+        static SHMimicsManager s_LastMeshMimicMgr;
+        static int s_LastMeshMimicScene = int.MinValue;
+        static readonly Dictionary<long, SHMeshMimic> s_MeshMimicCache = new Dictionary<long, SHMeshMimic>();
+
+        public static SHMeshMimic FastGetMeshMimic(SHMimicsManager mgr, PiotrThis p)
+        {
+            if (mgr == null || p == null)
+                return null;
+
+            int sh = GetActiveSceneHandleCached();
+            if (!object.ReferenceEquals(mgr, s_LastMeshMimicMgr) || sh != s_LastMeshMimicScene)
+            {
+                s_LastMeshMimicMgr = mgr;
+                s_LastMeshMimicScene = sh;
+                s_MeshMimicCache.Clear();
+            }
+
+            Mesh mesh = p.Mesh;
+            RendererWrapper rw = p.RendererWrapper;
+            if (mesh != null && rw != null && rw.materials != null && rw.materials.Length == 1 &&
+                rw.materials[0] != null && rw.materials[0].MaterialDefinition != null)
+            {
+                long key = ((long)mesh.GetInstanceID() << 32) | (uint)rw.materials[0].MaterialDefinition.ID;
+                SHMeshMimic cached;
+                if (s_MeshMimicCache.TryGetValue(key, out cached) && cached != null && cached.IsEqual(p))
+                    return cached;
+                SHMeshMimic fresh = mgr.GetMimic<SHMeshMimic>(p);
+                if (fresh != null)
+                    s_MeshMimicCache[key] = fresh;
+                return fresh;
+            }
+
+            return mgr.GetMimic<SHMeshMimic>(p);
+        }
+
+        // Disables PiotrThis on inactive gun shatter shards BEFORE SetActive(true) on Vita when
+        // debris shard recording is off, eliminating 15-20 wasted OnEnable->Initialize->AcquireMimic
+        // ->OnDisable->ReleaseMimic pairs on shatter frames (e.g. f273 4.0ms PiotrThis.OnEnable spike).
+        public static void PrepareGunShatterBeforeActivate(GameObject shatteredInstance)
+        {
+            if (!VitaPostFX.Enabled() || shatteredInstance == null)
+                return;
+            EnsurePhysConfig();
+            if (s_RecordDebrisShards)
+                return;
+            PiotrThis[] piotrs = shatteredInstance.GetComponentsInChildren<PiotrThis>(true);
+            if (piotrs == null)
+                return;
+            for (int i = 0; i < piotrs.Length; i++)
+            {
+                PiotrThis p = piotrs[i];
+                if (p != null && p.enabled)
+                    p.enabled = false;
+            }
+        }
+
+        // --- 7. Fast single-read PejAiTarget.Update() (PejAiLookAtTarget + AimTarget) ---
+        public static void FastPejAiTargetUpdate(
+            PejAiTarget self,
+            ref Vector3 targetPosition,
+            ref bool prevPivotExists,
+            ref bool isTargetInSight,
+            out bool callOnCorrect,
+            out float correctAngle,
+            out bool callCorrectPos)
+        {
+            callOnCorrect = false;
+            correctAngle = 0f;
+            callCorrectPos = false;
+            if (self == null)
+                return;
+
+            Transform pivot = self.Pivot;
+            bool pivotExists = pivot != null;
+            Transform target = self.Target;
+            Transform selfTf = self.transform;
+
+            if (pivotExists && !prevPivotExists && target != null)
+            {
+                Vector3 tp = target.position;
+                targetPosition = tp;
+                selfTf.position = tp;
+            }
+            prevPivotExists = pivotExists;
+
+            if (target == null)
+                return;
+
+            if (!pivotExists)
+            {
+                Vector3 tp = target.position;
+                targetPosition = tp;
+                selfTf.position = tp;
+                return;
+            }
+
+            Vector3 pivotPos = pivot.position;
+            Vector3 tPos = target.position;
+            Vector3 diff = tPos - pivotPos;
+            float diffMag = diff.magnitude;
+            Vector3 dir = diffMag > 1e-5f ? (diff / diffMag) : Vector3.zero;
+            float dist = self.DistanceToTarget;
+            Vector3 desired = new Vector3(
+                pivotPos.x + dir.x * dist,
+                pivotPos.y + dir.y * dist,
+                pivotPos.z + dir.z * dist);
+
+            Vector3 flat = new Vector3(desired.x - pivotPos.x, 0f, desired.z - pivotPos.z);
+            float flatMag = flat.magnitude;
+            if (flatMag > 1e-5f)
+            {
+                flat.x /= flatMag;
+                flat.z /= flatMag;
+            }
+            else
+            {
+                flat = Vector3.zero;
+            }
+
+            Vector3 bodyFwd = self.Body.forward;
+            // Exact inline of SHMath.SignedAngle(flat, bodyFwd)
+            Vector3 nb = bodyFwd.normalized;
+            float dotFb = flat.x * nb.x + flat.y * nb.y + flat.z * nb.z;
+            if (dotFb > 1f) dotFb = 1f;
+            else if (dotFb < -1f) dotFb = -1f;
+            float signedAngle = Mathf.Acos(dotFb);
+            float crossY = flat.z * nb.x - flat.x * nb.z;
+            if (crossY < 0f)
+                signedAngle = -signedAngle;
+
+            if (Mathf.Abs(57.29578f * signedAngle) > self.MaxAngle)
+            {
+                // Exact inline of SHMath.RotateVector3(bodyFwd, Mathf.Sign(signedAngle) * MaxAngle * Deg2Rad)
+                float rotAng = Mathf.Sign(signedAngle) * self.MaxAngle * 0.01745329f;
+                float cosA = Mathf.Cos(rotAng);
+                float sinA = Mathf.Sin(rotAng);
+                float rx = cosA * bodyFwd.x - sinA * bodyFwd.z;
+                float rz = sinA * bodyFwd.x + cosA * bodyFwd.z;
+                desired = new Vector3(
+                    pivotPos.x + rx * dist,
+                    pivotPos.y,
+                    pivotPos.z + rz * dist);
+                callOnCorrect = true;
+                correctAngle = signedAngle;
+                isTargetInSight = false;
+            }
+            else
+            {
+                isTargetInSight = true;
+            }
+
+            targetPosition = desired;
+
+            bool vita = VitaPostFX.Enabled();
+            if (self.ImmidiateMode)
+            {
+                selfTf.position = desired;
+            }
+            else
+            {
+                Vector3 curPos = selfTf.position;
+                Vector3 delta = new Vector3(desired.x - curPos.x, desired.y - curPos.y, desired.z - curPos.z);
+                float sqrMag = delta.x * delta.x + delta.y * delta.y + delta.z * delta.z;
+                if (sqrMag < 1e-4f)
+                {
+                    if (!vita || sqrMag > 1e-6f)
+                        selfTf.position = desired;
+                }
+                else
+                {
+                    float scale = self.Speed * Time.deltaTime;
+                    // Exact inline of SHMath.Min(delta * scale, delta)
+                    float stepFactor = Math.Abs(scale) < 1f ? scale : 1f;
+                    Vector3 step = new Vector3(delta.x * stepFactor, delta.y * stepFactor, delta.z * stepFactor);
+                    if (!vita || (step.x * step.x + step.y * step.y + step.z * step.z) > 1e-8f)
+                        selfTf.position = new Vector3(curPos.x + step.x, curPos.y + step.y, curPos.z + step.z);
+                    callCorrectPos = true;
+                }
+            }
+
+            if (!vita && self.TargetPositionDebug != null)
+                self.TargetPositionDebug.position = targetPosition;
+        }
+
+        // --- 8. PejAiBody.Update() clean-material Reset() loop skip ---
+        static readonly HashSet<int> s_CleanBodyIds = new HashSet<int>();
+
+        public static bool ShouldSkipPejAiBodyCleanReset(PejAiBody body, bool hasActiveEffect)
+        {
+            if (body == null)
+                return false;
+            int id = body.GetInstanceID();
+            if (hasActiveEffect)
+            {
+                s_CleanBodyIds.Remove(id);
+                return false;
+            }
+            return !s_CleanBodyIds.Add(id);
+        }
+
+        // --- 9. Ragdoll GlassBreaker bone filter ---
+        // PejAiAnimator.Kill() calls AddComponent<GlassBreaker>() on all 17 ragdoll bone colliders
+        // (17 Internal_AddComponentWithType icalls in one frame). GlassBreaker is a pure marker
+        // component checked on glass impact; on Vita, keeping it on Hips/Chest/Head preserves
+        // torso/head glass smashing (and replay/pacing Hips markers) while saving ~2 ms per kill.
+        public static GlassBreaker MaybeAddRagdollGlassBreaker(GameObject go)
+        {
+            if (go == null)
+                return null;
+            if (VitaPostFX.Enabled())
+            {
+                string n = go.name;
+                if (!string.Equals(n, "Hips", StringComparison.Ordinal) &&
+                    !string.Equals(n, "Chest", StringComparison.Ordinal) &&
+                    !string.Equals(n, "Head", StringComparison.Ordinal))
+                    return null;
+            }
+            return go.AddComponent<GlassBreaker>();
+        }
+
+        // --- 10. Per-frame collision sound burst throttle + duplicate Play() skip ---
+        // Simultaneous glass shard and ragdoll bone impacts fire 15-20 AudioManager.PlaySound()
+        // calls in a single frame, saturating the Vita audio worker thread. Cap collision-handler
+        // sounds to 2 per frame on Vita (leaving BodyPartMeshCutter.RemoveBodyPart untouched so
+        // deterministic shatter RNG stays identical). Also skip the redundant second AudioSource.Play()
+        // in AudioManager.PlaySound() when SoundClipRandomizer.OnEnable() already started the voice.
+        static int s_ColSndFrame = -1;
+        static int s_ColSndCount;
+
+        public static AudioSource PlayCollisionSoundThrottled(
+            AudioManager mgr,
+            GameObject soundPrefab,
+            Vector3 pos,
+            float delay,
+            int priority)
+        {
+            if (mgr == null || soundPrefab == null)
+                return null;
+            if (VitaPostFX.Enabled())
+            {
+                int frame = Time.frameCount;
+                if (frame != s_ColSndFrame)
+                {
+                    s_ColSndFrame = frame;
+                    s_ColSndCount = 0;
+                }
+                if (s_ColSndCount >= 2)
+                    return null;
+                s_ColSndCount++;
+            }
+            return mgr.PlaySound(soundPrefab, pos, delay, priority);
+        }
+
+        public static void PlayAudioSourceIfNotPlaying(AudioSource src)
+        {
+            if (src == null)
+                return;
+            if (VitaPostFX.Enabled() && src.isPlaying)
+                return;
+            src.Play();
         }
     }
 }

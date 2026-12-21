@@ -210,6 +210,7 @@ static class VitaPostFX
         FieldDefinition powerPropField = cmos.Fields.SingleOrDefault(f => f.Name == "powerProperty");
         TypeDefinition floatPropType = cmos.NestedTypes.SingleOrDefault(t => t.Name == "MaterialFloatProperty");
         TypeDefinition texPropType = cmos.NestedTypes.SingleOrDefault(t => t.Name == "MaterialTextureProperty");
+        TypeDefinition colorPropType = cmos.NestedTypes.SingleOrDefault(t => t.Name == "MaterialColorProperty");
 
         // Grab the exact closed generic Value field reference from GetEffectBoolPower().
         FieldReference floatValueField = null;
@@ -228,13 +229,15 @@ static class VitaPostFX
 
         if (awake == null || hasPower == null || getPower == null || getProp == null ||
             shaderField == null || powerPropField == null || floatPropType == null ||
-            texPropType == null || texPropType.BaseType == null || floatValueField == null)
+            texPropType == null || texPropType.BaseType == null ||
+            colorPropType == null || colorPropType.BaseType == null || floatValueField == null)
         {
             errors.Add("VitaPostFX: missing expected CustomMaterialOnScreen members");
             return 0;
         }
 
         var texValueField = new FieldReference("Value", floatValueField.FieldType, texPropType.BaseType);
+        var colorValueField = new FieldReference("Value", floatValueField.FieldType, colorPropType.BaseType);
 
         // Add private cached fields (zero allocations per frame).
         var vitaKindField = new FieldDefinition("__vitaKind", FieldAttributes.Private, module.TypeSystem.Int32);
@@ -247,6 +250,7 @@ static class VitaPostFX
         var vitaPropG = new FieldDefinition("__vitaPropG", FieldAttributes.Private, floatPropType);
         var vitaPropH = new FieldDefinition("__vitaPropH", FieldAttributes.Private, floatPropType);
         var vitaPropI = new FieldDefinition("__vitaPropI", FieldAttributes.Private, floatPropType);
+        var vitaColorA = new FieldDefinition("__vitaColorA", FieldAttributes.Private, colorPropType);
         cmos.Fields.Add(vitaKindField);
         cmos.Fields.Add(vitaPropA);
         cmos.Fields.Add(vitaPropB);
@@ -257,6 +261,7 @@ static class VitaPostFX
         cmos.Fields.Add(vitaPropG);
         cmos.Fields.Add(vitaPropH);
         cmos.Fields.Add(vitaPropI);
+        cmos.Fields.Add(vitaColorA);
 
         // Helper: private static float __VitaFloatVal(MaterialFloatProperty p) => p != null ? p.Value : 0f;
         var floatValHelper = new MethodDefinition(
@@ -304,6 +309,29 @@ static class VitaPostFX
         var shaderType = new TypeReference("UnityEngine", "Shader", module, coreRef);
         var textureType = new TypeReference("UnityEngine", "Texture", module, coreRef);
         var behaviourType = new TypeReference("UnityEngine", "Behaviour", module, coreRef);
+        var colorType = new TypeReference("UnityEngine", "Color", module, coreRef) { IsValueType = true };
+        var colorBlackRef = new MethodReference("get_black", colorType, colorType) { HasThis = false };
+
+        // Helper: private static Color __VitaColorVal(MaterialColorProperty p) => p != null ? p.Value : Color.black;
+        var colorValHelper = new MethodDefinition(
+            "__VitaColorVal",
+            MethodAttributes.Private | MethodAttributes.Static | MethodAttributes.HideBySig,
+            colorType);
+        colorValHelper.Parameters.Add(new ParameterDefinition("p", ParameterAttributes.None, colorPropType));
+        colorValHelper.Body.InitLocals = false;
+        {
+            ILProcessor il = colorValHelper.Body.GetILProcessor();
+            Instruction retBlack = il.Create(OpCodes.Call, colorBlackRef);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Brfalse, retBlack);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, colorValueField);
+            il.Emit(OpCodes.Ret);
+            il.Append(retBlack);
+            il.Emit(OpCodes.Ret);
+        }
+        cmos.Methods.Add(colorValHelper);
+        changed.Add(colorValHelper);
 
         // Helper: private Texture __VitaGetTexProp(string name)
         var getTexPropHelper = new MethodDefinition(
@@ -351,6 +379,18 @@ static class VitaPostFX
         for (int i = 0; i < 5; i++)
             registerSubRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
 
+        var registerGradRef = new MethodReference("RegisterGradCCEffect", module.TypeSystem.Void, compatType) { HasThis = false };
+        registerGradRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        registerGradRef.Parameters.Add(new ParameterDefinition(textureType));
+        registerGradRef.Parameters.Add(new ParameterDefinition(textureType));
+        for (int i = 0; i < 3; i++)
+            registerGradRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+        var registerFadeRef = new MethodReference("RegisterFadeEffect", module.TypeSystem.Void, compatType) { HasThis = false };
+        registerFadeRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        registerFadeRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+        registerFadeRef.Parameters.Add(new ParameterDefinition(colorType));
+
         var evalVigRef = new MethodReference("EvaluateVignetteEffect", module.TypeSystem.Boolean, compatType) { HasThis = false };
         evalVigRef.Parameters.Add(new ParameterDefinition(behaviourType));
         evalVigRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
@@ -359,6 +399,16 @@ static class VitaPostFX
         evalSubRef.Parameters.Add(new ParameterDefinition(behaviourType));
         for (int i = 0; i < 5; i++)
             evalSubRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+        var evalGradRef = new MethodReference("EvaluateGradCCEffect", module.TypeSystem.Boolean, compatType) { HasThis = false };
+        evalGradRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        for (int i = 0; i < 3; i++)
+            evalGradRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+
+        var evalFadeRef = new MethodReference("EvaluateFadeEffect", module.TypeSystem.Boolean, compatType) { HasThis = false };
+        evalFadeRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        evalFadeRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+        evalFadeRef.Parameters.Add(new ParameterDefinition(colorType));
 
         var isGammaRef = new MethodReference("IsGammaNeeded", module.TypeSystem.Boolean, compatType) { HasThis = false };
 
@@ -380,6 +430,7 @@ static class VitaPostFX
             Instruction check3 = il.Create(OpCodes.Ldarg_0);
             Instruction check4 = il.Create(OpCodes.Ldarg_0);
             Instruction check6 = il.Create(OpCodes.Ldarg_0);
+            Instruction check7 = il.Create(OpCodes.Ldarg_0);
 
             il.Emit(OpCodes.Call, enabledRef);
             il.Emit(OpCodes.Brfalse, done);
@@ -401,13 +452,20 @@ static class VitaPostFX
             il.Emit(OpCodes.Call, setEnabledRef);
             il.Emit(OpCodes.Ret);
 
-            // if (__vitaKind == 2) { __vitaPropA = _FullScreenPower; __vitaPropB = _DarknessTexturePower; return; }
+            // if (__vitaKind == 2) { cache _FullScreenPower/_DarknessTexturePower; RegisterGradCCEffect(...); return; }
             il.Append(check2);
             il.Emit(OpCodes.Ldfld, vitaKindField);
             il.Emit(OpCodes.Ldc_I4_2);
             il.Emit(OpCodes.Bne_Un, check3);
             EmitCacheFloatProp(il, getProp, floatPropType, "_FullScreenPower", vitaPropA);
             EmitCacheFloatProp(il, getProp, floatPropType, "_DarknessTexturePower", vitaPropB);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldstr, "_GradientMap"); il.Emit(OpCodes.Call, getTexPropHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldstr, "_DarknessTexture"); il.Emit(OpCodes.Call, getTexPropHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, powerPropField); il.Emit(OpCodes.Call, floatValOrOneHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, vitaPropA); il.Emit(OpCodes.Call, floatValHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, vitaPropB); il.Emit(OpCodes.Call, floatValHelper);
+            il.Emit(OpCodes.Call, registerGradRef);
             il.Emit(OpCodes.Ret);
 
             // if (__vitaKind == 3) { cache _UpPower/_DownPower/_UpRange/_DownRange; RegisterSubtitleEffect(...); return; }
@@ -448,16 +506,33 @@ static class VitaPostFX
             EmitCacheFloatProp(il, getProp, floatPropType, "_OverlayMode", vitaPropI);
             il.Emit(OpCodes.Ret);
 
-            // if (__vitaKind == 6) { RegisterVignetteEffect(this, _VignetteMask, _GradientMap, power); }
+            // if (__vitaKind == 6) { RegisterVignetteEffect(this, _VignetteMask, _GradientMap, power); return; }
             il.Append(check6);
             il.Emit(OpCodes.Ldfld, vitaKindField);
             il.Emit(OpCodes.Ldc_I4_6);
-            il.Emit(OpCodes.Bne_Un, done);
+            il.Emit(OpCodes.Bne_Un, check7);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldstr, "_VignetteMask"); il.Emit(OpCodes.Call, getTexPropHelper);
             il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldstr, "_GradientMap"); il.Emit(OpCodes.Call, getTexPropHelper);
             il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, powerPropField); il.Emit(OpCodes.Call, floatValOrOneHelper);
             il.Emit(OpCodes.Call, registerVigRef);
+            il.Emit(OpCodes.Ret);
+
+            // if (__vitaKind == 7) { __vitaColorA = _Color; RegisterFadeEffect(this, power, color); }
+            il.Append(check7);
+            il.Emit(OpCodes.Ldfld, vitaKindField);
+            il.Emit(OpCodes.Ldc_I4_7);
+            il.Emit(OpCodes.Bne_Un, done);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldstr, "_Color");
+            il.Emit(OpCodes.Call, getProp);
+            il.Emit(OpCodes.Isinst, colorPropType);
+            il.Emit(OpCodes.Stfld, vitaColorA);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, powerPropField); il.Emit(OpCodes.Call, floatValHelper);
+            il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, vitaColorA); il.Emit(OpCodes.Call, colorValHelper);
+            il.Emit(OpCodes.Call, registerFadeRef);
             il.Append(done);
         }
         cmos.Methods.Add(vitaInit);
@@ -502,20 +577,18 @@ static class VitaPostFX
             changed.Add(hasPower);
         }
 
-        // 4. Patch GetEffectBoolPower(): dispatch Vita no-op & direct-BB checks for kinds 1..6.
+        // 4. Patch GetEffectBoolPower(): dispatch Vita no-op & direct-BB checks for kinds 1..7.
         {
             Repairs.Cleanup.LongBranches(getPower.Body);
             ILProcessor il = getPower.Body.GetILProcessor();
             Instruction orig = getPower.Body.Instructions[0];
 
+            Instruction check7 = il.Create(OpCodes.Ldarg_0);
             Instruction check6 = il.Create(OpCodes.Ldarg_0);
             Instruction check5 = il.Create(OpCodes.Ldarg_0);
             Instruction check4 = il.Create(OpCodes.Ldarg_0);
             Instruction check3 = il.Create(OpCodes.Ldarg_0);
             Instruction checkGrad = il.Create(OpCodes.Ldarg_0);
-            Instruction checkAux = il.Create(OpCodes.Ldarg_0);
-            Instruction retTrue = il.Create(OpCodes.Ldc_I4_1);
-            Instruction retFalse = il.Create(OpCodes.Ldc_I4_0);
 
             var ins = new List<Instruction>
             {
@@ -528,8 +601,19 @@ static class VitaPostFX
                 il.Create(OpCodes.Ldarg_0),
                 il.Create(OpCodes.Ldfld, vitaKindField),
                 il.Create(OpCodes.Ldc_I4_1),
-                il.Create(OpCodes.Bne_Un, check6),
+                il.Create(OpCodes.Bne_Un, check7),
                 il.Create(OpCodes.Ldc_I4_0),
+                il.Create(OpCodes.Ret),
+
+                // if (__vitaKind == 7) return VitaPostFX.EvaluateFadeEffect(this, power, color);
+                check7,
+                il.Create(OpCodes.Ldfld, vitaKindField),
+                il.Create(OpCodes.Ldc_I4_7),
+                il.Create(OpCodes.Bne_Un, check6),
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, powerPropField), il.Create(OpCodes.Call, floatValHelper),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaColorA), il.Create(OpCodes.Call, colorValHelper),
+                il.Create(OpCodes.Call, evalFadeRef),
                 il.Create(OpCodes.Ret),
 
                 // if (__vitaKind == 6) return VitaPostFX.EvaluateVignetteEffect(this, power);
@@ -583,48 +667,12 @@ static class VitaPostFX
                 il.Create(OpCodes.Ret),
 
                 // Kind 2 (Gradient Color Correction):
-                // if (powerProperty != null && Math.Abs(powerProperty.Value) <= 1e-4f) return false;
+                // return VitaPostFX.EvaluateGradCCEffect(this, power, fsp, dtp);
                 checkGrad,
-                il.Create(OpCodes.Ldfld, powerPropField),
-                il.Create(OpCodes.Brfalse, checkAux),
-                il.Create(OpCodes.Ldarg_0),
-                il.Create(OpCodes.Ldfld, powerPropField),
-                il.Create(OpCodes.Ldfld, floatValueField),
-                il.Create(OpCodes.Ldc_R4, 0.0001f),
-                il.Create(OpCodes.Bgt, checkAux),
-                il.Create(OpCodes.Ldarg_0),
-                il.Create(OpCodes.Ldfld, powerPropField),
-                il.Create(OpCodes.Ldfld, floatValueField),
-                il.Create(OpCodes.Ldc_R4, -0.0001f),
-                il.Create(OpCodes.Blt, checkAux),
-                il.Create(OpCodes.Ldc_I4_0),
-                il.Create(OpCodes.Ret),
-
-                // Check __vitaPropA or __vitaPropB non-zero (> 1e-4f or < -1e-4f).
-                checkAux,
-                il.Create(OpCodes.Ldfld, vitaPropA),
-                il.Create(OpCodes.Call, floatValHelper),
-                il.Create(OpCodes.Ldc_R4, 0.0001f),
-                il.Create(OpCodes.Bgt, retTrue),
-                il.Create(OpCodes.Ldarg_0),
-                il.Create(OpCodes.Ldfld, vitaPropA),
-                il.Create(OpCodes.Call, floatValHelper),
-                il.Create(OpCodes.Ldc_R4, -0.0001f),
-                il.Create(OpCodes.Blt, retTrue),
-                il.Create(OpCodes.Ldarg_0),
-                il.Create(OpCodes.Ldfld, vitaPropB),
-                il.Create(OpCodes.Call, floatValHelper),
-                il.Create(OpCodes.Ldc_R4, 0.0001f),
-                il.Create(OpCodes.Bgt, retTrue),
-                il.Create(OpCodes.Ldarg_0),
-                il.Create(OpCodes.Ldfld, vitaPropB),
-                il.Create(OpCodes.Call, floatValHelper),
-                il.Create(OpCodes.Ldc_R4, -0.0001f),
-                il.Create(OpCodes.Blt, retTrue),
-                retFalse,
-                il.Create(OpCodes.Ret),
-
-                retTrue,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, powerPropField), il.Create(OpCodes.Call, floatValOrOneHelper),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropA), il.Create(OpCodes.Call, floatValHelper),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaPropB), il.Create(OpCodes.Call, floatValHelper),
+                il.Create(OpCodes.Call, evalGradRef),
                 il.Create(OpCodes.Ret),
             };
             foreach (Instruction i in ins)

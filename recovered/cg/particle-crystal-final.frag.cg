@@ -46,7 +46,8 @@ half4 main(float2 uv0 : TEXCOORD0,
     half ndh = saturate(dot(n, hv_in.xyz));
     half s2 = ndh * ndh;
     half s4 = s2 * s2;
-    half spec_s = s4 * s4;
+    half s8 = s4 * s4;
+    half spec_s = s8 * s8;
     half f1 = half(1.0) - saturate(dot(n, v_in.xyz));
     half rim = f1 * f1 * f1;
 
@@ -57,11 +58,14 @@ half4 main(float2 uv0 : TEXCOORD0,
 #else
     half lm_hdr = half(5.0);
 #endif
-    half3 amb = (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.25, 0.25, 0.25);
-    half3 lit = amb * wnormal_ndl.w;
+    half3 amb = (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.16, 0.16, 0.16);
+    half3 shade = amb * wnormal_ndl.w;
 #else
-    half3 lit = vlit.xyz;
+    half3 shade = vlit.xyz;
 #endif
-    half3 col = base * lit + (half3)_SpecularColor.rgb * (spec_s * half(0.65) + rim * half(0.45));
+    half3 col = base * shade + (half3)_SpecularColor.rgb * (spec_s * half(0.55) + rim * half(0.32));
+    half3 over = max(col - half3(0.88, 0.88, 0.88), half3(0.0, 0.0, 0.0));
+    half spill = dot(over, half3(0.30, 0.30, 0.25));
+    col = saturate(col) + half3(spill, spill * half(0.86), spill * half(0.76));
     return half4(col, half(1.0));
 }

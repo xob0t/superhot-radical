@@ -84,7 +84,8 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
     wn *= rsqrt(max(dot(wn, wn), 1e-12));
 
     float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
-    float ndl = saturate(dot(wn, ldir));
+    float raw_ndl = dot(wn, ldir);
+    float ndl = saturate(raw_ndl);
 
     float not_dyn = 1.0 - _IsDynamic;
     float3 amb_off = not_dyn * (_LightLocalAmbient.rgb * (_LightLocalAmbient.a * 3.0) +
@@ -95,7 +96,7 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
     float red_add = _GlobalConcreteAlbedo.r * (_GlobalRedvisionPassPower * 2.0);
 
     // Unclamped linear view depth (c.w) interpolates exactly per pixel even on 200m+ quads
-    // extending behind the camera; the fragment shader clamps and smoothsteps per pixel.
+    // extending behind the camera; the fragment shader clamps and curves per pixel.
     float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
     float fog_z = c.w / max(_LocalFogScale, 1e-3);
     float fog_pow = max(_LocalFogPower, 0.0) * show_fog;
@@ -107,13 +108,16 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
 #else
     o_uv1 = uv1;
 #endif
-    float ndl_scale = 0.84 + 0.40 * ndl;
+    float ndl_scale = 0.84 + 0.36 * ndl;
     o_lm_scale_red = float4(alb_scale * ndl_scale, red_add);
-    o_amb_scaled = float4(amb_off * alb_scale, 0.0);
+    // Subtle cool ice-blue shadow offset in VS (0 fragment cycles) restores SUPERHOT's crisp palette.
+    o_amb_scaled = float4((amb_off + float3(-0.018, 0.002, 0.024)) * alb_scale, 0.0);
 #else
+    // Wrap-diffuse + cool ice-blue hemisphere ambient avoids harsh dark triangles on dynamic props.
+    float wrap_ndl = saturate(raw_ndl * 0.55 + 0.45);
     float hemi = wn.y * 0.5 + 0.5;
-    float3 amb = float3(0.32, 0.33, 0.36) + float3(0.20, 0.20, 0.20) * hemi;
-    float3 light = _LightColor0.rgb * (ndl * 0.36) + amb + amb_off * 0.5;
+    float3 amb = float3(0.46, 0.51, 0.56) + float3(0.22, 0.22, 0.21) * hemi;
+    float3 light = _LightColor0.rgb * (wrap_ndl * 0.34) + amb + amb_off * 0.5;
     float3 vlit = max(light, float3(0.0, 0.0, 0.0)) * alb_scale;
     vlit.r += red_add;
     o_vlit_scaled = float4(vlit, 0.0);

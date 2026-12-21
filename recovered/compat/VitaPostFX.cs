@@ -56,8 +56,12 @@ namespace SHCompat
         static bool s_Checked;
         static bool s_Enabled;
         static bool s_SkipEmptyUI = true;
+        static bool s_SkipIdleTextCam = true;
         static bool s_CacheStaticUI = true;
         static bool s_DirectBBEnabled = true;
+        internal static bool s_DiagEnabled;
+        static int s_DiagDirectBbLogCount;
+        static int s_DiagSceneHandle = int.MinValue;
 
         // Direct-to-backbuffer state (StandardCamera with effects == 0 + on-chip OnPostRender overlays).
         struct DirectVignetteEntry
@@ -78,8 +82,27 @@ namespace SHCompat
             public float DownRange;
         }
 
+        struct DirectGradCCEntry
+        {
+            public Behaviour Comp;
+            public bool IsStandard;
+            public float Power;
+            public float FullScreenPower;
+            public float DarkTexPower;
+            public string DarkTexName;
+        }
+
+        struct DirectFadeEntry
+        {
+            public Behaviour Comp;
+            public float Power;
+            public Color Color;
+        }
+
         static readonly List<DirectVignetteEntry> s_VignetteEntries = new List<DirectVignetteEntry>();
         static readonly List<DirectSubtitleEntry> s_SubtitleEntries = new List<DirectSubtitleEntry>();
+        static readonly List<DirectGradCCEntry> s_GradCCEntries = new List<DirectGradCCEntry>();
+        static readonly List<DirectFadeEntry> s_FadeEntries = new List<DirectFadeEntry>();
         static int s_DirectBBRegistryVersion;
 
         static bool s_DirectBBActive;
@@ -90,6 +113,9 @@ namespace SHCompat
 
         static Behaviour s_PrimaryVignetteBehaviour;
         static Behaviour s_PrimarySubtitleBehaviour;
+        static Behaviour s_PrimaryGradCCBehaviour;
+        static Behaviour s_PrimaryPreGuiFadeBehaviour;
+        static Behaviour s_PrimaryPostGuiFadeBehaviour;
         static Behaviour s_PrimaryBlitBehaviour;
         static float s_VignettePower;
         static float s_SubtitlePower;
@@ -97,8 +123,20 @@ namespace SHCompat
         static float s_SubtitleDownPower;
         static float s_SubtitleUpRange = 1f;
         static float s_SubtitleDownRange = 1f;
+        static float s_GradCCPower;
+        static float s_GradCCFullScreenPower;
+        static float s_GradCCDarkTexPower;
+        static float s_PreGuiFadePower;
+        static Color s_PreGuiFadeColor = Color.black;
+        static float s_PostGuiFadePower;
+        static Color s_PostGuiFadeColor = Color.black;
         static bool s_BlitHasSpecialGuiEffect;
         static float s_BlitOverlayMode;
+
+        // Cached active scene metadata (avoids per-frame Scene.get_name() icalls & string allocs).
+        static int s_CachedSceneHandle = int.MinValue;
+        static string s_CachedSceneName = "";
+        static bool s_CachedSceneIsMenu = true;
 
         // Dynamic Vita vSyncCount config (auto: 1 in SHMenu/PCFirst, 2 in 3D gameplay;
         // overridable via RADICAL_VSYNC or SUPERHOT_VITA_VSYNC=0..4).
@@ -150,10 +188,13 @@ namespace SHCompat
         static float s_BlitMaxCenteredX = 0.55f;
         static float s_BlitMaxCenteredY = 0.55f;
         static bool s_VitaDisabledUICamera;
+        static bool s_VitaDisabledTextCamera;
         static bool s_VitaDisabledAsciiText;
         static bool s_VitaDisabledBlackFade;
         static int s_UICamForceFrames = 2;
         static Camera s_LastUICam;
+        static Camera s_TextCam;
+        static bool s_TextCamSearched;
         static RenderTexture s_LastUITargetTex;
         static AsciiText s_LastAsciiInst;
         static Material s_LastAsciiMat;
@@ -165,6 +206,21 @@ namespace SHCompat
         static bool s_LastAsciiOverlay;
         static bool s_LastAsciiHasContent;
         static bool s_LastHasNonAscii;
+        static int s_LastOverlayCheckFrame = -100;
+        static Material s_LastOverlayCheckMat;
+        static bool s_LastOverlayCheckVal;
+        static int s_LastScreenCheckFrame = -100;
+        static int s_CachedScreenW;
+        static int s_CachedScreenH;
+        static bool s_HasCachedBlackFadeState;
+        static bool s_CachedBlackFadeEnabled;
+        static bool s_HasCachedAsciiEnabled;
+        static bool s_CachedAsciiEnabled;
+        static bool s_HasCachedUICamState;
+        static bool s_CachedUICamEnabled;
+        static bool s_CachedUICamAllowHDRCleared;
+        static bool s_HasCachedTextCamState;
+        static bool s_CachedTextCamEnabled;
         static int s_UISceneHandle = int.MinValue;
         static Canvas[] s_SceneCanvases;
         static Graphic[][] s_CanvasGraphics;
@@ -184,6 +240,10 @@ namespace SHCompat
         static Text s_CachedUptitleText;
         static TypogenicText s_CachedUptitleTypo;
         static Renderer s_CachedUptitleRend;
+        static GameObject s_CachedTexGo;
+        static Text s_CachedTexText;
+        static TypogenicText s_CachedTexTypo;
+        static Renderer s_CachedTexRend;
 
         public static bool Enabled()
         {
@@ -211,6 +271,12 @@ namespace SHCompat
                 else if (skipUiEnv == "1")
                     s_SkipEmptyUI = true;
 
+                string skipTextCamEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_SKIP_TEXT_CAM");
+                if (skipTextCamEnv == "0")
+                    s_SkipIdleTextCam = false;
+                else if (skipTextCamEnv == "1")
+                    s_SkipIdleTextCam = true;
+
                 string cacheUiEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_CACHE_UI");
                 if (cacheUiEnv == "0")
                     s_CacheStaticUI = false;
@@ -222,6 +288,8 @@ namespace SHCompat
                     s_DirectBBEnabled = false;
                 else if (directBbEnv == "1")
                     s_DirectBBEnabled = true;
+
+                s_DiagEnabled = Environment.GetEnvironmentVariable("SUPERHOT_VITA_DIAG") == "1";
 
                 if (s_Enabled)
                     Debug.Log("SHCompat.VitaPostFX: Vita post-FX cuts and 960x544 UI RT enabled (directBB=" + s_DirectBBEnabled + ")");
@@ -294,6 +362,8 @@ namespace SHCompat
                 return 5;
             if (string.Equals(n, "XULM/postprocess/Vignette from mask", StringComparison.Ordinal))
                 return 6;
+            if (string.Equals(n, "XULM/postprocess/Fade", StringComparison.Ordinal))
+                return 7;
             return 0;
         }
 
@@ -407,13 +477,169 @@ namespace SHCompat
             s_DirectBBRegistryVersion++;
         }
 
+        public static void RegisterGradCCEffect(
+            Behaviour component,
+            Texture gradTex,
+            Texture darkTex,
+            float power,
+            float fullScreenPower,
+            float darkTexPower)
+        {
+            if (component == null)
+                return;
+            string gname = gradTex != null ? gradTex.name : null;
+            bool isStd = string.IsNullOrEmpty(gname) ||
+                         string.Equals(gname, "vignetteGradient", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(gname, "summaryGradient", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(gname, "gradientBW", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(gname, "black", StringComparison.OrdinalIgnoreCase) ||
+                         gname.IndexOf("sciemnianie", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         gname.IndexOf("dark", StringComparison.OrdinalIgnoreCase) >= 0;
+            string dname = darkTex != null ? darkTex.name : null;
+            for (int i = 0; i < s_GradCCEntries.Count; i++)
+            {
+                if (s_GradCCEntries[i].Comp == component)
+                {
+                    DirectGradCCEntry e = s_GradCCEntries[i];
+                    e.IsStandard = isStd;
+                    e.Power = power;
+                    e.FullScreenPower = fullScreenPower;
+                    e.DarkTexPower = darkTexPower;
+                    e.DarkTexName = dname;
+                    s_GradCCEntries[i] = e;
+                    if (component == s_PrimaryGradCCBehaviour)
+                    {
+                        s_GradCCPower = power;
+                        s_GradCCFullScreenPower = fullScreenPower;
+                        s_GradCCDarkTexPower = darkTexPower;
+                    }
+                    return;
+                }
+            }
+            s_GradCCEntries.Add(new DirectGradCCEntry
+            {
+                Comp = component,
+                IsStandard = isStd,
+                Power = power,
+                FullScreenPower = fullScreenPower,
+                DarkTexPower = darkTexPower,
+                DarkTexName = dname,
+            });
+            s_DirectBBRegistryVersion++;
+        }
+
+        public static void RegisterFadeEffect(Behaviour component, float power, Color color)
+        {
+            if (component == null)
+                return;
+            for (int i = 0; i < s_FadeEntries.Count; i++)
+            {
+                if (s_FadeEntries[i].Comp == component)
+                {
+                    DirectFadeEntry e = s_FadeEntries[i];
+                    e.Power = power;
+                    e.Color = color;
+                    s_FadeEntries[i] = e;
+                    if (component == s_PrimaryPreGuiFadeBehaviour)
+                    {
+                        s_PreGuiFadePower = power;
+                        s_PreGuiFadeColor = color;
+                    }
+                    else if (component == s_PrimaryPostGuiFadeBehaviour)
+                    {
+                        s_PostGuiFadePower = power;
+                        s_PostGuiFadeColor = color;
+                    }
+                    return;
+                }
+            }
+            s_FadeEntries.Add(new DirectFadeEntry
+            {
+                Comp = component,
+                Power = power,
+                Color = color,
+            });
+            s_DirectBBRegistryVersion++;
+        }
+
         public static bool ShouldSuppressForDirectBB(Behaviour component)
         {
             if (!s_DirectBBActive || component == null)
                 return false;
             return component == s_PrimaryVignetteBehaviour ||
                    component == s_PrimarySubtitleBehaviour ||
+                   component == s_PrimaryGradCCBehaviour ||
+                   component == s_PrimaryPreGuiFadeBehaviour ||
+                   component == s_PrimaryPostGuiFadeBehaviour ||
                    component == s_PrimaryBlitBehaviour;
+        }
+
+        public static bool EvaluateGradCCEffect(
+            Behaviour component,
+            float power,
+            float fullScreenPower,
+            float darkTexPower)
+        {
+            bool active = Math.Abs(power) > 0.0001f &&
+                          (Math.Abs(fullScreenPower) > 0.0001f || Math.Abs(darkTexPower) > 0.0001f);
+            if (component != null && component == s_PrimaryGradCCBehaviour)
+            {
+                s_GradCCPower = power;
+                s_GradCCFullScreenPower = fullScreenPower;
+                s_GradCCDarkTexPower = darkTexPower;
+                if (s_DirectBBActive && Math.Abs(darkTexPower) <= 0.001f)
+                    return false;
+            }
+            else if (component != null)
+            {
+                for (int i = 0; i < s_GradCCEntries.Count; i++)
+                {
+                    if (s_GradCCEntries[i].Comp == component)
+                    {
+                        DirectGradCCEntry e = s_GradCCEntries[i];
+                        e.Power = power;
+                        e.FullScreenPower = fullScreenPower;
+                        e.DarkTexPower = darkTexPower;
+                        s_GradCCEntries[i] = e;
+                        break;
+                    }
+                }
+            }
+            return active;
+        }
+
+        public static bool EvaluateFadeEffect(Behaviour component, float power, Color color)
+        {
+            bool active = Math.Abs(power) > 0.0001f;
+            if (component != null && component == s_PrimaryPreGuiFadeBehaviour)
+            {
+                s_PreGuiFadePower = power;
+                s_PreGuiFadeColor = color;
+                if (s_DirectBBActive)
+                    return false;
+            }
+            else if (component != null && component == s_PrimaryPostGuiFadeBehaviour)
+            {
+                s_PostGuiFadePower = power;
+                s_PostGuiFadeColor = color;
+                if (s_DirectBBActive)
+                    return false;
+            }
+            else if (component != null)
+            {
+                for (int i = 0; i < s_FadeEntries.Count; i++)
+                {
+                    if (s_FadeEntries[i].Comp == component)
+                    {
+                        DirectFadeEntry e = s_FadeEntries[i];
+                        e.Power = power;
+                        e.Color = color;
+                        s_FadeEntries[i] = e;
+                        break;
+                    }
+                }
+            }
+            return active;
         }
 
         public static bool EvaluateVignetteEffect(Behaviour component, float power)
@@ -577,6 +803,208 @@ namespace SHCompat
                     Array.Clear(hifi, rowBase + x0, x1 - x0);
             }
             s_DirtyRows |= (y < 32) ? (1u << y) : ~0u;
+        }
+
+        private static float s_HotswitchBusyUntilUnscaledTime = -1f;
+        private static SHGUITextManagerView s_LastIdleTmView;
+        private static int s_LastIdleTmCount = -1;
+        private static readonly string[] s_LastIdleTmText = new string[8];
+        private static readonly bool[] s_LastIdleTmHidden = new bool[8];
+        private static readonly char[] s_LastIdleTmColor = new char[8];
+        private static readonly int[] s_LastIdleTmX = new int[8];
+        private static readonly int[] s_LastIdleTmY = new int[8];
+        private static bool s_LastIdleTmSettled;
+
+        public static void NotifyAppHotswitchBusy(float duration)
+        {
+            float until = Time.unscaledTime + (duration > 0f ? duration : 0f) + 5f;
+            if (until > s_HotswitchBusyUntilUnscaledTime)
+                s_HotswitchBusyUntilUnscaledTime = until;
+        }
+
+        public static bool ShouldSkipIdleSHGUIUpdate(
+            SHGUI gui,
+            int scriptsLoaded,
+            int waiter,
+            int viewCountOld,
+            bool anyVisible,
+            bool anyVisiblePreviousFrame)
+        {
+            if (!Enabled() || gui == null)
+                return false;
+            if (scriptsLoaded > 0 || waiter > 0 || viewCountOld != 0 ||
+                anyVisible != anyVisiblePreviousFrame ||
+                gui.delayedQueuePop || gui.DontDrawCounter > 0)
+            {
+                s_LastIdleTmSettled = false;
+                return false;
+            }
+            if (gui.viewQueue != null && gui.viewQueue.Count != 0)
+            {
+                s_LastIdleTmSettled = false;
+                return false;
+            }
+            if (!object.ReferenceEquals(s_LastClearedSHGUI, gui))
+            {
+                s_LastIdleTmSettled = false;
+                return false;
+            }
+            bool allowStaticTmText = false;
+            SHGUITextManagerView tmView = null;
+            List<SHGUIview> views = gui.views;
+            if (views != null)
+            {
+                int count = views.Count;
+                for (int i = 0; i < count; i++)
+                {
+                    SHGUIview v = views[i];
+                    if (v == null)
+                        continue;
+                    if (v.remove || v.fadingIn || v.fadingOut)
+                    {
+                        s_LastIdleTmSettled = false;
+                        return false;
+                    }
+                    SHGUITextManagerView tmv = v as SHGUITextManagerView;
+                    if (tmv != null)
+                    {
+                        if (v.interactable || v.allowCursorDraw)
+                        {
+                            s_LastIdleTmSettled = false;
+                            return false;
+                        }
+                        tmView = tmv;
+                        List<SHGUIview> chs = v.children;
+                        if (chs != null)
+                        {
+                            int chCount = chs.Count;
+                            if (chCount > s_LastIdleTmText.Length)
+                            {
+                                s_LastIdleTmSettled = false;
+                                return false;
+                            }
+                            bool sameSnap = s_LastIdleTmSettled &&
+                                            object.ReferenceEquals(s_LastIdleTmView, tmv) &&
+                                            s_LastIdleTmCount == chCount;
+                            for (int c = 0; c < chCount; c++)
+                            {
+                                SHGUIview ch = chs[c];
+                                if (ch == null)
+                                    continue;
+                                if (ch.remove || ch.fadingIn || ch.fadingOut ||
+                                    (ch.children != null && ch.children.Count != 0))
+                                {
+                                    s_LastIdleTmSettled = false;
+                                    return false;
+                                }
+                                SHGUItext txt = ch as SHGUItext;
+                                if (txt == null)
+                                {
+                                    if (!ch.hidden)
+                                    {
+                                        s_LastIdleTmSettled = false;
+                                        return false;
+                                    }
+                                    continue;
+                                }
+                                if (!ch.hidden && (txt.ConstantScramble || ch.fade < 0.999f))
+                                {
+                                    s_LastIdleTmSettled = false;
+                                    return false;
+                                }
+                                if (sameSnap)
+                                {
+                                    if (ch.hidden != s_LastIdleTmHidden[c] ||
+                                        !object.ReferenceEquals(txt.text, s_LastIdleTmText[c]) ||
+                                        ch.color != s_LastIdleTmColor[c] ||
+                                        ch.x != s_LastIdleTmX[c] ||
+                                        ch.y != s_LastIdleTmY[c])
+                                    {
+                                        sameSnap = false;
+                                    }
+                                }
+                            }
+                            if (!sameSnap)
+                            {
+                                s_LastIdleTmView = tmv;
+                                s_LastIdleTmCount = chCount;
+                                for (int c = 0; c < chCount; c++)
+                                {
+                                    SHGUIview ch = chs[c];
+                                    SHGUItext txt = ch as SHGUItext;
+                                    s_LastIdleTmHidden[c] = ch == null || ch.hidden;
+                                    s_LastIdleTmText[c] = txt != null ? txt.text : null;
+                                    s_LastIdleTmColor[c] = ch != null ? ch.color : '\0';
+                                    s_LastIdleTmX[c] = ch != null ? ch.x : 0;
+                                    s_LastIdleTmY[c] = ch != null ? ch.y : 0;
+                                }
+                                s_LastIdleTmSettled = true;
+                                return false;
+                            }
+                            allowStaticTmText = true;
+                        }
+                        continue;
+                    }
+                    AppHotswitch hs = v as AppHotswitch;
+                    if (hs != null)
+                    {
+                        if (!hs.hidden || hs.DrawProgressbar || hs.IsFilling ||
+                            (hs.Scramble != null && (!hs.Scramble.hidden || hs.Scramble.Fill > 0f)) ||
+                            (hs.HotswitchProgressBar != null && !hs.HotswitchProgressBar.hidden) ||
+                            (hs.ReadyView != null && !hs.ReadyView.hidden) ||
+                            (s_HotswitchBusyUntilUnscaledTime >= 0f && Time.unscaledTime <= s_HotswitchBusyUntilUnscaledTime))
+                        {
+                            s_LastIdleTmSettled = false;
+                            return false;
+                        }
+                        if (TeleportPower.Instance == null &&
+                            InputSystem.SHInput.hotswitch != null &&
+                            InputSystem.SHInput.hotswitch.GetInput().activate)
+                        {
+                            s_LastIdleTmSettled = false;
+                            return false;
+                        }
+                        continue;
+                    }
+                    s_LastIdleTmSettled = false;
+                    return false;
+                }
+            }
+            // If no static TextManager text snapshot was validated, require a clean empty ASCII grid.
+            if (!allowStaticTmText && (s_DirtyRows != 0u || s_AsciiHasContent))
+                return false;
+            if (allowStaticTmText && tmView == null)
+                return false;
+            return true;
+        }
+
+        static int s_DiagDirectBBActiveFrames;
+        static int s_DiagDirectBBTotalFrames;
+
+        internal static void DiagRecordDirectBBFrame(bool active, string reason)
+        {
+            if (!s_DiagEnabled)
+                return;
+            int h = s_CachedSceneHandle;
+            if (h != s_DiagSceneHandle)
+            {
+                if (s_DiagDirectBBTotalFrames > 0)
+                    Debug.Log("DIAG_DIRECTBB_SUMMARY: active=" + s_DiagDirectBBActiveFrames + "/" + s_DiagDirectBBTotalFrames);
+                s_DiagSceneHandle = h;
+                s_DiagDirectBbLogCount = 0;
+                s_DiagDirectBBActiveFrames = 0;
+                s_DiagDirectBBTotalFrames = 0;
+            }
+            s_DiagDirectBBTotalFrames++;
+            if (active)
+            {
+                s_DiagDirectBBActiveFrames++;
+            }
+            else if (reason != null && s_DiagDirectBbLogCount < 8 && (Time.frameCount % 25 == 0 || s_DiagDirectBbLogCount < 3))
+            {
+                s_DiagDirectBbLogCount++;
+                Debug.Log("DIAG_DIRECTBB[f=" + Time.frameCount + " " + s_CachedSceneName + "]: " + reason);
+            }
         }
 
         public static bool TryFastClearSHGUI(
@@ -1040,19 +1468,34 @@ namespace SHCompat
                 s_UICamForceFrames = frames;
         }
 
+        static void UpdateCachedScene(Scene activeScene)
+        {
+            int handle = activeScene.handle;
+            if (handle != s_CachedSceneHandle)
+            {
+                s_CachedSceneHandle = handle;
+                s_CachedSceneName = activeScene.name ?? "";
+                s_CachedSceneIsMenu = IsMenuSceneName(s_CachedSceneName);
+            }
+        }
+
         public static void OnLateUpdate()
         {
             if (!Enabled())
                 return;
 
             Scene activeScene = SceneManager.GetActiveScene();
-            ApplyVitaVSync(activeScene);
-            VitaScriptOpt.TickVitaPhysicsBudgets(activeScene.handle);
+            UpdateCachedScene(activeScene);
+            int sceneHandle = s_CachedSceneHandle;
+            ApplyVitaVSync(sceneHandle, s_CachedSceneName, s_CachedSceneIsMenu);
+            VitaScriptOpt.DisableNoControllerAnimators(sceneHandle);
+            VitaScriptOpt.TickVitaPhysicsBudgets(sceneHandle);
+            VitaScriptOpt.TickObjectSinners(sceneHandle);
 
             if (!s_SkipEmptyUI)
                 return;
 
-            RefreshSceneUICacheIfNeeded(activeScene);
+            RefreshSceneUICacheIfNeeded(sceneHandle);
 
             // Disable full-screen BlackFade Image when BlacknessFade is 0 so UICamera does not
             // shade 522,240 transparent UI/Default pixels every frame.
@@ -1062,51 +1505,104 @@ namespace SHCompat
                 bool needFade = cm.BlacknessFade > 0.001f;
                 if (needFade)
                 {
-                    if (s_VitaDisabledBlackFade && !cm.FadeOutTexture.enabled)
+                    if (s_VitaDisabledBlackFade && (!s_HasCachedBlackFadeState || !s_CachedBlackFadeEnabled))
                     {
-                        cm.FadeOutTexture.enabled = true;
+                        if (!cm.FadeOutTexture.enabled)
+                            cm.FadeOutTexture.enabled = true;
                         s_VitaDisabledBlackFade = false;
+                        s_HasCachedBlackFadeState = true;
+                        s_CachedBlackFadeEnabled = true;
                     }
                 }
-                else if (cm.FadeOutTexture.enabled)
+                else if (!s_HasCachedBlackFadeState || s_CachedBlackFadeEnabled)
                 {
-                    cm.FadeOutTexture.enabled = false;
-                    s_VitaDisabledBlackFade = true;
+                    if (cm.FadeOutTexture.enabled)
+                    {
+                        cm.FadeOutTexture.enabled = false;
+                        s_VitaDisabledBlackFade = true;
+                    }
+                    s_HasCachedBlackFadeState = true;
+                    s_CachedBlackFadeEnabled = false;
                 }
             }
 
+            int curFrame = Time.frameCount;
             AsciiText ascii = AsciiText.Instance;
             bool asciiDirty = ascii != null && ascii.FrameBuffer != null && ascii.FrameBuffer.IsDirty();
             Material asciiMat = ascii != null ? ascii.Material : null;
-            bool asciiOverlay = IsAsciiOverlayModeMat(asciiMat);
+            bool asciiOverlay;
+            if (asciiMat == null)
+            {
+                asciiOverlay = false;
+            }
+            else if (object.ReferenceEquals(asciiMat, s_LastOverlayCheckMat) &&
+                     !s_LastOverlayCheckVal &&
+                     !asciiDirty &&
+                     (curFrame - s_LastOverlayCheckFrame) < 4 &&
+                     curFrame >= s_LastOverlayCheckFrame)
+            {
+                asciiOverlay = false;
+            }
+            else
+            {
+                asciiOverlay = IsAsciiOverlayModeMat(asciiMat);
+                s_LastOverlayCheckMat = asciiMat;
+                s_LastOverlayCheckVal = asciiOverlay;
+                s_LastOverlayCheckFrame = curFrame;
+            }
             bool needAscii = s_AsciiHasContent || asciiDirty || asciiOverlay;
 
-            // Keep AsciiText enabled when SHGUI has visible characters, a dirty upload pending, or overlay mode active.
+            // Keep AsciiText enabled only when a dirty upload is pending, overlay mode is active,
+            // or UICamera is actively refreshing MenuTexture for static ASCII content.
+            bool keepAsciiEnabled = asciiDirty || asciiOverlay || (s_AsciiHasContent && (s_UICamForceFrames > 0 || !s_CacheStaticUI));
             if (ascii != null)
             {
-                if (needAscii)
+                if (keepAsciiEnabled)
                 {
-                    if (s_VitaDisabledAsciiText && !ascii.enabled)
+                    if (s_VitaDisabledAsciiText && (!s_HasCachedAsciiEnabled || !s_CachedAsciiEnabled))
                     {
-                        ascii.enabled = true;
+                        if (!ascii.enabled)
+                            ascii.enabled = true;
                         s_VitaDisabledAsciiText = false;
+                        s_HasCachedAsciiEnabled = true;
+                        s_CachedAsciiEnabled = true;
                     }
                 }
-                else if (ascii.enabled)
+                else if (!s_HasCachedAsciiEnabled || s_CachedAsciiEnabled)
                 {
-                    ascii.enabled = false;
-                    s_VitaDisabledAsciiText = true;
+                    if (ascii.enabled)
+                    {
+                        ascii.enabled = false;
+                        s_VitaDisabledAsciiText = true;
+                    }
+                    s_HasCachedAsciiEnabled = true;
+                    s_CachedAsciiEnabled = false;
                 }
             }
 
-            bool hasNonAscii = HasNonAsciiUIContent();
+            bool hasTextManager = HasTextManagerContent();
+            SyncIdleTextCamera(hasTextManager);
+            bool hasNonAscii = hasTextManager || HasNonTextNonAsciiUIContent();
             bool hasAnyUI = needAscii || hasNonAscii;
             Camera uiCam = GetUICamera();
             RenderTexture curTarget = uiCam != null ? uiCam.targetTexture : null;
 
             // Detect any change to UICamera target, AsciiText config, screen dimensions, or visibility state.
-            int sw = Screen.width;
-            int sh = Screen.height;
+            int sw;
+            int sh;
+            if (s_CachedScreenW > 0 && (curFrame - s_LastScreenCheckFrame) < 30 && curFrame >= s_LastScreenCheckFrame)
+            {
+                sw = s_CachedScreenW;
+                sh = s_CachedScreenH;
+            }
+            else
+            {
+                sw = Screen.width;
+                sh = Screen.height;
+                s_CachedScreenW = sw;
+                s_CachedScreenH = sh;
+                s_LastScreenCheckFrame = curFrame;
+            }
             Texture2D asciiCoords = AsciiText.CharCoordsTexture;
             int asciiW = ascii != null ? ascii.ScreenWidth : 0;
             int asciiH = ascii != null ? ascii.ScreenHeight : 0;
@@ -1160,22 +1656,34 @@ namespace SHCompat
             if (uiCam != null)
             {
                 // MenuTexture is LDR ARGB32; disable allowHDR on UICamera to prevent unnecessary HDR temp RT blits.
-                if (uiCam.allowHDR)
-                    uiCam.allowHDR = false;
+                if (!s_CachedUICamAllowHDRCleared || !object.ReferenceEquals(uiCam, s_LastUICam))
+                {
+                    if (uiCam.allowHDR)
+                        uiCam.allowHDR = false;
+                    s_CachedUICamAllowHDRCleared = true;
+                }
 
                 if (renderUICamThisFrame)
                 {
-                    if (s_VitaDisabledUICamera && !uiCam.enabled)
+                    if (s_VitaDisabledUICamera && (!s_HasCachedUICamState || !s_CachedUICamEnabled))
                     {
-                        uiCam.enabled = true;
+                        if (!uiCam.enabled)
+                            uiCam.enabled = true;
                         s_VitaDisabledUICamera = false;
+                        s_HasCachedUICamState = true;
+                        s_CachedUICamEnabled = true;
                     }
                 }
-                else if (uiCam.enabled)
+                else if (!s_HasCachedUICamState || s_CachedUICamEnabled)
                 {
                     // MenuTexture persists untouched while UICamera is disabled; BlitSHGUI composites the cached RT.
-                    uiCam.enabled = false;
-                    s_VitaDisabledUICamera = true;
+                    if (uiCam.enabled)
+                    {
+                        uiCam.enabled = false;
+                        s_VitaDisabledUICamera = true;
+                    }
+                    s_HasCachedUICamState = true;
+                    s_CachedUICamEnabled = false;
                 }
             }
 
@@ -1224,17 +1732,36 @@ namespace SHCompat
             }
         }
 
-        internal static bool IsDirectBBOverlayReadyForScene()
+        internal static bool IsDirectBBOverlayReadyForScene(out string blockReason)
         {
+            blockReason = null;
             if (!DirectBBEnabled())
                 return false;
-            Scene activeScene = SceneManager.GetActiveScene();
-            if (IsMenuSceneName(activeScene.name))
+            if (s_CachedSceneIsMenu)
                 return false;
             if (IsKaszetaOrTransformActive())
+            {
+                if (s_DiagEnabled)
+                {
+                    GlobalShaderValueControl gsvc = GlobalShaderValueControl.Instance;
+                    blockReason = "kaszeta kx=" + (gsvc != null ? gsvc.GlobalKaszetaX.ToString("F3") : "null") +
+                        " ky=" + (gsvc != null ? gsvc.GlobalKaszetaY.ToString("F3") : "null") +
+                        " maxX=" + s_BlitMaxCenteredX.ToString("F3") + " maxY=" + s_BlitMaxCenteredY.ToString("F3");
+                }
                 return false;
+            }
             if (s_DirectBBHasAnyUI && s_BlitHasSpecialGuiEffect)
+            {
+                if (s_DiagEnabled)
+                    blockReason = "specialGuiEffect hasAnyUI=" + s_DirectBBHasAnyUI;
                 return false;
+            }
+            if (s_PrimaryGradCCBehaviour != null && Math.Abs(s_GradCCPower) > 0.0001f && Math.Abs(s_GradCCDarkTexPower) > 0.001f)
+            {
+                if (s_DiagEnabled)
+                    blockReason = "gradCC darkTexPower=" + s_GradCCDarkTexPower.ToString("F3") + " p=" + s_GradCCPower.ToString("F3");
+                return false;
+            }
             return true;
         }
 
@@ -1251,10 +1778,19 @@ namespace SHCompat
 
         internal static int DirectBBRegistryVersion() { return s_DirectBBRegistryVersion; }
 
-        internal static void BindDirectBBCameraEffects(Behaviour vignette, Behaviour subtitle, Behaviour blit)
+        internal static void BindDirectBBCameraEffects(
+            Behaviour vignette,
+            Behaviour subtitle,
+            Behaviour gradCC,
+            Behaviour preGuiFade,
+            Behaviour postGuiFade,
+            Behaviour blit)
         {
             s_PrimaryVignetteBehaviour = vignette;
             s_PrimarySubtitleBehaviour = subtitle;
+            s_PrimaryGradCCBehaviour = gradCC;
+            s_PrimaryPreGuiFadeBehaviour = preGuiFade;
+            s_PrimaryPostGuiFadeBehaviour = postGuiFade;
             s_PrimaryBlitBehaviour = blit;
 
             s_VignettePower = 0f;
@@ -1291,6 +1827,54 @@ namespace SHCompat
                     }
                 }
             }
+
+            s_GradCCPower = 0f;
+            s_GradCCFullScreenPower = 0f;
+            s_GradCCDarkTexPower = 0f;
+            if (gradCC != null)
+            {
+                for (int i = 0; i < s_GradCCEntries.Count; i++)
+                {
+                    if (s_GradCCEntries[i].Comp == gradCC)
+                    {
+                        DirectGradCCEntry e = s_GradCCEntries[i];
+                        s_GradCCPower = e.Power;
+                        s_GradCCFullScreenPower = e.FullScreenPower;
+                        s_GradCCDarkTexPower = e.DarkTexPower;
+                        break;
+                    }
+                }
+            }
+
+            s_PreGuiFadePower = 0f;
+            s_PreGuiFadeColor = Color.black;
+            if (preGuiFade != null)
+            {
+                for (int i = 0; i < s_FadeEntries.Count; i++)
+                {
+                    if (s_FadeEntries[i].Comp == preGuiFade)
+                    {
+                        s_PreGuiFadePower = s_FadeEntries[i].Power;
+                        s_PreGuiFadeColor = s_FadeEntries[i].Color;
+                        break;
+                    }
+                }
+            }
+
+            s_PostGuiFadePower = 0f;
+            s_PostGuiFadeColor = Color.black;
+            if (postGuiFade != null)
+            {
+                for (int i = 0; i < s_FadeEntries.Count; i++)
+                {
+                    if (s_FadeEntries[i].Comp == postGuiFade)
+                    {
+                        s_PostGuiFadePower = s_FadeEntries[i].Power;
+                        s_PostGuiFadeColor = s_FadeEntries[i].Color;
+                        break;
+                    }
+                }
+            }
         }
 
         internal static bool IsStandardVignette(Behaviour b)
@@ -1313,8 +1897,31 @@ namespace SHCompat
             return false;
         }
 
+        internal static bool IsStandardGradCC(Behaviour b)
+        {
+            for (int i = 0; i < s_GradCCEntries.Count; i++)
+            {
+                if (s_GradCCEntries[i].Comp == b)
+                    return s_GradCCEntries[i].IsStandard;
+            }
+            return false;
+        }
+
+        internal static bool IsRegisteredFade(Behaviour b)
+        {
+            for (int i = 0; i < s_FadeEntries.Count; i++)
+            {
+                if (s_FadeEntries[i].Comp == b)
+                    return true;
+            }
+            return false;
+        }
+
         internal static Behaviour GetVignetteBehaviour() { return s_PrimaryVignetteBehaviour; }
         internal static Behaviour GetSubtitleBehaviour() { return s_PrimarySubtitleBehaviour; }
+        internal static Behaviour GetGradCCBehaviour() { return s_PrimaryGradCCBehaviour; }
+        internal static Behaviour GetPreGuiFadeBehaviour() { return s_PrimaryPreGuiFadeBehaviour; }
+        internal static Behaviour GetPostGuiFadeBehaviour() { return s_PrimaryPostGuiFadeBehaviour; }
         internal static Behaviour GetPrimaryBlitBehaviour() { return s_PrimaryBlitBehaviour; }
 
         internal static float GetVignettePower() { return s_VignettePower; }
@@ -1323,6 +1930,12 @@ namespace SHCompat
         internal static float GetSubtitleDownPower() { return s_SubtitleDownPower; }
         internal static float GetSubtitleUpRange() { return s_SubtitleUpRange; }
         internal static float GetSubtitleDownRange() { return s_SubtitleDownRange; }
+        internal static float GetGradCCPower() { return s_GradCCPower; }
+        internal static float GetGradCCFullScreenPower() { return s_GradCCFullScreenPower; }
+        internal static float GetPreGuiFadePower() { return s_PreGuiFadePower; }
+        internal static Color GetPreGuiFadeColor() { return s_PreGuiFadeColor; }
+        internal static float GetPostGuiFadePower() { return s_PostGuiFadePower; }
+        internal static Color GetPostGuiFadeColor() { return s_PostGuiFadeColor; }
         internal static bool HasAnyUIForDirectBB() { return s_DirectBBHasAnyUI; }
         internal static bool WantVignetteFallback() { return s_PrimaryVignetteBehaviour != null && Math.Abs(s_VignettePower) > 0.0001f; }
         internal static bool WantSubtitleFallback()
@@ -1330,6 +1943,13 @@ namespace SHCompat
             return s_PrimarySubtitleBehaviour != null && Math.Abs(s_SubtitlePower) > 0.0001f &&
                    (Math.Abs(s_SubtitleUpPower) > 0.0001f || Math.Abs(s_SubtitleDownPower) > 0.0001f);
         }
+        internal static bool WantGradCCFallback()
+        {
+            return s_PrimaryGradCCBehaviour != null && Math.Abs(s_GradCCPower) > 0.0001f &&
+                   (Math.Abs(s_GradCCFullScreenPower) > 0.0001f || Math.Abs(s_GradCCDarkTexPower) > 0.0001f);
+        }
+        internal static bool WantPreGuiFadeFallback() { return s_PrimaryPreGuiFadeBehaviour != null && Math.Abs(s_PreGuiFadePower) > 0.0001f; }
+        internal static bool WantPostGuiFadeFallback() { return s_PrimaryPostGuiFadeBehaviour != null && Math.Abs(s_PostGuiFadePower) > 0.0001f; }
         internal static bool WantBlitFallback() { return s_DirectBBHasAnyUI || IsKaszetaOrTransformActive(); }
         internal static bool IsRegisteredBlitSHGUI(Behaviour b)
         {
@@ -1389,17 +2009,19 @@ namespace SHCompat
             return cm != null ? cm.UICamera : null;
         }
 
-        static void RefreshSceneUICacheIfNeeded(Scene scene)
+        static void RefreshSceneUICacheIfNeeded(int handle)
         {
-            int handle = scene.handle;
             if (handle == s_UISceneHandle)
                 return;
             s_UISceneHandle = handle;
             s_VitaDisabledUICamera = false;
+            s_VitaDisabledTextCamera = false;
             s_VitaDisabledAsciiText = false;
             s_VitaDisabledBlackFade = false;
             s_UICamForceFrames = 2;
             s_LastUICam = null;
+            s_TextCam = null;
+            s_TextCamSearched = false;
             s_LastUITargetTex = null;
             s_LastAsciiInst = null;
             s_LastAsciiMat = null;
@@ -1411,9 +2033,21 @@ namespace SHCompat
             s_LastAsciiOverlay = false;
             s_LastAsciiHasContent = false;
             s_LastHasNonAscii = false;
+            s_LastOverlayCheckFrame = -100;
+            s_LastOverlayCheckMat = null;
+            s_LastOverlayCheckVal = false;
+            s_LastScreenCheckFrame = -100;
+            s_HasCachedBlackFadeState = false;
+            s_HasCachedAsciiEnabled = false;
+            s_HasCachedUICamState = false;
+            s_CachedUICamAllowHDRCleared = false;
+            s_HasCachedTextCamState = false;
             s_BufferClean = false;
             s_HifiUsed = false;
             s_PrevHifiUsed = false;
+            s_LastIdleTmSettled = false;
+            s_LastIdleTmView = null;
+            s_LastIdleTmCount = -1;
             s_CachedTextManager = null;
             s_CachedTextContainer = null;
             s_CachedSub1Go = null;
@@ -1428,6 +2062,10 @@ namespace SHCompat
             s_CachedUptitleText = null;
             s_CachedUptitleTypo = null;
             s_CachedUptitleRend = null;
+            s_CachedTexGo = null;
+            s_CachedTexText = null;
+            s_CachedTexTypo = null;
+            s_CachedTexRend = null;
             s_BlitMaxCenteredX = 0.55f;
             s_BlitMaxCenteredY = 0.55f;
             s_DirectBBActive = false;
@@ -1436,6 +2074,9 @@ namespace SHCompat
             s_DirectBBHasAnyUI = false;
             s_PrimaryVignetteBehaviour = null;
             s_PrimarySubtitleBehaviour = null;
+            s_PrimaryGradCCBehaviour = null;
+            s_PrimaryPreGuiFadeBehaviour = null;
+            s_PrimaryPostGuiFadeBehaviour = null;
             s_PrimaryBlitBehaviour = null;
             s_BlitHasSpecialGuiEffect = false;
             s_BlitOverlayMode = 0f;
@@ -1455,6 +2096,16 @@ namespace SHCompat
             {
                 if (s_SubtitleEntries[i].Comp == null)
                     s_SubtitleEntries.RemoveAt(i);
+            }
+            for (int i = s_GradCCEntries.Count - 1; i >= 0; i--)
+            {
+                if (s_GradCCEntries[i].Comp == null)
+                    s_GradCCEntries.RemoveAt(i);
+            }
+            for (int i = s_FadeEntries.Count - 1; i >= 0; i--)
+            {
+                if (s_FadeEntries[i].Comp == null)
+                    s_FadeEntries.RemoveAt(i);
             }
 
             Canvas[] allCanvases = UnityEngine.Object.FindObjectsOfType<Canvas>();
@@ -1507,7 +2158,87 @@ namespace SHCompat
             }
         }
 
+        static void SyncIdleTextCamera(bool hasTextManager)
+        {
+            if (!s_SkipIdleTextCam || s_CachedSceneIsMenu ||
+                string.Equals(s_CachedSceneName, "Attract", StringComparison.OrdinalIgnoreCase))
+                return;
+
+            if (!s_TextCamSearched)
+            {
+                s_TextCamSearched = true;
+                GameObject go = GameObject.Find("TextCamera");
+                if (go != null)
+                {
+                    Camera cam = go.GetComponent<Camera>();
+                    // Only gate the standard TextCamera (layers Text=20 | LevelTriggers=26, backbuffer target).
+                    if (cam != null && cam.cullingMask == 0x04100000 && cam.targetTexture == null)
+                        s_TextCam = cam;
+                }
+            }
+
+            Camera textCam = s_TextCam;
+            if (textCam == null)
+                return;
+
+            if (hasTextManager)
+            {
+                if (s_VitaDisabledTextCamera && (!s_HasCachedTextCamState || !s_CachedTextCamEnabled))
+                {
+                    if (!textCam.enabled)
+                        textCam.enabled = true;
+                    s_VitaDisabledTextCamera = false;
+                    s_HasCachedTextCamState = true;
+                    s_CachedTextCamEnabled = true;
+                }
+            }
+            else if (!s_HasCachedTextCamState || s_CachedTextCamEnabled)
+            {
+                if (textCam.enabled)
+                {
+                    textCam.enabled = false;
+                    s_VitaDisabledTextCamera = true;
+                }
+                s_HasCachedTextCamState = true;
+                s_CachedTextCamEnabled = false;
+            }
+        }
+
+        static bool HasTextManagerContent()
+        {
+            TextManager tm = TextManager.THIS;
+            if (tm == null)
+                return false;
+            if (tm.LastTextAnimation != null)
+                return true;
+            if (s_CachedTextManager != tm)
+            {
+                s_CachedTextManager = tm;
+                s_CachedTextContainer = tm.transform != null ? tm.transform.Find("TextContainer") : null;
+                Transform texTf = tm.transform != null ? tm.transform.Find("Texture") : null;
+                s_CachedTexGo = texTf != null ? texTf.gameObject : null;
+                s_CachedTexText = null;
+                s_CachedTexTypo = null;
+                s_CachedTexRend = null;
+            }
+            if (s_CachedTextContainer != null && s_CachedTextContainer.childCount > 0)
+                return true;
+            if (IsCachedTextObjectVisible(tm.Subtitle1, ref s_CachedSub1Go, ref s_CachedSub1Text, ref s_CachedSub1Typo, ref s_CachedSub1Rend) ||
+                IsCachedTextObjectVisible(tm.Subtitle2, ref s_CachedSub2Go, ref s_CachedSub2Text, ref s_CachedSub2Typo, ref s_CachedSub2Rend) ||
+                IsCachedTextObjectVisible(tm.Uptitle, ref s_CachedUptitleGo, ref s_CachedUptitleText, ref s_CachedUptitleTypo, ref s_CachedUptitleRend))
+                return true;
+            if (s_CachedTexGo != null &&
+                IsCachedTextObjectVisible(s_CachedTexGo, ref s_CachedTexGo, ref s_CachedTexText, ref s_CachedTexTypo, ref s_CachedTexRend))
+                return true;
+            return false;
+        }
+
         static bool HasNonAsciiUIContent()
+        {
+            return HasTextManagerContent() || HasNonTextNonAsciiUIContent();
+        }
+
+        static bool HasNonTextNonAsciiUIContent()
         {
             SHGUI gui = SHGUI.current;
             if (gui != null)
@@ -1525,36 +2256,19 @@ namespace SHCompat
                     return true;
             }
 
-            TextManager tm = TextManager.THIS;
-            if (tm != null)
-            {
-                if (tm.LastTextAnimation != null)
-                    return true;
-                if (s_CachedTextManager != tm)
-                {
-                    s_CachedTextManager = tm;
-                    s_CachedTextContainer = tm.transform != null ? tm.transform.Find("TextContainer") : null;
-                }
-                if (s_CachedTextContainer != null && s_CachedTextContainer.childCount > 0)
-                    return true;
-                if (IsCachedTextObjectVisible(tm.Subtitle1, ref s_CachedSub1Go, ref s_CachedSub1Text, ref s_CachedSub1Typo, ref s_CachedSub1Rend) ||
-                    IsCachedTextObjectVisible(tm.Subtitle2, ref s_CachedSub2Go, ref s_CachedSub2Text, ref s_CachedSub2Typo, ref s_CachedSub2Rend) ||
-                    IsCachedTextObjectVisible(tm.Uptitle, ref s_CachedUptitleGo, ref s_CachedUptitleText, ref s_CachedUptitleTypo, ref s_CachedUptitleRend))
-                    return true;
-            }
-
             Canvas[] canvases = s_SceneCanvases;
             Graphic[][] allGraphics = s_CanvasGraphics;
             Text[][] allTexts = s_CanvasTexts;
             int[] childCounts = s_CanvasChildCounts;
             if (canvases != null && allGraphics != null)
             {
+                bool checkChildCount = (s_UICamForceFrames > 0) || ((Time.frameCount & 3) == 0);
                 for (int i = 0; i < canvases.Length; i++)
                 {
                     Canvas c = canvases[i];
                     if (c == null || !c.isActiveAndEnabled)
                         continue;
-                    if (c.transform.childCount != childCounts[i])
+                    if (checkChildCount && c.transform.childCount != childCounts[i])
                         RefreshCanvasGraphics(i, c);
                     Graphic[] graphics = allGraphics[i];
                     if (graphics == null)
@@ -1589,7 +2303,7 @@ namespace SHCompat
             ref TypogenicText cachedTypo,
             ref Renderer cachedRend)
         {
-            if (go == null || !go.activeInHierarchy)
+            if (go == null || !go.activeSelf || !go.activeInHierarchy)
                 return false;
             if (!object.ReferenceEquals(go, cachedGo))
             {
@@ -1649,6 +2363,12 @@ namespace SHCompat
                 s_MaxPixelLights = pl;
         }
 
+        public static bool ShadowsEnabled()
+        {
+            EnsureShadowConfigParsed();
+            return s_ShadowsEnabled;
+        }
+
         public static void ApplyShadowSettings()
         {
             if (!Enabled())
@@ -1671,7 +2391,9 @@ namespace SHCompat
             if (s_MaxPixelLights >= 0 && QualitySettings.pixelLightCount > s_MaxPixelLights)
                 QualitySettings.pixelLightCount = s_MaxPixelLights;
 
-            ApplyVitaVSync(SceneManager.GetActiveScene());
+            Scene activeScene = SceneManager.GetActiveScene();
+            UpdateCachedScene(activeScene);
+            ApplyVitaVSync(s_CachedSceneHandle, s_CachedSceneName, s_CachedSceneIsMenu);
 
             if (!s_ShadowConfigLogged)
             {
@@ -1691,6 +2413,7 @@ namespace SHCompat
         static float s_VitaMaxDt = 0.0334f;
         static float s_VitaFixedDt = 0.03333333f;
         static int s_LastAppliedMaxDtSceneHandle = int.MinValue;
+        static int s_LastAppliedMaxDtFrame = -100;
 
         static void EnsureVSyncConfigParsed()
         {
@@ -1734,16 +2457,14 @@ namespace SHCompat
             return IsMenuSceneName(sceneName) ? 1 : 2;
         }
 
-        static void ApplyVitaVSync(Scene scene)
+        static void ApplyVitaVSync(int handle, string sceneName, bool isMenu)
         {
-            ApplyVitaPhysicsPacing(scene);
+            ApplyVitaPhysicsPacing(handle, sceneName, isMenu);
             EnsureVSyncConfigParsed();
             if (s_VSyncDisabledByEngineEnv)
                 return;
 
-            int handle = scene.handle;
-            string sceneName = scene.name;
-            int desired = DesiredVitaVSyncCount(sceneName);
+            int desired = s_VSyncFixedOverride >= 0 ? s_VSyncFixedOverride : (isMenu ? 1 : 2);
             if (handle == s_LastAppliedVSyncSceneHandle && desired == s_LastAppliedVSync)
                 return;
 
@@ -1760,7 +2481,7 @@ namespace SHCompat
         // scenes so moving frames run at most 1 PhysX step/frame (matching PC's 1:1 60 Hz cadence
         // at 60 FPS and cutting moving-frame physics CPU in half).
         // Set SUPERHOT_VITA_MAX_DT=0 or SUPERHOT_VITA_FIXED_DT=0 to disable, or positive seconds to override.
-        static void ApplyVitaPhysicsPacing(Scene scene)
+        static void ApplyVitaPhysicsPacing(int handle, string sceneName, bool isMenu)
         {
             if (!s_MaxDtConfigParsed)
             {
@@ -1782,10 +2503,12 @@ namespace SHCompat
             }
             if (s_VitaMaxDt <= 0f && s_VitaFixedDt <= 0f)
                 return;
-            int handle = scene.handle;
-            string sceneName = scene.name;
-            if (IsMenuSceneName(sceneName))
+            if (isMenu)
                 return;
+            int frame = Time.frameCount;
+            if (handle == s_LastAppliedMaxDtSceneHandle && (frame - s_LastAppliedMaxDtFrame) < 15 && frame >= s_LastAppliedMaxDtFrame)
+                return;
+            s_LastAppliedMaxDtFrame = frame;
             bool maxOk = s_VitaMaxDt <= 0f || Time.maximumDeltaTime <= s_VitaMaxDt + 1e-4f;
             bool fdtOk = s_VitaFixedDt <= 0f || Math.Abs(Time.fixedDeltaTime - s_VitaFixedDt) < 1e-4f;
             if (handle == s_LastAppliedMaxDtSceneHandle && maxOk && fdtOk)
@@ -1829,23 +2552,44 @@ namespace SHCompat
         static RectTransform s_SubDownRect;
         static RawImage s_SubUpImage;
         static RectTransform s_SubUpRect;
+        static RawImage s_GradCCImage;
+        static RectTransform s_GradCCRect;
+        static RawImage s_PreGuiFadeImage;
+        static RectTransform s_PreGuiFadeRect;
         static RawImage s_MenuImage;
         static RectTransform s_MenuRect;
+        static RawImage s_PostGuiFadeImage;
+        static RectTransform s_PostGuiFadeRect;
         static RenderTexture s_BoundMenuTex;
         static float s_LastVigAlpha = -1f;
         static float s_LastSubDownAlpha = -1f;
         static float s_LastSubDownRange = -1f;
         static float s_LastSubUpAlpha = -1f;
         static float s_LastSubUpRange = -1f;
+        static float s_LastGradCCAlpha = -1f;
+        static Color s_LastPreFadeColor = new Color(-1f, -1f, -1f, -1f);
+        static Color s_LastPostFadeColor = new Color(-1f, -1f, -1f, -1f);
         static int s_LastScreenW = -1;
         static int s_LastScreenH = -1;
+        static int s_LastOverlayScreenCheckFrame = -100;
+        static bool s_OverlayCanvasEnabled;
+        static bool s_VigImgEnabled;
+        static bool s_SubDownImgEnabled;
+        static bool s_SubUpImgEnabled;
+        static bool s_GradCCImgEnabled;
+        static bool s_PreFadeImgEnabled;
+        static bool s_MenuImgEnabled;
+        static bool s_PostFadeImgEnabled;
 
         Camera m_Camera;
         bool m_HasSavedAllowHDR;
         bool m_SavedAllowHDR;
+        bool m_AllowHDRCleared;
         bool m_ActiveThisFrame;
         int m_LastComponentCount = -1;
         int m_LastRegistryVersion = -1;
+        int m_LastRefreshFrame = -1000;
+        int m_LastEvaluatedFrame = -1000;
         Behaviour[] m_OtherEffects;
 
         public static bool IsInternalOverlayCanvas(Canvas c)
@@ -1859,8 +2603,11 @@ namespace SHCompat
             {
                 m_Camera = cam;
                 m_HasSavedAllowHDR = false;
+                m_AllowHDRCleared = false;
                 m_LastComponentCount = -1;
                 m_LastRegistryVersion = -1;
+                m_LastRefreshFrame = -1000;
+                m_LastEvaluatedFrame = -1000;
                 m_OtherEffects = null;
             }
         }
@@ -1894,8 +2641,12 @@ namespace SHCompat
         public void OnPostRender()
         {
             // Keep overlay canvas visibility aligned if anything toggled mid-frame.
-            if (s_OverlayCanvas != null && s_OverlayCanvas.enabled != m_ActiveThisFrame)
-                s_OverlayCanvas.enabled = m_ActiveThisFrame;
+            if (s_OverlayCanvas != null && s_OverlayCanvasEnabled != m_ActiveThisFrame)
+            {
+                s_OverlayCanvasEnabled = m_ActiveThisFrame;
+                if (s_OverlayCanvas.enabled != m_ActiveThisFrame)
+                    s_OverlayCanvas.enabled = m_ActiveThisFrame;
+            }
         }
 
         void EvaluateAndApply(bool updateOverlayWidgets)
@@ -1903,18 +2654,29 @@ namespace SHCompat
             if (m_Camera == null)
                 m_Camera = GetComponent<Camera>();
 
-            if (m_Camera == null || !m_Camera.enabled || !m_Camera.gameObject.activeInHierarchy ||
-                m_Camera.targetTexture != null || !EnsureOverlayAssets() ||
-                !VitaPostFX.IsDirectBBOverlayReadyForScene())
+            int frame = Time.frameCount;
+            bool sameFrameActive = !updateOverlayWidgets && m_ActiveThisFrame &&
+                                   frame == m_LastEvaluatedFrame &&
+                                   VitaPostFX.DirectBBRegistryVersion() == m_LastRegistryVersion;
+            bool needRefresh = updateOverlayWidgets || frame != m_LastEvaluatedFrame;
+            if (needRefresh)
+                RefreshEffectListIfNeeded(frame);
+            m_LastEvaluatedFrame = frame;
+
+            string blockReason = null;
+            if (m_Camera == null ||
+                (!sameFrameActive && (!m_Camera.enabled || !m_Camera.gameObject.activeInHierarchy || m_Camera.targetTexture != null)) ||
+                !EnsureOverlayAssets() ||
+                !VitaPostFX.IsDirectBBOverlayReadyForScene(out blockReason))
             {
+                if (updateOverlayWidgets)
+                    VitaPostFX.DiagRecordDirectBBFrame(false, blockReason);
                 ExitDirectBB();
                 return;
             }
 
-            RefreshEffectListIfNeeded();
-
             // Fall back to the full OnRenderImage chain whenever ANY non-replaced image effect
-            // (Fade, Gradient Color Correction, Gamma != 1, redPunchEffect, replay/killcam,
+            // (Gamma != 1, non-standard Gradient Color Correction, redPunchEffect, replay/killcam,
             // redEnding, mosaic, Static, MonitorCapture, VideoPlayer, etc.) is enabled.
             Behaviour[] others = m_OtherEffects;
             if (others != null)
@@ -1924,6 +2686,19 @@ namespace SHCompat
                     Behaviour b = others[i];
                     if (b != null && b.enabled)
                     {
+                        if (VitaPostFX.s_DiagEnabled && updateOverlayWidgets)
+                        {
+                            string extra = "";
+                            FieldInfo fn = b.GetType().GetField("Name");
+                            FieldInfo fs = b.GetType().GetField("Shader");
+                            if (fn != null) extra += " cmosName='" + fn.GetValue(b) + "'";
+                            if (fs != null)
+                            {
+                                Shader sh = fs.GetValue(b) as Shader;
+                                extra += " shader='" + (sh != null ? sh.name : "null") + "'";
+                            }
+                            VitaPostFX.DiagRecordDirectBBFrame(false, "otherEffect[" + i + "]=" + b.GetType().FullName + extra);
+                        }
                         ExitDirectBB();
                         return;
                     }
@@ -1935,27 +2710,50 @@ namespace SHCompat
             {
                 m_SavedAllowHDR = m_Camera.allowHDR;
                 m_HasSavedAllowHDR = true;
+                m_AllowHDRCleared = !m_SavedAllowHDR;
             }
-            if (m_Camera.allowHDR)
-                m_Camera.allowHDR = false;
+            if (!m_AllowHDRCleared)
+            {
+                if (m_Camera.allowHDR)
+                    m_Camera.allowHDR = false;
+                m_AllowHDRCleared = true;
+            }
 
-            Behaviour vig = VitaPostFX.GetVignetteBehaviour();
-            if (vig != null && vig.enabled)
-                vig.enabled = false;
-            Behaviour sub = VitaPostFX.GetSubtitleBehaviour();
-            if (sub != null && sub.enabled)
-                sub.enabled = false;
-            Behaviour blit = VitaPostFX.GetPrimaryBlitBehaviour();
-            if (blit != null && blit.enabled)
-                blit.enabled = false;
+            if (!sameFrameActive)
+            {
+                Behaviour vig = VitaPostFX.GetVignetteBehaviour();
+                if (vig != null && vig.enabled)
+                    vig.enabled = false;
+                Behaviour sub = VitaPostFX.GetSubtitleBehaviour();
+                if (sub != null && sub.enabled)
+                    sub.enabled = false;
+                Behaviour grad = VitaPostFX.GetGradCCBehaviour();
+                if (grad != null && grad.enabled)
+                    grad.enabled = false;
+                Behaviour preFade = VitaPostFX.GetPreGuiFadeBehaviour();
+                if (preFade != null && preFade.enabled)
+                    preFade.enabled = false;
+                Behaviour postFade = VitaPostFX.GetPostGuiFadeBehaviour();
+                if (postFade != null && postFade.enabled)
+                    postFade.enabled = false;
+                Behaviour blit = VitaPostFX.GetPrimaryBlitBehaviour();
+                if (blit != null && blit.enabled)
+                    blit.enabled = false;
+            }
 
             m_ActiveThisFrame = true;
             VitaPostFX.SetDirectBBActiveState(true, m_Camera);
+            if (updateOverlayWidgets)
+                VitaPostFX.DiagRecordDirectBBFrame(true, null);
 
             if (updateOverlayWidgets)
                 UpdateOverlayWidgets();
-            else if (s_OverlayCanvas != null && !s_OverlayCanvas.enabled)
-                s_OverlayCanvas.enabled = true;
+            else if (s_OverlayCanvas != null && !s_OverlayCanvasEnabled)
+            {
+                s_OverlayCanvasEnabled = true;
+                if (!s_OverlayCanvas.enabled)
+                    s_OverlayCanvas.enabled = true;
+            }
         }
 
         void UpdateOverlayWidgets()
@@ -1963,15 +2761,30 @@ namespace SHCompat
             if (s_OverlayCanvas == null)
                 return;
 
-            int sw = Screen.width;
-            int sh = Screen.height;
+            int frame = Time.frameCount;
+            int sw;
+            int sh;
+            if (s_LastScreenW > 0 && (frame - s_LastOverlayScreenCheckFrame) < 30 && frame >= s_LastOverlayScreenCheckFrame)
+            {
+                sw = s_LastScreenW;
+                sh = s_LastScreenH;
+            }
+            else
+            {
+                sw = Screen.width;
+                sh = Screen.height;
+                s_LastOverlayScreenCheckFrame = frame;
+            }
             bool screenChanged = (sw != s_LastScreenW || sh != s_LastScreenH);
             if (screenChanged && sw > 0 && sh > 0)
             {
                 s_LastScreenW = sw;
                 s_LastScreenH = sh;
                 LayoutFullScreenRect(s_VignetteRect, sw, sh, 0f);
+                LayoutFullScreenRect(s_GradCCRect, sw, sh, 0f);
+                LayoutFullScreenRect(s_PreGuiFadeRect, sw, sh, 0f);
                 LayoutFullScreenRect(s_MenuRect, sw, sh, s_MenuMaterial != null ? 9999f : 0f);
+                LayoutFullScreenRect(s_PostGuiFadeRect, sw, sh, 0f);
                 if (s_MenuImage != null)
                     s_MenuImage.uvRect = ComputeMenuUvRect(sw, sh);
                 s_LastSubDownRange = -1f;
@@ -1982,8 +2795,11 @@ namespace SHCompat
             bool drawVig = vigPower > 0.005f;
             if (s_VignetteImage != null)
             {
-                if (s_VignetteImage.enabled != drawVig)
+                if (s_VigImgEnabled != drawVig)
+                {
+                    s_VigImgEnabled = drawVig;
                     s_VignetteImage.enabled = drawVig;
+                }
                 if (drawVig && Math.Abs(vigPower - s_LastVigAlpha) > 0.002f)
                 {
                     s_LastVigAlpha = vigPower;
@@ -2000,8 +2816,11 @@ namespace SHCompat
             bool drawSubDown = subDownEff > 0.005f && subDownRange > 0.001f;
             if (s_SubDownImage != null)
             {
-                if (s_SubDownImage.enabled != drawSubDown)
+                if (s_SubDownImgEnabled != drawSubDown)
+                {
+                    s_SubDownImgEnabled = drawSubDown;
                     s_SubDownImage.enabled = drawSubDown;
+                }
                 if (drawSubDown)
                 {
                     if (Math.Abs(subDownEff - s_LastSubDownAlpha) > 0.002f)
@@ -2020,8 +2839,11 @@ namespace SHCompat
             bool drawSubUp = subUpEff > 0.005f && subUpRange > 0.001f;
             if (s_SubUpImage != null)
             {
-                if (s_SubUpImage.enabled != drawSubUp)
+                if (s_SubUpImgEnabled != drawSubUp)
+                {
+                    s_SubUpImgEnabled = drawSubUp;
                     s_SubUpImage.enabled = drawSubUp;
+                }
                 if (drawSubUp)
                 {
                     if (Math.Abs(subUpEff - s_LastSubUpAlpha) > 0.002f)
@@ -2033,6 +2855,48 @@ namespace SHCompat
                     {
                         s_LastSubUpRange = subUpRange;
                         LayoutStripRect(s_SubUpRect, sw, sh, 1f - subUpRange, 1f);
+                    }
+                }
+            }
+
+            // Standard Gradient Color Correction (Sciemnianie) full-screen darken overlay.
+            float gradAlpha = Mathf.Clamp01(VitaPostFX.GetGradCCPower() * Mathf.Clamp01(VitaPostFX.GetGradCCFullScreenPower()));
+            bool drawGradCC = gradAlpha > 0.005f;
+            if (s_GradCCImage != null)
+            {
+                if (s_GradCCImgEnabled != drawGradCC)
+                {
+                    s_GradCCImgEnabled = drawGradCC;
+                    s_GradCCImage.enabled = drawGradCC;
+                }
+                if (drawGradCC && Math.Abs(gradAlpha - s_LastGradCCAlpha) > 0.002f)
+                {
+                    s_LastGradCCAlpha = gradAlpha;
+                    s_GradCCImage.color = new Color(12f / 255f, 22f / 255f, 28f / 255f, gradAlpha);
+                }
+            }
+
+            // Pre-GUI XULM/postprocess/Fade (NaiwnyFadePrzedGui): exact lerp(dst, _Color, saturate(_Power)).
+            float preFadeAlpha = Mathf.Clamp01(VitaPostFX.GetPreGuiFadePower());
+            bool drawPreFade = preFadeAlpha > 0.002f;
+            if (s_PreGuiFadeImage != null)
+            {
+                if (s_PreFadeImgEnabled != drawPreFade)
+                {
+                    s_PreFadeImgEnabled = drawPreFade;
+                    s_PreGuiFadeImage.enabled = drawPreFade;
+                }
+                if (drawPreFade)
+                {
+                    Color fc = VitaPostFX.GetPreGuiFadeColor();
+                    Color targetCol = new Color(fc.r, fc.g, fc.b, preFadeAlpha);
+                    if (Math.Abs(targetCol.r - s_LastPreFadeColor.r) > 0.002f ||
+                        Math.Abs(targetCol.g - s_LastPreFadeColor.g) > 0.002f ||
+                        Math.Abs(targetCol.b - s_LastPreFadeColor.b) > 0.002f ||
+                        Math.Abs(targetCol.a - s_LastPreFadeColor.a) > 0.002f)
+                    {
+                        s_LastPreFadeColor = targetCol;
+                        s_PreGuiFadeImage.color = targetCol;
                     }
                 }
             }
@@ -2050,8 +2914,11 @@ namespace SHCompat
             }
             if (s_MenuImage != null)
             {
-                if (s_MenuImage.enabled != drawMenu)
+                if (s_MenuImgEnabled != drawMenu)
+                {
+                    s_MenuImgEnabled = drawMenu;
                     s_MenuImage.enabled = drawMenu;
+                }
                 if (drawMenu && !object.ReferenceEquals(s_BoundMenuTex, menuTex))
                 {
                     s_MenuImage.texture = menuTex;
@@ -2059,9 +2926,37 @@ namespace SHCompat
                 }
             }
 
-            bool anyVisible = drawVig || drawSubDown || drawSubUp || drawMenu;
-            if (s_OverlayCanvas.enabled != anyVisible)
+            // Post-GUI XULM/postprocess/Fade (if any exists after BlitSHGUI).
+            float postFadeAlpha = Mathf.Clamp01(VitaPostFX.GetPostGuiFadePower());
+            bool drawPostFade = postFadeAlpha > 0.002f;
+            if (s_PostGuiFadeImage != null)
+            {
+                if (s_PostFadeImgEnabled != drawPostFade)
+                {
+                    s_PostFadeImgEnabled = drawPostFade;
+                    s_PostGuiFadeImage.enabled = drawPostFade;
+                }
+                if (drawPostFade)
+                {
+                    Color fc = VitaPostFX.GetPostGuiFadeColor();
+                    Color targetCol = new Color(fc.r, fc.g, fc.b, postFadeAlpha);
+                    if (Math.Abs(targetCol.r - s_LastPostFadeColor.r) > 0.002f ||
+                        Math.Abs(targetCol.g - s_LastPostFadeColor.g) > 0.002f ||
+                        Math.Abs(targetCol.b - s_LastPostFadeColor.b) > 0.002f ||
+                        Math.Abs(targetCol.a - s_LastPostFadeColor.a) > 0.002f)
+                    {
+                        s_LastPostFadeColor = targetCol;
+                        s_PostGuiFadeImage.color = targetCol;
+                    }
+                }
+            }
+
+            bool anyVisible = drawVig || drawSubDown || drawSubUp || drawGradCC || drawPreFade || drawMenu || drawPostFade;
+            if (s_OverlayCanvasEnabled != anyVisible)
+            {
+                s_OverlayCanvasEnabled = anyVisible;
                 s_OverlayCanvas.enabled = anyVisible;
+            }
         }
 
         static void LayoutFullScreenRect(RectTransform rt, int sw, int sh, float z)
@@ -2112,11 +3007,16 @@ namespace SHCompat
 
         void ExitDirectBB()
         {
-            if (s_OverlayCanvas != null && s_OverlayCanvas.enabled)
-                s_OverlayCanvas.enabled = false;
+            if (s_OverlayCanvas != null && s_OverlayCanvasEnabled)
+            {
+                s_OverlayCanvasEnabled = false;
+                if (s_OverlayCanvas.enabled)
+                    s_OverlayCanvas.enabled = false;
+            }
             if (m_ActiveThisFrame || VitaPostFX.IsDirectBBActive())
                 RestoreFallbackState();
             m_ActiveThisFrame = false;
+            m_AllowHDRCleared = false;
             VitaPostFX.SetDirectBBActiveState(false, m_Camera);
         }
 
@@ -2139,6 +3039,27 @@ namespace SHCompat
                 if (sub.enabled != want)
                     sub.enabled = want;
             }
+            Behaviour grad = VitaPostFX.GetGradCCBehaviour();
+            if (grad != null)
+            {
+                bool want = VitaPostFX.WantGradCCFallback();
+                if (grad.enabled != want)
+                    grad.enabled = want;
+            }
+            Behaviour preFade = VitaPostFX.GetPreGuiFadeBehaviour();
+            if (preFade != null)
+            {
+                bool want = VitaPostFX.WantPreGuiFadeFallback();
+                if (preFade.enabled != want)
+                    preFade.enabled = want;
+            }
+            Behaviour postFade = VitaPostFX.GetPostGuiFadeBehaviour();
+            if (postFade != null)
+            {
+                bool want = VitaPostFX.WantPostGuiFadeFallback();
+                if (postFade.enabled != want)
+                    postFade.enabled = want;
+            }
             Behaviour blit = VitaPostFX.GetPrimaryBlitBehaviour();
             if (blit != null)
             {
@@ -2148,14 +3069,19 @@ namespace SHCompat
             }
         }
 
-        void RefreshEffectListIfNeeded()
+        void RefreshEffectListIfNeeded(int frame)
         {
             if (m_Camera == null)
                 return;
+            int regVer = VitaPostFX.DirectBBRegistryVersion();
+            if (m_OtherEffects != null && regVer == m_LastRegistryVersion &&
+                (frame - m_LastRefreshFrame) < 60 && frame >= m_LastRefreshFrame)
+                return;
+
+            m_LastRefreshFrame = frame;
             MonoBehaviour[] all = m_Camera.GetComponents<MonoBehaviour>();
             if (all == null)
                 return;
-            int regVer = VitaPostFX.DirectBBRegistryVersion();
             if (m_OtherEffects != null && all.Length == m_LastComponentCount && regVer == m_LastRegistryVersion)
                 return;
             m_LastComponentCount = all.Length;
@@ -2163,26 +3089,56 @@ namespace SHCompat
 
             Behaviour primaryVig = null;
             Behaviour primarySub = null;
+            Behaviour primaryGrad = null;
+            Behaviour preGuiFade = null;
+            Behaviour postGuiFade = null;
             Behaviour primaryBlit = null;
+            int blitIndex = -1;
+
             for (int i = 0; i < all.Length; i++)
             {
                 MonoBehaviour mb = all[i];
                 if (mb == null)
                     continue;
+                if (primaryBlit == null && VitaPostFX.IsRegisteredBlitSHGUI(mb))
+                {
+                    primaryBlit = mb;
+                    blitIndex = i;
+                }
+            }
+
+            for (int i = 0; i < all.Length; i++)
+            {
+                MonoBehaviour mb = all[i];
+                if (mb == null || mb == primaryBlit)
+                    continue;
                 if (primaryVig == null && VitaPostFX.IsStandardVignette(mb))
                     primaryVig = mb;
                 else if (primarySub == null && VitaPostFX.IsStandardSubtitle(mb))
                     primarySub = mb;
-                else if (primaryBlit == null && VitaPostFX.IsRegisteredBlitSHGUI(mb))
-                    primaryBlit = mb;
+                else if (primaryGrad == null && VitaPostFX.IsStandardGradCC(mb))
+                    primaryGrad = mb;
+                else if (VitaPostFX.IsRegisteredFade(mb))
+                {
+                    if (blitIndex < 0 || i < blitIndex)
+                    {
+                        if (preGuiFade == null)
+                            preGuiFade = mb;
+                    }
+                    else if (postGuiFade == null)
+                    {
+                        postGuiFade = mb;
+                    }
+                }
             }
-            VitaPostFX.BindDirectBBCameraEffects(primaryVig, primarySub, primaryBlit);
+            VitaPostFX.BindDirectBBCameraEffects(primaryVig, primarySub, primaryGrad, preGuiFade, postGuiFade, primaryBlit);
 
             var others = new List<Behaviour>(all.Length);
             for (int i = 0; i < all.Length; i++)
             {
                 MonoBehaviour mb = all[i];
-                if (mb == null || mb == this || mb == primaryVig || mb == primarySub || mb == primaryBlit)
+                if (mb == null || mb == this || mb == primaryVig || mb == primarySub ||
+                    mb == primaryGrad || mb == preGuiFade || mb == postGuiFade || mb == primaryBlit)
                     continue;
                 if (HasOnRenderImageMethod(mb.GetType()))
                     others.Add(mb);
@@ -2233,12 +3189,15 @@ namespace SHCompat
                     {
                         float nx = ((x + 0.5f) / vigSize - 0.5f) * 2.0f;
                         float r2 = nx * nx + ny * ny;
-                        float a = 0.155f * (float)Math.Pow(r2, 1.9);
-                        if (a > 0.65f) a = 0.65f;
+                        // Smooth optical falloff (clear center, soft framing, max 0.42 at extreme corners
+                        // so bright white concrete never gets muddy dark corner smudges).
+                        float t = Mathf.Clamp01((r2 - 0.30f) / 1.70f);
+                        float a = 0.42f * t * t * (1.25f - 0.25f * t);
+                        if (a > 0.42f) a = 0.42f;
                         if (a < 0f) a = 0f;
                         byte ab = (byte)(a * 255f + 0.5f);
-                        // Cool dark blue-slate matching vignetteGradient on bright concrete.
-                        vigPixels[y * vigSize + x] = new Color32(13, 26, 33, ab);
+                        // Subtle cool blue-slate matching SUPERHOT's concrete palette.
+                        vigPixels[y * vigSize + x] = new Color32(18, 34, 46, ab);
                     }
                 }
                 vigTex.SetPixels32(vigPixels);
@@ -2300,10 +3259,16 @@ namespace SHCompat
                 s_SubDownRect = s_SubDownImage.rectTransform;
                 s_SubUpImage = CreateOverlayRawImage(root.transform, "SubUp", s_SubtitleTex, new Rect(0f, 1f, 1f, -1f));
                 s_SubUpRect = s_SubUpImage.rectTransform;
+                s_GradCCImage = CreateOverlayRawImage(root.transform, "GradCCDarken", Texture2D.whiteTexture, new Rect(0f, 0f, 1f, 1f));
+                s_GradCCRect = s_GradCCImage.rectTransform;
+                s_PreGuiFadeImage = CreateOverlayRawImage(root.transform, "PreGuiFade", Texture2D.whiteTexture, new Rect(0f, 0f, 1f, 1f));
+                s_PreGuiFadeRect = s_PreGuiFadeImage.rectTransform;
                 s_MenuImage = CreateOverlayRawImage(root.transform, "MenuHUD", null, new Rect(0f, 0f, 1f, 1f));
                 if (s_MenuMaterial != null)
                     s_MenuImage.material = s_MenuMaterial;
                 s_MenuRect = s_MenuImage.rectTransform;
+                s_PostGuiFadeImage = CreateOverlayRawImage(root.transform, "PostGuiFade", Texture2D.whiteTexture, new Rect(0f, 0f, 1f, 1f));
+                s_PostGuiFadeRect = s_PostGuiFadeImage.rectTransform;
 
                 s_BoundMenuTex = null;
                 s_LastVigAlpha = -1f;
@@ -2311,8 +3276,20 @@ namespace SHCompat
                 s_LastSubDownRange = -1f;
                 s_LastSubUpAlpha = -1f;
                 s_LastSubUpRange = -1f;
+                s_LastGradCCAlpha = -1f;
+                s_LastPreFadeColor = new Color(-1f, -1f, -1f, -1f);
+                s_LastPostFadeColor = new Color(-1f, -1f, -1f, -1f);
                 s_LastScreenW = -1;
                 s_LastScreenH = -1;
+                s_LastOverlayScreenCheckFrame = -100;
+                s_OverlayCanvasEnabled = false;
+                s_VigImgEnabled = false;
+                s_SubDownImgEnabled = false;
+                s_SubUpImgEnabled = false;
+                s_GradCCImgEnabled = false;
+                s_PreFadeImgEnabled = false;
+                s_MenuImgEnabled = false;
+                s_PostFadeImgEnabled = false;
             }
 
             return s_OverlayCanvas != null;
