@@ -256,19 +256,28 @@ class CgProgramsTests(unittest.TestCase):
             if name.endswith(".frag.cg"):
                 self.assertNotRegex(code, r"\b(?:normalize|pow|rsqrt|clip)\s*\(")
 
-    def test_fov_independent_respects_projection_params_y_flip(self):
-        # CustomProjectionMatrix.Update() pre-flips Y for offscreen RTs (_ProjectionParams.x == -1).
-        # Every FOV-independent vertex shader must un-flip Y when rendering directly to the
-        # hardware backbuffer (_ProjectionParams.x == +1) so held weapons stay upright & front-facing.
+    def test_fov_independent_uses_custom_projection_directly_and_near_depth_seal(self):
+        # SHCompat.VitaPostFX builds _CustomProjectionMatrix directly for the active render target
+        # (Reversed-Z [1, 0], Y-flipped for offscreen RTs, upright for direct-to-backbuffer), so
+        # FOV-independent vertex shaders must not apply a _ProjectionParams.x Y-flip workaround.
         for name in (
             "fov-indep-pos.vert.cg",
             "fov-indep-lit.vert.cg",
             "fov-indep-base.vert.cg",
             "fov-indep-final.vert.cg",
+            "fov-indep-near-depth.vert.cg",
         ):
             text = (CG_DIR / name).read_text(encoding="utf-8")
-            self.assertIn("HAS__ProjectionParams", text, f"{name} must guard _ProjectionParams")
-            self.assertIn("-_ProjectionParams.x", text, f"{name} must un-flip Y with -_ProjectionParams.x")
+            self.assertNotIn("HAS__ProjectionParams", text, f"{name} must not declare HAS__ProjectionParams")
+            self.assertNotIn("_ProjectionParams", text, f"{name} must not flip Y via _ProjectionParams")
+        # Pass 3 of Black Crystal Always On Top seals viewmodel depth to the Reversed-Z near plane
+        # in the vertex shader (matching PC DXBC `mov oDepth, l(1.0)` without fragment oDepth/HSR cost).
+        near_vs = (CG_DIR / "fov-indep-near-depth.vert.cg").read_text(encoding="utf-8")
+        self.assertIn("float4(c.xy, c.w * 0.999999, c.w)", near_vs)
+        entries, _files = _parse_manifest(MANIFEST)
+        p3 = [(vs, fs) for sh, pa, _kws, vs, fs in entries
+              if sh == "XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT" and pa == 3]
+        self.assertEqual(p3, [("fov-indep-near-depth.vert.cg", "transparent-zero.frag.cg")])
 
     def test_concrete_fog_is_per_pixel_via_linear_view_depth(self):
         # Architectural concrete quads (e.g. level6 263m street) must never evaluate nonlinear

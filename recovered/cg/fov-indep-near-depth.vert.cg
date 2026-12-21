@@ -1,0 +1,36 @@
+// Cleanroom FOV-independent Reversed-Z near-plane depth seal vertex program for PS Vita GXM.
+// Matches PC DXBC `mov oDepth, l(1.0)` on Black Crystal Always On Top Pass 3 without fragment
+// oDepth output (preserving SGX543 hardware HSR).
+uniform float4 unity_ObjectToWorld[4];
+#if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
+uniform float4 unity_MatrixV[4];
+uniform float4 _CustomProjectionMatrix[4];
+#elif defined(HAS_unity_MatrixVP)
+uniform float4 unity_MatrixVP[4];
+#endif
+
+void main(float3 position : POSITION, out float4 o_position : POSITION) {
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+#if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
+    float4 v = unity_MatrixV[0] * w.x;
+    v = unity_MatrixV[1] * w.y + v;
+    v = unity_MatrixV[2] * w.z + v;
+    v = unity_MatrixV[3] * w.w + v;
+    float4 c = _CustomProjectionMatrix[0] * v.x;
+    c = _CustomProjectionMatrix[1] * v.y + c;
+    c = _CustomProjectionMatrix[2] * v.z + c;
+    c = _CustomProjectionMatrix[3] * v.w + c;
+    o_position = float4(c.xy, c.w * 0.999999, c.w);
+#elif defined(HAS_unity_MatrixVP)
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+    o_position = float4(c.xy, c.w * 0.999999, c.w);
+#else
+    o_position = w;
+#endif
+}

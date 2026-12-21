@@ -120,6 +120,7 @@ static class VitaPostFX
             sites += PatchSHGUIPrint(module, compatType, changed, log, errors);
             sites += PatchGlobalShaderValueControl(module, compatType, enabledRef, changed, log, errors);
             sites += PatchShadowBudget(module, compatType, changed, log, errors);
+            sites += PatchCustomProjectionMatrix(module, compatType, coreRef, changed, log, errors);
         }
 
         PlatformStubs.CheckStacks(changed, "VitaPostFX", errors);
@@ -1002,6 +1003,151 @@ static class VitaPostFX
             sites++;
             log.Add("VitaPostFX: wired ApplyShadowSettings() in " + t.Type + "::" + t.Method + "()");
         }
+        return sites;
+    }
+
+    static int PatchCustomProjectionMatrix(
+        ModuleDefinition module,
+        TypeReference compatType,
+        AssemblyNameReference coreRef,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        int sites = 0;
+
+        var matrixType = new TypeReference("UnityEngine", "Matrix4x4", module, coreRef) { IsValueType = true };
+        var cameraType = new TypeReference("UnityEngine", "Camera", module, coreRef);
+        var unityObjectType = new TypeReference("UnityEngine", "Object", module, coreRef);
+        var getMainRef = new MethodReference("get_main", cameraType, cameraType) { HasThis = false };
+        var opEqRef = new MethodReference("op_Equality", module.TypeSystem.Boolean, unityObjectType) { HasThis = false };
+        opEqRef.Parameters.Add(new ParameterDefinition(unityObjectType));
+        opEqRef.Parameters.Add(new ParameterDefinition(unityObjectType));
+
+        // 1. CustomProjectionMatrix.Update(): build Reversed-Z + DirectBB-aware _CustomProjectionMatrix
+        //    on both PC (D3D11 Reversed-Z) and Vita (GXM Reversed-Z).
+        TypeDefinition cpm = module.GetType("CustomProjectionMatrix");
+        if (cpm == null)
+        {
+            errors.Add("VitaPostFX: CustomProjectionMatrix not found");
+        }
+        else
+        {
+            MethodDefinition update = cpm.Methods.SingleOrDefault(
+                m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0 && !m.IsStatic);
+            FieldDefinition fovField = cpm.Fields.SingleOrDefault(f => f.Name == "CustomFOV");
+            FieldDefinition isOpenGLField = cpm.Fields.SingleOrDefault(f => f.Name == "isOpenGL");
+            FieldDefinition projField = cpm.Fields.SingleOrDefault(f => f.Name == "customProjection");
+            if (update == null || fovField == null || isOpenGLField == null || projField == null)
+            {
+                errors.Add("VitaPostFX: missing expected CustomProjectionMatrix members");
+            }
+            else if (!HasCompatCall(update))
+            {
+                var updateProjRef = new MethodReference("UpdateCustomProjectionMatrix", matrixType, compatType) { HasThis = false };
+                updateProjRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                updateProjRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+                update.Body.Variables.Clear();
+                update.Body.ExceptionHandlers.Clear();
+                update.Body.Instructions.Clear();
+                update.Body.InitLocals = false;
+                ILProcessor il = update.Body.GetILProcessor();
+                Instruction proceed = il.Create(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Call, getMainRef);
+                il.Emit(OpCodes.Ldnull);
+                il.Emit(OpCodes.Call, opEqRef);
+                il.Emit(OpCodes.Brfalse, proceed);
+                il.Emit(OpCodes.Ret);
+                il.Append(proceed);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, fovField);
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldfld, isOpenGLField);
+                il.Emit(OpCodes.Call, updateProjRef);
+                il.Emit(OpCodes.Stfld, projField);
+                il.Emit(OpCodes.Ret);
+
+                changed.Add(update);
+                sites++;
+                log.Add("VitaPostFX: patched CustomProjectionMatrix::Update() for Reversed-Z and DirectBB");
+            }
+        }
+
+        // 2. BlendMaterialFov.SetMatrix(float): build Reversed-Z + DirectBB-aware per-material matrix.
+        TypeDefinition bmf = module.GetType("BlendMaterialFov");
+        if (bmf == null)
+        {
+            errors.Add("VitaPostFX: BlendMaterialFov not found");
+        }
+        else
+        {
+            MethodDefinition setMatrix = bmf.Methods.SingleOrDefault(
+                m => m.Name == "SetMatrix" && m.HasBody && m.Parameters.Count == 1 &&
+                     m.Parameters[0].ParameterType.MetadataType == MetadataType.Single && !m.IsStatic);
+            FieldDefinition projField = bmf.Fields.SingleOrDefault(f => f.Name == "customProjection");
+            if (setMatrix == null || projField == null)
+            {
+                errors.Add("VitaPostFX: missing expected BlendMaterialFov members");
+            }
+            else if (!HasCompatCall(setMatrix))
+            {
+                var body = setMatrix.Body;
+                var ins = body.Instructions;
+                int startsWithIdx = -1;
+                int getCompIdx = -1;
+                for (int i = 0; i < ins.Count; i++)
+                {
+                    var mr = ins[i].Operand as MethodReference;
+                    if (mr == null)
+                        continue;
+                    if (startsWithIdx < 0 && mr.Name == "StartsWith" && mr.DeclaringType.FullName == "System.String")
+                        startsWithIdx = i;
+                    else if (getCompIdx < 0 && mr.Name == "GetComponent" && mr.DeclaringType.FullName == "UnityEngine.Component")
+                        getCompIdx = i;
+                }
+
+                if (startsWithIdx < 2 || getCompIdx <= startsWithIdx + 1 || ins[getCompIdx - 1].OpCode != OpCodes.Ldarg_0)
+                {
+                    errors.Add("VitaPostFX: unexpected IL layout in BlendMaterialFov::SetMatrix(float)");
+                }
+                else
+                {
+                    var buildBlendRef = new MethodReference("BuildBlendMaterialFovMatrix", matrixType, compatType) { HasThis = false };
+                    buildBlendRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                    buildBlendRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+                    ILProcessor il = body.GetILProcessor();
+                    Instruction first = ins[0];
+                    Instruction afterStartsWith = ins[startsWithIdx];
+                    Instruction tailStart = ins[getCompIdx - 1];
+
+                    // Prepend `this` (for stfld) and `fov` before the existing isOpenGL check.
+                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+
+                    // Remove the two Matrix4x4.Perspective branches between StartsWith and the Renderer.material tail.
+                    Instruction cur = afterStartsWith.Next;
+                    while (cur != null && cur != tailStart)
+                    {
+                        Instruction next = cur.Next;
+                        il.Remove(cur);
+                        cur = next;
+                    }
+
+                    // Store BuildBlendMaterialFovMatrix(fov, isOpenGL) into this.customProjection.
+                    Instruction callBuild = il.Create(OpCodes.Call, buildBlendRef);
+                    Instruction stProj = il.Create(OpCodes.Stfld, projField);
+                    il.InsertAfter(afterStartsWith, callBuild);
+                    il.InsertAfter(callBuild, stProj);
+
+                    changed.Add(setMatrix);
+                    sites++;
+                    log.Add("VitaPostFX: patched BlendMaterialFov::SetMatrix(float) for Reversed-Z and DirectBB");
+                }
+            }
+        }
+
         return sites;
     }
 
