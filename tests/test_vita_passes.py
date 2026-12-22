@@ -357,18 +357,37 @@ class VitaPackAndPassTests(unittest.TestCase):
 
     def test_vita_npc_smoothness_invariants(self):
         src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        pass_src = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
         # No stale local-rotation replay cache (causes 10-15 Hz head/spine horizontal shake).
         self.assertNotIn("ReplayBoneLocalRots", src)
         self.assertNotIn("IKReplayCache", src)
         # Wide behind-camera cone (~123 deg) and 25m LookAtIK distance cap.
         self.assertIn("BehindCamCosSq = 0.3025f", src)
         self.assertIn("sqrDist > 625f", src)
-        # AnimLOD must not throttle visible slow-mo enemies and must reset ManualMode on exit.
+        # Full 4-iteration IK budget so 6-bone AimIK and LeftHandIK grips converge accurately.
+        self.assertIn("s_IKMaxIter = 4;", src)
+        # WeaponSocket IK must keep a post-shot grace window and never cull visible enemies or
+        # close off-camera enemies (<= 10m).
+        ws_ik = src.split("public static void FastUpdateWeaponSocketIK(", 1)[1].split("\n        // Exact cross-platform", 1)[0]
+        self.assertIn("s_WeaponShotGraceUntil", ws_ik)
+        self.assertIn("sqrDist > 100f && IsStrictlyBehindCam(d, sqrDist)", ws_ik)
+        self.assertNotIn("sqrDist > 625f", ws_ik)
+        # AnimLOD must not throttle visible enemies (slow-mo or distant) and must keep a post-shot
+        # grace window and reset ManualMode on exit.
         anim_lod = src.split("public static bool PrepareEnemyAnimatorLateUpdate(", 1)[1].split("\n        // --- 3.", 1)[0]
         self.assertNotIn("slowMoDist", anim_lod)
-        self.assertIn("sqrDist > 625f", anim_lod)
+        self.assertNotIn("farEnemy", anim_lod)
+        self.assertIn("ShotGraceUntil", anim_lod)
+        self.assertIn("sqrDist > 100f && IsStrictlyBehindCam(d, sqrDist)", anim_lod)
         self.assertIn("st.ManualMode = false;", anim_lod)
         self.assertIn("anim.enabled = true;", anim_lod)
+        # Body/root transform dirty-guards must compare live Transform state, never static caches
+        # that ignore Animator root-curve writes or external rotations.
+        self.assertNotIn("s_EnemyBodyPosCache", src)
+        self.assertNotIn("s_EnemyBodyRotCache", src)
+        self.assertNotIn("s_EnemyRootYawCache", src)
+        # Animator param deduplication must cover nested PejAiController behaviours (TurnLeft/TurnRight).
+        self.assertIn("curType.NestedTypes", pass_src)
 
     @unittest.skipUnless(IL.is_dir(), "requires a repair build")
     def test_repair_logs_record_vita_passes(self):
@@ -418,7 +437,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaTextBounds: reuse projected box bounds within TypogenicText.GetScreenRect on Vita",
             "VitaScriptOpt: cached the hierarchy per PejAiAnimator.ChangeLayerToDead() call",
             "VitaScriptOpt: added zero-weight early return to PejAiPoser.UpdateBones()",
-            "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverAim.OnUpdate() (minTol=0.05)",
+            "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverAim.OnUpdate() (minTol=0.15)",
             "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverCCD.OnUpdate() (minTol=0.01)",
             "VitaScriptOpt: optimized CameraEffectsManager.Update() (dedup set_enabled + skip stopped interpolators)",
             "VitaScriptOpt: added zero-intensity early return to GunPickup.AvailablePickupEffectFadeOut()",
@@ -485,6 +504,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: wired 15 Hz reduced-rate Animator stepping + curve cache in PejAiAnimator.LateUpdate()",
             "VitaScriptOpt: routed 1 ragdoll AddComponent<GlassBreaker>() call in PejAiAnimator.Kill() through MaybeAddRagdollGlassBreaker()",
             "VitaScriptOpt: added transform dirty-guard to PejAiAnimator.UpdateBodyRotation()",
+            "Animator SetFloat/SetInteger/SetBool calls across PejAiAnimator & PejAiController",
             "VitaScriptOpt: cached per-frame NavMeshAgent velocity in PejAiController.GetCurrentVelocity()",
             "VitaScriptOpt: deduplicated NavMeshAgent.set_speed in PejAiController.UpdateSpeed()",
             "VitaScriptOpt: added yaw dirty-guard to PejAiController.UpdateBodyFocus()",
