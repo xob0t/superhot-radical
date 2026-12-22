@@ -1,9 +1,10 @@
-// Cleanroom PS Vita fused bloom composite + analytical radial vignette + darken/fade pass.
+// Cleanroom PS Vita fused bloom composite + filmic S-curve micro-contrast + luminance-dependent
+// petrol-cyan vignette + darken/fade pass.
 // Bound to Hidden/Dof/DepthOfFieldHdr pass 12 (960x544 -> Hardware Backbuffer):
 //   - _MainTex: 960x544 sceneRT
-//   - _LowRez:  240x136 blurred bloomQ
+//   - _LowRez:  240x136 blurred bloomQ (from 240x136 -> 120x68 -> 60x34 -> 120x68 -> 240x136)
 //   - _Offsets: (bloomIntensity, vignettePower, gradCCDarkenAlpha, blackFadeAlpha)
-// 2 non-dependent texture fetches & ~9 FP16 instructions, leaving the hardware backbuffer
+// 2 non-dependent texture fetches & ~14 FP16 instructions, leaving the hardware backbuffer
 // scene open for VitaDirectOverlay's ScreenSpaceOverlay MenuHUD/Subtitle Canvas.
 uniform sampler2D _MainTex;
 uniform sampler2D _LowRez;
@@ -16,13 +17,22 @@ uniform float4 _Offsets;
 half4 main(float2 uv : TEXCOORD0) : COLOR {
     half3 scene = (half3)tex2D(_MainTex, uv).rgb;
     half3 bloom = (half3)tex2D(_LowRez, uv).rgb;
-    half3 col = scene + bloom * (half)_Offsets.x;
+    // Soft bloom rolloff: vivid dreamy glow without hard-clipping sunlit walls flat.
+    half3 bloom_glow = bloom * (half)_Offsets.x;
+    half3 col = saturate(scene + bloom_glow * (half(1.15) - half(0.35) * scene));
 
-    // Analytical radial vignette matching SUPERHOT's cool slate vignette (0 extra fetches).
+    // Subtle filmic S-curve micro-contrast (input clamped to [0, 1]).
+    col = lerp(col, col * col * (half(3.0) - half(2.0) * col), half(0.22));
+
+    // Stock-matching luminance-dependent petrol-cyan vignette (0 extra fetches, corner weight
+    // up to 0.62), preserving bright bloom glow spilling across corners.
     half2 q = (half2)uv * half(2.0) - half(1.0);
-    half t = saturate((dot(q, q) - half(0.30)) * half(0.588235));
-    half vig = saturate((half)_Offsets.y) * (half(0.42) * t * t);
-    col = lerp(col, half3(0.0706, 0.1333, 0.1804), vig);
+    half t = saturate((dot(q, q) - half(0.26)) * half(0.62));
+    half vig = saturate((half)_Offsets.y) * (half(0.62) * t * t);
+    half avg = dot(col, half3(0.333333, 0.333333, 0.333333));
+    half3 grad = max(avg - half(0.35), half(0.0)) * half3(0.17, 0.35, 0.45);
+    half bloom_keep = saturate(max(bloom_glow.r, max(bloom_glow.g, bloom_glow.b)) * half(0.85));
+    col = lerp(col, grad, vig * (half(1.0) - bloom_keep * half(0.65)));
 
     // Optional fused Sciemnianie full-screen darken + black pre-GUI fade.
     col = lerp(col, half3(0.0471, 0.0863, 0.1098), saturate((half)_Offsets.z));

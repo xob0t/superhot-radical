@@ -1,5 +1,8 @@
 // Cleanroom XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT fragment program.
-// Pure FP16 with zero rsqrt/pow: renders SUPERHOT's obsidian player hands & held weapons in a single pass.
+// Pure FP16 with zero rsqrt/pow and 0 texture fetches: renders SUPERHOT's glossy obsidian piano-black
+// player hands & held weapons with analytic studio-band reflections, -0.08 black crush on flat faces,
+// crisp cyan-white bevel speculars, and packed specular-glint bloom_a (written via blend_alpha=One:Zero
+// while RGB stays 100% opaque via blend=One:Zero).
 #ifdef HAS__Focus
 uniform float _Focus;
 #else
@@ -11,8 +14,16 @@ half4 main(half4 wnormal : TEXCOORD0,
            half4 hv_in : TEXCOORD2,
            half4 vbase : TEXCOORD3) : COLOR {
     half3 n = wnormal.xyz;
-    half ndv = saturate(dot(n, v_in.xyz));
+    half3 v = v_in.xyz;
+    half ndv = saturate(dot(n, v));
     half ndh = saturate(dot(n, hv_in.xyz));
+
+    // Analytic dual-band studio softbox reflection (0 texture fetches).
+    half3 rv = (half(2.0) * ndv) * n - v;
+    half sb1 = saturate(rv.y * half(3.2) + rv.x * half(1.2) - half(0.45));
+    sb1 = sb1 * sb1 * (half(3.0) - half(2.0) * sb1);
+    half sb2 = saturate(half(1.0) - abs(dot(rv, half3(0.55, -0.35, 0.75)) - half(0.42)) * half(4.0));
+    half env_band = max(sb1, sb2 * half(0.85));
 
     half f1 = half(1.0) - ndv;
     half rim = f1 * f1 * f1;
@@ -23,8 +34,13 @@ half4 main(half4 wnormal : TEXCOORD0,
     half spec = s16 * s16;
 
     half3 focus_add = half3(0.18, 0.18, 0.20) * saturate((half)_Focus);
-    half3 col = vbase.xyz + focus_add +
-                half3(0.05, 0.14, 0.19) * rim +
-                half3(0.68, 0.86, 0.96) * spec;
-    return half4(saturate(col), half(0.0));
+    half spec_pop = spec * (half(0.65) + half(0.75) * env_band);
+    half3 col = vbase.xyz + focus_add
+              + half3(0.04, 0.13, 0.19) * (rim * (half(0.55) + half(0.65) * env_band))
+              + half3(0.05, 0.11, 0.15) * (env_band * env_band)
+              + half3(0.82, 0.94, 1.00) * spec_pop;
+    // -0.08 black crush keeps flat weapon faces pure jet piano-black while bevels gleam crisply.
+    col = saturate(col - half3(0.08, 0.08, 0.08));
+    half bloom_a = saturate((spec_pop - half(0.45)) * half(1.8));
+    return half4(col, bloom_a);
 }

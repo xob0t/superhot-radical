@@ -1,22 +1,15 @@
-// Cleanroom PS Vita Dual-Kawase bloom downsample pass 1 (240x136 -> 120x68).
-// Bound to Hidden/BlurAndFlares pass 3: 4-tap diagonal Kawase blur (8,160 pixels).
+// Cleanroom PS Vita Dual-Kawase bloom downsample pass (240x136 -> 120x68 and 120x68 -> 60x34).
+// Bound to Hidden/BlurAndFlares pass 3 with vita-bloom-blur.vert.cg: 4 non-dependent diagonal
+// Kawase taps precomputed from VS _Offsets (100% non-dependent on PowerVR SGX543).
 uniform sampler2D _MainTex;
-#ifdef HAS__MainTex_TexelSize
-uniform float4 _MainTex_TexelSize;
-#else
-#define _MainTex_TexelSize float4(0.0041666667, 0.0073529412, 240.0, 136.0)
-#endif
-#ifdef HAS__Offsets
-uniform float4 _Offsets;
-#else
-#define _Offsets float4(1.5, 1.5, 0.0, 0.0)
-#endif
 
-half4 main(float2 uv : TEXCOORD0) : COLOR {
-    float2 d = _MainTex_TexelSize.xy * max(_Offsets.xy, float2(0.5, 0.5));
-    half3 c = (half3)tex2D(_MainTex, uv + float2(-d.x, -d.y)).rgb;
-    c += (half3)tex2D(_MainTex, uv + float2( d.x, -d.y)).rgb;
-    c += (half3)tex2D(_MainTex, uv + float2(-d.x,  d.y)).rgb;
-    c += (half3)tex2D(_MainTex, uv + float2( d.x,  d.y)).rgb;
+half4 main(float2 uv0 : TEXCOORD0,
+           float2 uv1 : TEXCOORD1,
+           float2 uv2 : TEXCOORD2,
+           float2 uv3 : TEXCOORD3) : COLOR {
+    half3 c = (half3)tex2D(_MainTex, uv0).rgb;
+    c += (half3)tex2D(_MainTex, uv1).rgb;
+    c += (half3)tex2D(_MainTex, uv2).rgb;
+    c += (half3)tex2D(_MainTex, uv3).rgb;
     return half4(c * half(0.25), half(1.0));
 }

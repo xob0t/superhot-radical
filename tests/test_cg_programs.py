@@ -241,14 +241,22 @@ class CgProgramsTests(unittest.TestCase):
         self.assertEqual(text.count("tex2D("), 1)
 
     def test_forward_glass_preserves_daylight_and_flash_without_texture_reads(self):
-        # The additive pane material can have a reflection power above one
-        # and no streak or flash. It must still reflect at normal incidence.
+        # The additive pane material (e.g. MAIN szklo glass TEGO UZYWAMY) can have
+        # _ReflectionPower > 1 and _BlikPower == 0. It must still reflect daylight at
+        # normal incidence AND restore dual-band studio-window reflection streaks.
         src = (CG_DIR / "glass-forward.frag.cg").read_text(encoding="utf-8")
         self.assertNotRegex(src, r"\b(?:sampler\w*|tex\w*|clip|pow|rsqrt)\s*\(")
         self.assertIn("saturate((half)max(_ReflectionPower, _RimPower) * half(0.20))", src)
-        self.assertIn("half daylight = (base + sky) + sky * (rxy.y + half(2.0) * fresnel)", src)
-        self.assertIn("(tint * reflection + flash) * scale", src)
+        self.assertIn("half daylight = ((base + sky) + sky * (rxy.y + half(2.0) * fresnel)) * dark_band;", src)
+        self.assertIn("max(_BlikPower, _ReflectionPower * 0.22)", src)
+        self.assertIn("streak1", src)
+        self.assertIn("streak2", src)
+        self.assertIn("dark_band", src)
         self.assertIn("_GlobalRegularPassPower", src)
+        final_src = (CG_DIR / "glass-final.frag.cg").read_text(encoding="utf-8")
+        self.assertNotRegex(final_src, r"\b(?:sampler\w*|tex\w*|clip|pow|rsqrt)\s*\(")
+        self.assertIn("max(_BlikPower, _ReflectionPower * 0.22)", final_src)
+        self.assertIn("streak2", final_src)
 
     def test_particle_and_overlay_alpha_and_phase_contracts(self):
         # XULM/Dogball - animated uses _Phase / _UseVertexColorPhase on _AnimTextureFadeIn.r,
@@ -361,13 +369,20 @@ class CgProgramsTests(unittest.TestCase):
             self.assertIn("lerp(col, (half3)_LocalFogColor.rgb", fs_text, f"{fs_name} must lerp fog per pixel")
 
     def test_concrete_lean_fetches_and_skybox_procedural_vs_colors(self):
-        # Concrete stays at <=3 non-dependent texture fetches (no tiled pore fetch thrashing SGX543 L1)
-        # while keeping the soft LDR highlight shoulder and cool VS shadow offset.
+        # Concrete stays at <=3 non-dependent texture fetches (no tiled pore fetch thrashing SGX543 L1),
+        # uses the contrast-preserving 2-MAD highlight knee (zero shadow lift), additive VS sun key,
+        # concave cyan distance fog, and vertical ground fog.
         c_vs = (CG_DIR / "concrete-final.vert.cg").read_text(encoding="utf-8")
         c_fs = (CG_DIR / "concrete-final.frag.cg").read_text(encoding="utf-8")
         self.assertNotIn("_GlobalConcretePoreAlbedoTexture", c_fs)
         self.assertIn("o_amb_scaled", c_vs)
-        self.assertIn("half(1.32) - half(0.32) * sc", c_fs)
+        self.assertIn("HAS__LightColor0", c_vs)
+        self.assertIn("_LocalGroundFogZero", c_vs)
+        self.assertIn("_LocalGroundFogScale", c_vs)
+        self.assertNotIn("half(1.32) - half(0.32) * sc", c_fs)
+        self.assertIn("col - ex * ex * half(0.36)", c_fs)
+        self.assertIn("half(2.5) - half(1.5) * ft", c_fs)
+        self.assertIn("HAS__LocalGroundFogColor", c_fs)
         # Skybox/Procedural binds _SkyTint/_GroundColor/_Exposure on VS only.
         s_vs = (CG_DIR / "skybox-procedural.vert.cg").read_text(encoding="utf-8")
         s_fs = (CG_DIR / "skybox-procedural.frag.cg").read_text(encoding="utf-8")
@@ -392,28 +407,60 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("half_texel", ascii_fs)
         self.assertIn("clamp(cell_frac * glyph_scale, half_texel", ascii_fs)
 
-        # Core 3D opaque shaders pack HDR excess above MainBloom threshold (1.87, 1.017, 1.017) into .a.
+        # Core 3D opaque shaders pack HDR bloom weight into .a (concrete uses lowered 1.20/0.92/0.92
+        # knee, crystal packs bevel glints above 1.08, skybox-emissive caps at 0.90, emissive up to 1.0).
         for name in (
             "concrete-final.frag.cg",
+            "concrete-cutout-final.frag.cg",
+        ):
+            src = (CG_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("half3(1.20, 0.92, 0.92)", src, f"{name} must use lowered concrete bloom knee")
+            self.assertIn("bloom_a", src, f"{name} must output packed bloom_a in .a")
+
+        for name in (
             "crystal-final.frag.cg",
             "emissive.frag.cg",
             "skybox-emissive.frag.cg",
-            "concrete-cutout-final.frag.cg",
             "skybox-procedural.frag.cg",
             "particle-crystal-final.frag.cg",
         ):
             src = (CG_DIR / name).read_text(encoding="utf-8")
-            self.assertIn("half3(1.87, 1.017, 1.017)", src, f"{name} must pack HDR excess against MainBloom threshold")
             self.assertIn("bloom_a", src, f"{name} must output packed bloom_a in .a")
 
-        # Opaque non-emissive held weapons and additive glass must not write constant 1.0 bloom alpha.
+        sky_fs = (CG_DIR / "skybox-emissive.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("half(0.90)", sky_fs)
+
+        crystal_fs = (CG_DIR / "crystal-final.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("HAS__DarkReflectionPower", crystal_fs)
+        self.assertIn("env_band", crystal_fs)
+        self.assertIn("HAS__HotswitchFocus", crystal_fs)
+        self.assertIn("spos_diag", crystal_fs)
+
+        # Glossy obsidian held weapons crush flat faces to pure black (-0.08) and pack specular
+        # bevel glints into bloom_a (written via blend_alpha=One:Zero while RGB is opaque One:Zero).
         bc_fs = (CG_DIR / "black-crystal.frag.cg").read_text(encoding="utf-8")
-        self.assertIn("return half4(saturate(col), half(0.0));", bc_fs)
+        self.assertIn("half3(0.08, 0.08, 0.08)", bc_fs)
+        self.assertIn("env_band", bc_fs)
+        self.assertIn("bloom_a", bc_fs)
+        self.assertIn("return half4(col, bloom_a);", bc_fs)
         for name in ("glass-forward.frag.cg", "glass-final.frag.cg"):
             src = (CG_DIR / name).read_text(encoding="utf-8")
-            self.assertIn("saturate((half)_HDRPhase * scale)", src, f"{name} must not write constant 1.0 bloom alpha")
+            self.assertIn("bloom_a", src, f"{name} must pack dynamic bloom_a (not constant 1.0)")
 
-        # Dual-Kawase bloom shaders stay lean (4 taps down/up, 2 taps fused composite, no pow/rsqrt).
+        # Dual-Kawase bloom passes 2/3/4 use vita-bloom-blur.vert.cg to precompute all 4 non-dependent
+        # tap UVs from VS _Offsets (fixing the real-Vita defines:none FP bug on BlurAndFlares).
+        entries, _files = _parse_manifest(MANIFEST)
+        for pa in (2, 3, 4):
+            vs_list = [vs for sh, p, _kws, vs, _fs, _bl in entries
+                       if sh == "Hidden/BlurAndFlares" and p == pa]
+            self.assertEqual(vs_list, ["vita-bloom-blur.vert.cg"], f"BlurAndFlares pass {pa} must use vita-bloom-blur.vert.cg")
+        blur_vs = (CG_DIR / "vita-bloom-blur.vert.cg").read_text(encoding="utf-8")
+        self.assertIn("HAS__Offsets", blur_vs)
+        self.assertIn("HAS__MainTex_TexelSize", blur_vs)
+        for tc in ("TEXCOORD0", "TEXCOORD1", "TEXCOORD2", "TEXCOORD3"):
+            self.assertIn(tc, blur_vs)
+
+        # Dual-Kawase bloom shaders stay lean (4 non-dependent taps down/up, 2 taps fused composite, no pow/rsqrt).
         for name, max_taps in (
             ("vita-bloom-down0.frag.cg", 4),
             ("vita-bloom-down1.frag.cg", 4),
@@ -426,9 +473,14 @@ class CgProgramsTests(unittest.TestCase):
             self.assertNotRegex(code, r"\b(?:pow|rsqrt|clip)\s*\(", name)
         down0 = (CG_DIR / "vita-bloom-down0.frag.cg").read_text(encoding="utf-8")
         self.assertIn("s0.rgb * s0.a", down0)
+        self.assertIn("half(1.6)", down0)
+        self.assertIn("TEXCOORD3", down0)
         comp = (CG_DIR / "vita-bloom-composite.frag.cg").read_text(encoding="utf-8")
         self.assertIn("tex2D(_MainTex, uv)", comp)
         self.assertIn("tex2D(_LowRez, uv)", comp)
+        self.assertIn("half(1.15) - half(0.35) * scene", comp)
+        self.assertIn("half(3.0) - half(2.0) * col", comp)
+        self.assertIn("half3(0.17, 0.35, 0.45)", comp)
         self.assertIn("_Offsets.y", comp)
 
         # Transparent 3D alpha-blended shaders with mask=15 preserve sceneRT.a via blend_alpha=Zero:One.
@@ -453,10 +505,11 @@ class CgProgramsTests(unittest.TestCase):
 
     def test_zero_alpha_fragment_shaders_never_inherit_src_alpha_blend(self):
         # Black Crystal Always On Top pass 1 serializes Blend SrcAlpha OneMinusSrcAlpha in Unity,
-        # while black-crystal.frag.cg outputs alpha=0.0 so held weapons stay non-blooming under
-        # Vita HDR-in-alpha bloom. It must explicitly override color blend to One:Zero (opaque RGB)
-        # and alpha blend to Zero:Zero (sceneRT.a=0.0), while depth-only passes 0/2/3 keep their
-        # transparent-zero pass blend intact.
+        # while black-crystal.frag.cg outputs bloom_a (0.0 on flat faces, >0 on specular bevels)
+        # under Vita HDR-in-alpha bloom. It must explicitly override color blend to One:Zero
+        # (100% opaque RGB so held weapons never turn invisible!) and alpha blend to One:Zero
+        # (writes bevel bloom_a cleanly while flat faces write 0.0), while depth-only passes 0/2/3
+        # keep their transparent-zero pass blend intact.
         entries, _files = _parse_manifest(MANIFEST)
         by_shader_pass = {(sh, pa): (vs, fs, bl) for sh, pa, _kws, vs, fs, bl in entries}
 
@@ -465,7 +518,7 @@ class CgProgramsTests(unittest.TestCase):
         self.assertEqual((bc_vs, bc_fs), ("fov-indep-lit.vert.cg", "black-crystal.frag.cg"))
         self.assertIsNotNone(bc_bl, "Black Crystal pass 1 must override Unity's SrcAlpha blend")
         self.assertEqual(bc_bl.get("blend"), "One:Zero")
-        self.assertEqual(bc_bl.get("blend_alpha"), "Zero:Zero")
+        self.assertEqual(bc_bl.get("blend_alpha"), "One:Zero")
         for depth_pass in (0, 2, 3):
             _vs, fs, bl = by_shader_pass[(bc_shader, depth_pass)]
             self.assertEqual(fs, "transparent-zero.frag.cg")
@@ -487,7 +540,6 @@ class CgProgramsTests(unittest.TestCase):
         for path in sorted(CG_DIR.glob("*.frag.cg")):
             code = "\n".join(line.split("//", 1)[0] for line in path.read_text(encoding="utf-8").splitlines())
             frag_zero_alpha[path.name] = bool(HARDCODED_ZERO_ALPHA_RETURN_RE.search(code))
-        self.assertTrue(frag_zero_alpha["black-crystal.frag.cg"])
         self.assertTrue(frag_zero_alpha["forward-add.frag.cg"])
 
         allowlisted_seen = set()

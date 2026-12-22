@@ -1,6 +1,8 @@
 // Cleanroom XULM/Generic Crystal 0.8 postbeta & fovindepepndent single-pass FP16 fragment program.
-// Renders SUPERHOT's iconic faceted crimson crystal enemies and glossy obsidian weapons with
-// zero per-pixel rsqrt/pow, no dependent reads and uniform math in the secondary program.
+// Renders SUPERHOT's iconic faceted ruby-glass crystal enemies and glossy obsidian weapons with
+// analytic bimodal studio-softbox reflections (0 extra texture fetches), _DarkReflectionPower
+// bipolar facet carving, env-modulated incandescent bevel speculars, screen-space hotswitch/crystal
+// diagonal stripes, and zero per-pixel rsqrt/pow.
 uniform sampler2D _MainTex;
 
 #ifdef HAS__Color
@@ -61,10 +63,19 @@ uniform float _ReflectionPower;
 #else
 #define _ReflectionPower 0.35
 #endif
+#ifdef HAS__DarkReflectionPower
+uniform float _DarkReflectionPower;
+#endif
 #ifdef HAS__Focus
 uniform float _Focus;
 #else
 #define _Focus 0.0
+#endif
+#ifdef HAS__HotswitchFocus
+uniform float _HotswitchFocus;
+#endif
+#ifdef HAS__StripeFocusColor
+uniform float4 _StripeFocusColor;
 #endif
 #ifdef HAS__FinalValueClamp
 uniform float _FinalValueClamp;
@@ -88,11 +99,21 @@ half4 main(float2 uv0 : TEXCOORD0,
            half4 wnormal_fbase : TEXCOORD1,
            half4 v_env : TEXCOORD2,
            half4 hv_fmul : TEXCOORD3,
-           half4 fog_add : TEXCOORD4) : COLOR {
+           half4 fog_add : TEXCOORD4,
+           float2 spos_diag : TEXCOORD5) : COLOR {
     half3 tex_rgb = (half3)tex2D(_MainTex, uv0).rgb;
     half3 n = wnormal_fbase.xyz;
-    half ndv = saturate(dot(n, v_env.xyz));
+    half3 v = v_env.xyz;
+    half ndv = saturate(dot(n, v));
     half ndh = saturate(dot(n, hv_fmul.xyz));
+
+    // Analytic bimodal studio-softbox reflection from reflected view vector R (0 texture fetches,
+    // matching xulm szklo cubemap's 0.08/0.92 bimodal dark-gap / bright-panel contrast).
+    half3 rv = (half(2.0) * ndv) * n - v;
+    half sb1 = saturate(rv.y * half(3.0) + rv.x * half(1.1) - half(0.30));
+    sb1 = sb1 * sb1 * (half(3.0) - half(2.0) * sb1);
+    half sb2 = saturate(half(1.0) - abs(dot(rv, half3(0.55, -0.35, 0.75)) - half(0.42)) * half(3.6));
+    half env_band = half(0.08) + half(0.84) * max(sb1, sb2 * half(0.88));
 
     half s2 = ndh * ndh;
     half s4 = s2 * s2;
@@ -122,38 +143,69 @@ half4 main(float2 uv0 : TEXCOORD0,
 #endif
     half diff_gain = max((half)_AlbedoPower, half(0.15)) * max((half)_ReceivedLightPower, half(0.35));
     half3 diff_tint = color_tint * (lcol * (diff_gain * gscale));
-    half3 const_add = ((half3)_EmissionColor.rgb + half3(0.22, 0.22, 0.22) * saturate((half)_Focus)) * gscale;
-    // Attenuate HDR specular multipliers for LDR and blend narrow core toward warm incandescent white.
-    half3 spec_col = (half3)_SpecColor.rgb * (gscale * max((half)_SpecularPower, half(0.0)) * half(0.55));
-    half3 super_raw = (half3)_SuperSpecColor.rgb * (gscale * max((half)_SuperSpecularPower, half(0.0)) * half(0.75));
-    half3 super_col = lerp(super_raw, half3(1.0, 0.90, 0.80) * max(super_raw.r, max(super_raw.g, super_raw.b)), half(0.45));
+    half3 em_col = (half3)_EmissionColor.rgb * gscale;
+    half3 focus_add = half3(0.22, 0.22, 0.22) * (saturate((half)_Focus) * gscale);
+    // Shift primary & super speculars toward incandescent white so crystal bevels sparkle cleanly.
+    half3 spec_raw = (half3)_SpecColor.rgb * (gscale * max((half)_SpecularPower, half(0.0)) * half(0.65));
+    half spec_max = max(spec_raw.r, max(spec_raw.g, spec_raw.b));
+    half3 spec_col = lerp(spec_raw, half3(1.0, 0.94, 0.88) * spec_max, half(0.35));
+    half3 super_raw = (half3)_SuperSpecColor.rgb * (gscale * max((half)_SuperSpecularPower, half(0.0)) * half(0.90));
+    half super_max = max(super_raw.r, max(super_raw.g, super_raw.b));
+    half3 super_col = lerp(super_raw, half3(1.0, 0.96, 0.92) * super_max, half(0.65));
     half3 rim_col = (half3)_PrimaryRimColor.rgb * (saturate((half)_RimPower) * (half(0.75) * gscale));
-    half refl_gain = saturate((half)_ReflectionPower) * (half(0.48) * gscale);
-    half3 env_base = (color_tint * half(0.55)) * refl_gain;
-    // Sleek cool-cyan studio reflection keeps dark obsidian bottles/weapons glossy, not washed-out gray.
-    half3 env_sky = (half3(0.48, 0.74, 0.90) * half(0.22)) * refl_gain;
+    half refl_gain = saturate((half)_ReflectionPower) * (half(0.50) * gscale);
+    half3 env_base = (color_tint * half(0.58)) * refl_gain;
+    half3 env_sky = (half3(0.48, 0.74, 0.90) * half(0.20)) * refl_gain;
     half clamp_cap = (_FinalValueClamp > 0.01) ? (half)_FinalValueClamp : half(65504.0);
 #if defined(HAS__StripePower) && defined(HAS__GlobalCrystalStripesPower)
-    half stripe_gain = saturate((half)_StripePower * (half)_GlobalCrystalStripesPower) * half(0.09);
+    half stripe_gain = saturate((half)_StripePower * (half)_GlobalCrystalStripesPower) * half(0.22);
 #else
     const half stripe_gain = half(0.0);
 #endif
 
-    half facet = wnormal_fbase.w + half(0.18) * ndv;
-#if defined(HAS__StripePower) && defined(HAS__GlobalCrystalStripesPower)
-    half st = frac((half)(uv0.x * 10.0 + uv0.y * 10.0));
-    half stripe = (abs(st * half(2.0) - half(1.0)) - half(0.5)) * stripe_gain;
-    facet += stripe;
-#endif
-    half3 col = tex_rgb * (diff_tint * facet + env_base * v_env.w) + (const_add + env_sky * v_env.w);
-    col += spec_s * spec_col;
-    col += (spec_s * spec_s) * super_col;
+    // Modulate _EmissionColor by facet illumination so dark back/side facets drop into deep
+    // velvety crimson instead of flattening to uniform [0.64..1.0] red.
+    half facet = wnormal_fbase.w + half(0.14) * ndv;
+    half em_mod = half(0.26) + half(0.74) * saturate(wnormal_fbase.w);
+    half3 col = tex_rgb * (diff_tint * facet + env_base * env_band)
+              + (em_col * em_mod + focus_add + env_sky * env_band);
+
+    // Modulate bevel speculars by studio softbox reflection so glints sparkle sharply.
+    col += (spec_s * (half(0.20) + half(1.25) * env_band)) * spec_col;
+    col += ((spec_s * spec_s) * (half(0.35) + half(1.35) * env_band)) * super_col;
     col += rim_col * rim_s;
 
-    // Pack HDR specular excess into .a before LDR clamping (matches MainBloom threshold
-    // (1.87, 1.017, 1.017): normal red enemy body = 0, hot specular glints > 0).
-    half3 bloom_ex = max(col - half3(1.87, 1.017, 1.017), half3(0.0, 0.0, 0.0));
-    half bloom_a = saturate(dot(bloom_ex, half3(0.45, 0.55, 0.45))) * hv_fmul.w;
+#ifdef HAS__DarkReflectionPower
+    // Stock _DarkReflectionPower bipolar facet carver: deepens dark facets (<0.5) by -0.22
+    // and punches bright facets (>0.5) by +0.25 proportional to studio softbox reflection.
+    half drp = saturate((half)_DarkReflectionPower) * gscale;
+    half3 is_hi = step(half3(0.5, 0.5, 0.5), col);
+    half3 carve = lerp(half3(-0.22, -0.22, -0.22), half3(0.25, 0.25, 0.25), is_hi);
+    col = max(col + carve * (env_band * drp), half3(0.0, 0.0, 0.0));
+#endif
+
+#if defined(HAS__HotswitchFocus) || (defined(HAS__StripePower) && defined(HAS__GlobalCrystalStripesPower))
+    // Screen-space 45-degree diagonal stripes for hotswitch target / crystal stripe effect.
+#ifdef HAS__HotswitchFocus
+    half hs_focus = saturate((half)_HotswitchFocus);
+#else
+    const half hs_focus = half(0.0);
+#endif
+    half st_w = max(hs_focus, stripe_gain);
+    half diag = frac((half)((spos_diag.x / spos_diag.y) * 22.0));
+    half bar = step(half(0.5), diag);
+#ifdef HAS__StripeFocusColor
+    half3 stripe_col = (half3)_StripeFocusColor.rgb;
+#else
+    const half3 stripe_col = half3(1.0, 0.25, 0.25);
+#endif
+    col = lerp(col, lerp(col * half(0.65), stripe_col, bar), saturate(st_w));
+#endif
+
+    // Pack strong HDR bevel-glint bloom mask into .a before LDR clamping (up to 1.0 when
+    // max(col) > 1.1, mimicking stock's 1.2 -> 3.6 HDR crystal pop).
+    half max_c = max(col.r, max(col.g, col.b));
+    half bloom_a = saturate((max_c - half(1.08)) * half(2.5)) * hv_fmul.w;
 
     // Compact FP16 highlight shoulder + incandescent channel spill: prevents saturated crimson +
     // warm specular from clipping R at 1.0 while G rockets to 0.9 (garish canary-yellow triangles).
