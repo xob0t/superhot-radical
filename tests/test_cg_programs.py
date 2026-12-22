@@ -13,6 +13,43 @@ MANIFEST = CG_DIR / "cg-programs.txt"
 CG_HEADER = "radical-cg-programs 1"
 CG_FILE_NAME = re.compile(r"^[A-Za-z0-9_.\-]+(/[A-Za-z0-9_.\-]+)*$")
 CG_KEYWORD = re.compile(r"^[A-Za-z0-9_]{1,128}$")
+CG_BLEND_FACTORS = frozenset({
+    "Zero",
+    "One",
+    "DstColor",
+    "SrcColor",
+    "OneMinusDstColor",
+    "SrcAlpha",
+    "OneMinusSrcColor",
+    "DstAlpha",
+    "OneMinusDstAlpha",
+    "SrcAlphaSaturate",
+    "OneMinusSrcAlpha",
+})
+CG_BLEND_OPS = frozenset({"Add", "Subtract", "ReverseSubtract", "Min", "Max"})
+HARDCODED_ZERO_ALPHA_RETURN_RE = re.compile(
+    r"\breturn\s+half4\s*\([^;]*,\s*(?:half\s*\(\s*0(?:\.0+)?\s*\)|0(?:\.0+)?f?)\s*\)\s*;"
+)
+# Passes verified against SH_Data serialized Unity ShaderLab state to use non-SrcAlpha
+# pass blending (One:Zero, One:One, or Standard's dynamic _SrcBlend:One where only
+# alpha=0 debug Collider uses SrcAlpha), so hardcoding 0.0 alpha for Vita HDR-in-alpha
+# bloom cannot make them invisible and leaving no blend override keeps GXM's plain HSR path.
+ZERO_ALPHA_VERIFIED_PASS_ALLOWLIST = frozenset({
+    ("XULM/Dogball - animated 0.1b pod eksplozje też", 3),
+    ("ProBuilder/Diffuse Vertex Color", 0),
+    ("ProBuilder/Diffuse Vertex Color", 1),
+    ("ProBuilder/Diffuse Vertex Color", 3),
+    ("SUPERHOT/Phong", 0),
+    ("SUPERHOT/Phong", 1),
+    ("SUPERHOT/Phong", 3),
+    ("XULM/Monitor screen (from custom texture)", 0),
+    ("XULM/Monitor screen (from custom texture)", 3),
+    ("Legacy Shaders/Diffuse", 3),
+    ("Legacy Shaders/Transparent/Cutout/Diffuse", 0),
+    ("Legacy Shaders/Transparent/Cutout/Diffuse", 1),
+    ("Legacy Shaders/Transparent/Cutout/Diffuse", 3),
+    ("Standard", 1),
+})
 
 REQUIRED_ENTRIES = (
     # Menu, ASCII terminal & UI
@@ -93,6 +130,30 @@ def _find_radical_pack_module():
     return None
 
 
+def _parse_blend_field(field, lineno):
+    parsed = {}
+    for item in field.split(" "):
+        if "=" not in item:
+            raise AssertionError(f"line {lineno}: bad blend item {item!r}")
+        k, v = item.split("=", 1)
+        if k not in ("blend", "blend_alpha", "op", "op_alpha"):
+            raise AssertionError(f"line {lineno}: unknown blend key {k!r}")
+        if k in parsed:
+            raise AssertionError(f"line {lineno}: duplicate blend key {k!r}")
+        if k in ("blend", "blend_alpha"):
+            if ":" not in v:
+                raise AssertionError(f"line {lineno}: bad {k} value {v!r}")
+            src, dst = v.split(":", 1)
+            if src not in CG_BLEND_FACTORS or dst not in CG_BLEND_FACTORS:
+                raise AssertionError(f"line {lineno}: bad {k} factors {v!r}")
+        elif v not in CG_BLEND_OPS:
+            raise AssertionError(f"line {lineno}: bad {k} op {v!r}")
+        parsed[k] = v
+    if "blend" not in parsed:
+        raise AssertionError(f"line {lineno}: blend field requires blend=<src>:<dst>")
+    return parsed
+
+
 def _parse_manifest(path):
     raw = path.read_bytes()
     text = raw.decode("utf-8")
@@ -112,6 +173,7 @@ def _parse_manifest(path):
         if len(parts) not in (6, 7) or parts[0] != "program":
             raise AssertionError(f"line {lineno}: bad program entry")
         shader, pass_str, kws_str, vs, fs = parts[1:6]
+        blend = _parse_blend_field(parts[6], lineno) if len(parts) == 7 else None
         if not shader or len(shader) > 256 or shader != shader.strip(" "):
             raise AssertionError(f"line {lineno}: bad shader name {shader!r}")
         if not re.fullmatch(r"0|[1-9][0-9]{0,2}", pass_str) or int(pass_str) > 255:
@@ -127,7 +189,7 @@ def _parse_manifest(path):
             if not CG_FILE_NAME.fullmatch(name) or ".." in name.split("/") or name == "cg-programs.txt":
                 raise AssertionError(f"line {lineno}: bad file name {name!r}")
             files.add(name)
-        entries.append((shader, int(pass_str), kws, vs, fs))
+        entries.append((shader, int(pass_str), kws, vs, fs, blend))
     if not header:
         raise AssertionError("missing header line")
     return entries, files
@@ -138,7 +200,7 @@ class CgProgramsTests(unittest.TestCase):
         self.assertTrue(MANIFEST.is_file(), f"missing {MANIFEST}")
         entries, files = _parse_manifest(MANIFEST)
         self.assertGreaterEqual(len(entries), 100)
-        present = {(sh, pa) for sh, pa, _kws, _vs, _fs in entries}
+        present = {(sh, pa) for sh, pa, _kws, _vs, _fs, _bl in entries}
         for req in REQUIRED_ENTRIES:
             self.assertIn(req, present, f"missing required shader pass {req!r}")
         on_disk = {p.name for p in CG_DIR.glob("*.cg")}
@@ -239,7 +301,7 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("#ifdef _ALPHATEST_ON", std_code, "standard-fwd.frag.cg must gate clip() on _ALPHATEST_ON only")
         # Legacy Cutout Diffuse pass 0 must route to legacy-cutout-final.frag.cg, not standard-fwd.frag.cg.
         entries, _files = _parse_manifest(MANIFEST)
-        legacy_p0 = [fs for sh, pa, _kws, _vs, fs in entries
+        legacy_p0 = [fs for sh, pa, _kws, _vs, fs, _bl in entries
                      if sh == "Legacy Shaders/Transparent/Cutout/Diffuse" and pa == 0]
         self.assertEqual(legacy_p0, ["legacy-cutout-final.frag.cg"])
 
@@ -280,7 +342,7 @@ class CgProgramsTests(unittest.TestCase):
         near_vs = (CG_DIR / "fov-indep-near-depth.vert.cg").read_text(encoding="utf-8")
         self.assertIn("float4(c.xy, c.w * 0.999999, c.w)", near_vs)
         entries, _files = _parse_manifest(MANIFEST)
-        p3 = [(vs, fs) for sh, pa, _kws, vs, fs in entries
+        p3 = [(vs, fs) for sh, pa, _kws, vs, fs, _bl in entries
               if sh == "XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT" and pa == 3]
         self.assertEqual(p3, [("fov-indep-near-depth.vert.cg", "transparent-zero.frag.cg")])
 
@@ -381,13 +443,78 @@ class CgProgramsTests(unittest.TestCase):
 
     def test_post_replay_effect_program_covers_mosaic_gradient_and_red_boost(self):
         entries, _files = _parse_manifest(MANIFEST)
-        replay_p0 = [fs for sh, pa, _kws, _vs, fs in entries
+        replay_p0 = [fs for sh, pa, _kws, _vs, fs, _bl in entries
                      if sh == "XULM/postprocess/postReplayEffect" and pa == 0]
         self.assertEqual(replay_p0, ["post-replay-effect.frag.cg"])
         src = (CG_DIR / "post-replay-effect.frag.cg").read_text(encoding="utf-8")
         for sym in ("_MainTex", "_GradientMap", "_GradientMapPower", "_FactorX", "_FactorY",
                     "_RedPower", "_EnemyRedPower", "_GlobalPower"):
             self.assertIn(sym, src)
+
+    def test_zero_alpha_fragment_shaders_never_inherit_src_alpha_blend(self):
+        # Black Crystal Always On Top pass 1 serializes Blend SrcAlpha OneMinusSrcAlpha in Unity,
+        # while black-crystal.frag.cg outputs alpha=0.0 so held weapons stay non-blooming under
+        # Vita HDR-in-alpha bloom. It must explicitly override color blend to One:Zero (opaque RGB)
+        # and alpha blend to Zero:Zero (sceneRT.a=0.0), while depth-only passes 0/2/3 keep their
+        # transparent-zero pass blend intact.
+        entries, _files = _parse_manifest(MANIFEST)
+        by_shader_pass = {(sh, pa): (vs, fs, bl) for sh, pa, _kws, vs, fs, bl in entries}
+
+        bc_shader = "XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT"
+        bc_vs, bc_fs, bc_bl = by_shader_pass[(bc_shader, 1)]
+        self.assertEqual((bc_vs, bc_fs), ("fov-indep-lit.vert.cg", "black-crystal.frag.cg"))
+        self.assertIsNotNone(bc_bl, "Black Crystal pass 1 must override Unity's SrcAlpha blend")
+        self.assertEqual(bc_bl.get("blend"), "One:Zero")
+        self.assertEqual(bc_bl.get("blend_alpha"), "Zero:Zero")
+        for depth_pass in (0, 2, 3):
+            _vs, fs, bl = by_shader_pass[(bc_shader, depth_pass)]
+            self.assertEqual(fs, "transparent-zero.frag.cg")
+            self.assertIsNone(bl, f"Black Crystal depth/no-op pass {depth_pass} must keep pass blend")
+
+        # XULM/Concrete AlphaBlend 0.2 pass 1 serializes Blend SrcAlpha One (cm=14); overriding
+        # to blend=One:One blend_alpha=Zero:One keeps additive light from being multiplied by 0.0
+        # under forward-add.frag.cg's hardcoded alpha=0.0.
+        ca_vs, ca_fs, ca_bl = by_shader_pass[("XULM/Concrete AlphaBlend 0.2", 1)]
+        self.assertEqual((ca_vs, ca_fs), ("forward-lit.vert.cg", "forward-add.frag.cg"))
+        self.assertIsNotNone(ca_bl, "Concrete AlphaBlend pass 1 must override SrcAlpha:One blend")
+        self.assertEqual(ca_bl.get("blend"), "One:One")
+        self.assertEqual(ca_bl.get("blend_alpha"), "Zero:One")
+
+        # Every non-depth-only .frag.cg in cg-programs.txt whose return hardcodes alpha=0.0 must
+        # either specify an explicit non-SrcAlpha blend= + blend_alpha= override or be in the
+        # audited non-SrcAlpha pass allowlist (or use transparent-zero.frag.cg).
+        frag_zero_alpha = {}
+        for path in sorted(CG_DIR.glob("*.frag.cg")):
+            code = "\n".join(line.split("//", 1)[0] for line in path.read_text(encoding="utf-8").splitlines())
+            frag_zero_alpha[path.name] = bool(HARDCODED_ZERO_ALPHA_RETURN_RE.search(code))
+        self.assertTrue(frag_zero_alpha["black-crystal.frag.cg"])
+        self.assertTrue(frag_zero_alpha["forward-add.frag.cg"])
+
+        allowlisted_seen = set()
+        for sh, pa, _kws, _vs, fs, bl in entries:
+            if not frag_zero_alpha.get(fs, False):
+                continue
+            if fs == "transparent-zero.frag.cg":
+                continue
+            if bl is not None:
+                self.assertIn("blend_alpha", bl, f"{sh} pass {pa} ({fs}) must set blend_alpha=")
+                self.assertNotIn(
+                    "SrcAlpha",
+                    bl["blend"],
+                    f"{sh} pass {pa} ({fs}) outputs alpha=0.0 and must not use SrcAlpha in blend={bl['blend']}",
+                )
+            else:
+                self.assertIn(
+                    (sh, pa),
+                    ZERO_ALPHA_VERIFIED_PASS_ALLOWLIST,
+                    f"{sh} pass {pa} ({fs}) hardcodes alpha=0.0 without a non-SrcAlpha blend= override",
+                )
+                allowlisted_seen.add((sh, pa))
+        self.assertEqual(
+            allowlisted_seen,
+            ZERO_ALPHA_VERIFIED_PASS_ALLOWLIST,
+            "stale entries in ZERO_ALPHA_VERIFIED_PASS_ALLOWLIST",
+        )
 
     def test_pack_py_validates_manifest_and_digest(self):
         pack = _find_radical_pack_module()
