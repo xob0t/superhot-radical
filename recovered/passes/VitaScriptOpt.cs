@@ -1214,7 +1214,7 @@ static class VitaScriptOpt
 
         var ikTargets = new[]
         {
-            new { TypeName = "RootMotion.FinalIK.IKSolverAim", MinTol = 0.5f },
+            new { TypeName = "RootMotion.FinalIK.IKSolverAim", MinTol = 0.05f },
             new { TypeName = "RootMotion.FinalIK.IKSolverCCD", MinTol = 0.01f },
         };
 

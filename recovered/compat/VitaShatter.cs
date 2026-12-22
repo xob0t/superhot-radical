@@ -11,6 +11,10 @@ namespace SHCompat
 
         // GunPickup moves every shard out of this hierarchy at shatter time.
         // Capture the inactive pieces here, while the original parent owns them.
+        // Skip ShardsChunk templates (Chunk1..ChunkN): SimpleMeleeWeapon.Pickup
+        // swaps their sharedMaterial to fovIndependentMaterial via
+        // ShardsChunk.SetAsMeleeWeapon, and a pre-warmed RendererWrapper would
+        // capture the 60-degree ground material and flush it back on activation.
         public static void SetGunFragmentsActive(GameObject root, bool active)
         {
             root.SetActive(active);
@@ -24,6 +28,7 @@ namespace SHCompat
             }
             foreach (var recorder in root.GetComponentsInChildren<PiotrThis>(true))
                 if (recorder != null && recorder.enabled && !recorder.Initialized &&
+                    recorder.GetComponent<ShardsChunk>() == null &&
                     (recorder.mode == PiotrThis.PiotringMode.Simple || recorder.mode == PiotrThis.PiotringMode.Weapon))
                     Pending.Enqueue(recorder);
         }
@@ -41,6 +46,7 @@ namespace SHCompat
             }
             var recorder = Pending.Dequeue();
             if (recorder == null || recorder.Initialized || recorder.gameObject.activeInHierarchy ||
+                recorder.GetComponent<ShardsChunk>() != null ||
                 MaterialDefinitions.Instance == null || recorder.GetComponent<MeshFilter>() == null ||
                 recorder.GetComponent<RendererWrapper>() != null)
                 return;
@@ -50,6 +56,24 @@ namespace SHCompat
             var wrapper = recorder.gameObject.AddComponent<RendererWrapper>();
             wrapper.Renderer = renderer;
             wrapper.Init();
+        }
+
+        // Defense-in-depth for ShardsChunk.SetAsMeleeWeapon: if a RendererWrapper
+        // already exists on a melee chunk (for example after throw + re-pickup or
+        // any other pre-existing wrapper), disable its MonoBehaviour callbacks so
+        // it cannot flush on activation in the same frame and destroy it via stock
+        // RendererWrapper.Destroy() so PiotrThis.Initialize creates a fresh wrapper
+        // bound to fovIndependentMaterial.
+        public static void ClearStaleChunkWrapper(ShardsChunk chunk)
+        {
+            if (chunk == null)
+                return;
+            var wrapper = chunk.GetComponent<RendererWrapper>();
+            if (wrapper != null && !wrapper.IsDestroyed)
+            {
+                ((Behaviour)wrapper).enabled = false;
+                wrapper.Destroy();
+            }
         }
     }
 }

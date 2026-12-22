@@ -29,6 +29,6 @@ frame 455 button joystick1 5 up
 frame 457 axis joystick1 1 -1
 frame 480 axis joystick1 1 0
 frame 481 axis joystick1 0 -1
-frame 487 axis joystick1 0 0
 frame 488 axis joystick1 1 -1
+frame 494 axis joystick1 0 0
 frame 575 axis joystick1 1 0

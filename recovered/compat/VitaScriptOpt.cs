@@ -1373,6 +1373,18 @@ namespace SHCompat
             }
         }
 
+        // Strictly behind the camera: cos(angle) < -0.55 (~123.4 deg), leaving >30 deg
+        // margin outside the ~91.5 deg horizontal FOV so visible enemies never snap when panning.
+        const float BehindCamCosSq = 0.3025f; // (-0.55f)^2
+
+        static bool IsStrictlyBehindCam(Vector3 toTarget, float sqrDist)
+        {
+            if (sqrDist <= 6.25f) // <= 2.5 m: never cull close enemies
+                return false;
+            float dot = toTarget.x * s_LookAtCamFwd.x + toTarget.y * s_LookAtCamFwd.y + toTarget.z * s_LookAtCamFwd.z;
+            return dot < 0f && (dot * dot) > BehindCamCosSq * sqrDist;
+        }
+
         public static bool ShouldSkipLookAtIK(Transform enemyTf)
         {
             if (!VitaPostFX.Enabled() || enemyTf == null)
@@ -1384,15 +1396,9 @@ namespace SHCompat
 
             Vector3 toEnemy = enemyTf.position - s_LookAtCamPos;
             float sqrDist = toEnemy.x * toEnemy.x + toEnemy.y * toEnemy.y + toEnemy.z * toEnemy.z;
-            if (sqrDist > 196f) // > 14 m away: subtle head look-at AimIK not visible at 960x544
+            if (sqrDist > 625f) // > 25 m away
                 return true;
-            if (sqrDist > 6.25f) // > 2.5 m away and behind camera
-            {
-                float dot = toEnemy.x * s_LookAtCamFwd.x + toEnemy.y * s_LookAtCamFwd.y + toEnemy.z * s_LookAtCamFwd.z;
-                if (dot < 0f && (dot * dot) > 0.0225f * sqrDist) // cos(angle) < -0.15
-                    return true;
-            }
-            return false;
+            return IsStrictlyBehindCam(toEnemy, sqrDist);
         }
 
         static bool IsDescendantOf(Transform t, Transform root)
@@ -2770,59 +2776,9 @@ namespace SHCompat
             return distSq <= (maxR * maxR);
         }
 
-        // --- 5. PejAiAnimator FinalIK bone-rotation replay cache & Animator setter deduplication ---
-        sealed class IKReplayCache
-        {
-            public Quaternion[] AimRots;
-            public Quaternion[] LeftRots;
-            public float LastAimWeight;
-            public float LastLeftWeight;
-            public int LastSolveFrame;
-        }
-
-        static int s_IkCacheScene = int.MinValue;
-        static readonly Dictionary<int, IKReplayCache> s_IkCaches = new Dictionary<int, IKReplayCache>();
-
-        static void ResetIkCacheIfSceneChanged()
-        {
-            int sh = GetActiveSceneHandleCached();
-            if (sh != s_IkCacheScene)
-            {
-                s_IkCacheScene = sh;
-                s_IkCaches.Clear();
-            }
-        }
-
-        static void CaptureBoneLocalRots(IKSolver.Bone[] bones, ref Quaternion[] dst)
-        {
-            if (bones == null || bones.Length == 0)
-            {
-                dst = null;
-                return;
-            }
-            int len = bones.Length;
-            if (dst == null || dst.Length != len)
-                dst = new Quaternion[len];
-            for (int i = 0; i < len; i++)
-            {
-                Transform t = bones[i].transform;
-                if (t != null)
-                    dst[i] = t.localRotation;
-            }
-        }
-
-        static void ReplayBoneLocalRots(IKSolver.Bone[] bones, Quaternion[] src)
-        {
-            if (bones == null || src == null || bones.Length != src.Length)
-                return;
-            for (int i = 0; i < bones.Length; i++)
-            {
-                Transform t = bones[i].transform;
-                if (t != null)
-                    t.localRotation = src[i];
-            }
-        }
-
+        // --- 5. PejAiAnimator FinalIK off-camera cull & Animator setter deduplication ---
+        // Visible enemies always solve IK every frame (replaying frozen local bone rotations
+        // against a smoothly rotating parent causes 10-15 Hz horizontal sawtooth head/spine shake).
         public static void FastUpdateLookAtIK(AimIK aimIK, Transform ownerTf)
         {
             if (aimIK == null)
@@ -2831,62 +2787,12 @@ namespace SHCompat
             if (solver == null || solver.IKPositionWeight <= 0.001f)
                 return;
 
-            if (!VitaPostFX.Enabled())
-            {
-                solver.DoUpdate = true;
-                solver.Update();
-                solver.DoUpdate = false;
+            if (VitaPostFX.Enabled() && ShouldSkipLookAtIK(ownerTf))
                 return;
-            }
-
-            ResetIkCacheIfSceneChanged();
-            int id = aimIK.GetInstanceID();
-            IKReplayCache cache;
-            if (!s_IkCaches.TryGetValue(id, out cache))
-            {
-                cache = new IKReplayCache();
-                cache.LastSolveFrame = -100;
-                s_IkCaches[id] = cache;
-            }
-
-            int frame = Time.frameCount;
-            bool slowMo = Time.timeScale < 0.25f;
-            bool canReplay = cache.AimRots != null &&
-                             solver.bones != null &&
-                             cache.AimRots.Length == solver.bones.Length &&
-                             Math.Abs(solver.IKPositionWeight - cache.LastAimWeight) < 0.02f &&
-                             (frame - cache.LastSolveFrame) <= 3 &&
-                             (frame - cache.LastSolveFrame) > 0;
-
-            if (canReplay)
-            {
-                if (slowMo && (((frame + id) % 3) != 0))
-                {
-                    ReplayBoneLocalRots(solver.bones, cache.AimRots);
-                    return;
-                }
-                if (!slowMo && ownerTf != null)
-                {
-                    EnsureLookAtCam();
-                    if (s_LookAtHasCam)
-                    {
-                        Vector3 d = ownerTf.position - s_LookAtCamPos;
-                        if ((d.x * d.x + d.y * d.y + d.z * d.z) > 49f && (((frame + id) & 1) != 0))
-                        {
-                            ReplayBoneLocalRots(solver.bones, cache.AimRots);
-                            return;
-                        }
-                    }
-                }
-            }
 
             solver.DoUpdate = true;
             solver.Update();
             solver.DoUpdate = false;
-
-            CaptureBoneLocalRots(solver.bones, ref cache.AimRots);
-            cache.LastAimWeight = solver.IKPositionWeight;
-            cache.LastSolveFrame = frame;
         }
 
         public static void FastUpdateWeaponSocketIK(WeaponSocket ws, bool mustSolveNow, Transform ownerTf)
@@ -2904,79 +2810,22 @@ namespace SHCompat
             if (aimZero && leftZero)
                 return;
 
-            if (!VitaPostFX.Enabled())
-            {
-                aimSolver.DoUpdate = true;
-                aimSolver.Update();
-                aimSolver.DoUpdate = false;
-                return;
-            }
-
-            ResetIkCacheIfSceneChanged();
-            int id = ws.GetInstanceID();
-            IKReplayCache cache;
-            if (!s_IkCaches.TryGetValue(id, out cache))
-            {
-                cache = new IKReplayCache();
-                cache.LastSolveFrame = -100;
-                s_IkCaches[id] = cache;
-            }
-
-            int frame = Time.frameCount;
-            bool slowMo = Time.timeScale < 0.25f;
-            if (!mustSolveNow && ownerTf != null)
+            if (VitaPostFX.Enabled() && !mustSolveNow && ownerTf != null)
             {
                 EnsureLookAtCam();
                 if (s_LookAtHasCam)
                 {
                     Vector3 d = ownerTf.position - s_LookAtCamPos;
                     float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
-                    // Skip AimIK/CCDIK for enemies behind the camera when not firing this frame.
-                    if (sqrDist > 6.25f)
-                    {
-                        float dot = d.x * s_LookAtCamFwd.x + d.y * s_LookAtCamFwd.y + d.z * s_LookAtCamFwd.z;
-                        if (dot < 0f && (dot * dot) > 0.0225f * sqrDist)
-                            return;
-                    }
-
-                    if (slowMo && sqrDist >= 12.25f && (((frame + id) & 1) != 0) &&
-                        cache.AimRots != null && aimSolver.bones != null &&
-                        cache.AimRots.Length == aimSolver.bones.Length &&
-                        Math.Abs(aimSolver.IKPositionWeight - cache.LastAimWeight) < 0.02f &&
-                        (frame - cache.LastSolveFrame) <= 2 && (frame - cache.LastSolveFrame) > 0)
-                    {
-                        bool leftOk = (leftSolver == null || leftZero) ||
-                                      (cache.LeftRots != null && leftSolver.bones != null &&
-                                       cache.LeftRots.Length == leftSolver.bones.Length &&
-                                       Math.Abs(leftSolver.IKPositionWeight - cache.LastLeftWeight) < 0.02f);
-                        if (leftOk)
-                        {
-                            ReplayBoneLocalRots(aimSolver.bones, cache.AimRots);
-                            if (leftSolver != null && !leftZero && cache.LeftRots != null)
-                                ReplayBoneLocalRots(leftSolver.bones, cache.LeftRots);
-                            return;
-                        }
-                    }
+                    // Only skip WeaponSocket IK for enemies strictly behind the camera or very far away.
+                    if (sqrDist > 625f || IsStrictlyBehindCam(d, sqrDist))
+                        return;
                 }
             }
 
             aimSolver.DoUpdate = true;
             aimSolver.Update();
             aimSolver.DoUpdate = false;
-
-            CaptureBoneLocalRots(aimSolver.bones, ref cache.AimRots);
-            cache.LastAimWeight = aimSolver.IKPositionWeight;
-            if (leftSolver != null && !leftZero)
-            {
-                CaptureBoneLocalRots(leftSolver.bones, ref cache.LeftRots);
-                cache.LastLeftWeight = leftSolver.IKPositionWeight;
-            }
-            else
-            {
-                cache.LeftRots = null;
-                cache.LastLeftWeight = 0f;
-            }
-            cache.LastSolveFrame = frame;
         }
 
         // Exact cross-platform Animator.SetLayerWeight / SetBool deduplication.
@@ -3687,15 +3536,12 @@ namespace SHCompat
                     bool closeMelee = (meleeWeight > 0.25f || meleeWeaponWeight > 0.25f) && sqrDist < 25f;
                     if (!closeMelee)
                     {
-                        bool behindCam = false;
-                        if (sqrDist > 6.25f)
-                        {
-                            float dot = d.x * s_LookAtCamFwd.x + d.y * s_LookAtCamFwd.y + d.z * s_LookAtCamFwd.z;
-                            behindCam = dot < 0f && (dot * dot) > 0.0225f * sqrDist;
-                        }
-                        bool farEnemy = sqrDist > 100f; // > 10m away
-                        bool slowMoDist = Time.timeScale <= 0.15f && sqrDist > 12.25f; // resting slow-mo > 3.5m
-                        wantStagger = behindCam || farEnemy || slowMoDist;
+                        // Only stagger enemies strictly behind the camera (>123 deg) or very distant (>25 m).
+                        // Visible close/midground enemies always animate at full 30 Hz even in slow-mo so
+                        // skeleton animation never lags behind 30 Hz root motion.
+                        bool behindCam = IsStrictlyBehindCam(d, sqrDist);
+                        bool farEnemy = sqrDist > 625f; // > 25 m away
+                        wantStagger = behindCam || farEnemy;
                     }
                 }
             }
@@ -3718,8 +3564,22 @@ namespace SHCompat
             }
 
             st.AccumDt += Time.deltaTime;
-            bool stepNow = !wantStagger || (((frame + id) & 1) == 0);
-            if (stepNow)
+            if (!wantStagger)
+            {
+                // Exit manual LOD cleanly: catch up this frame's delta and hand control back
+                // to Unity's automatic 30 Hz Animator update starting next frame.
+                float stepDt = st.AccumDt;
+                st.AccumDt = 0f;
+                anim.Update(stepDt);
+                if (!anim.enabled)
+                    anim.enabled = true;
+                st.ManualMode = false;
+                st.SteppedThisFrame = true;
+                s_EnemyAnimLod[id] = st;
+                return true;
+            }
+
+            if (((frame + id) & 1) == 0)
             {
                 float stepDt = st.AccumDt;
                 st.AccumDt = 0f;
