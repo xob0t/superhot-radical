@@ -1,0 +1,31 @@
+// Cleanroom PS Vita fused bloom composite + analytical radial vignette + darken/fade pass.
+// Bound to Hidden/Dof/DepthOfFieldHdr pass 12 (960x544 -> Hardware Backbuffer):
+//   - _MainTex: 960x544 sceneRT
+//   - _LowRez:  240x136 blurred bloomQ
+//   - _Offsets: (bloomIntensity, vignettePower, gradCCDarkenAlpha, blackFadeAlpha)
+// 2 non-dependent texture fetches & ~9 FP16 instructions, leaving the hardware backbuffer
+// scene open for VitaDirectOverlay's ScreenSpaceOverlay MenuHUD/Subtitle Canvas.
+uniform sampler2D _MainTex;
+uniform sampler2D _LowRez;
+#ifdef HAS__Offsets
+uniform float4 _Offsets;
+#else
+#define _Offsets float4(0.4, 0.0, 0.0, 0.0)
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half3 scene = (half3)tex2D(_MainTex, uv).rgb;
+    half3 bloom = (half3)tex2D(_LowRez, uv).rgb;
+    half3 col = scene + bloom * (half)_Offsets.x;
+
+    // Analytical radial vignette matching SUPERHOT's cool slate vignette (0 extra fetches).
+    half2 q = (half2)uv * half(2.0) - half(1.0);
+    half t = saturate((dot(q, q) - half(0.30)) * half(0.588235));
+    half vig = saturate((half)_Offsets.y) * (half(0.42) * t * t);
+    col = lerp(col, half3(0.0706, 0.1333, 0.1804), vig);
+
+    // Optional fused Sciemnianie full-screen darken + black pre-GUI fade.
+    col = lerp(col, half3(0.0471, 0.0863, 0.1098), saturate((half)_Offsets.z));
+    col *= (half(1.0) - saturate((half)_Offsets.w));
+    return half4(col, half(1.0));
+}

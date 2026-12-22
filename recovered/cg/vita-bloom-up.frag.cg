@@ -1,0 +1,18 @@
+// Cleanroom PS Vita Dual-Kawase bloom upsample pass (120x68 -> 240x136, reusing bloomQ RT).
+// Bound to Hidden/BlurAndFlares pass 4: 4-tap bilinear tent upsample for wide, smooth halo
+// with zero extra CDRAM and no 8x diamond artifacts.
+uniform sampler2D _MainTex;
+#ifdef HAS__Offsets
+uniform float4 _Offsets;
+#else
+#define _Offsets float4(0.00625, 0.0110294118, 0.0, 0.0)
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float2 d = _Offsets.xy;
+    half3 c = (half3)tex2D(_MainTex, uv + float2(-d.x, -d.y)).rgb;
+    c += (half3)tex2D(_MainTex, uv + float2( d.x, -d.y)).rgb;
+    c += (half3)tex2D(_MainTex, uv + float2(-d.x,  d.y)).rgb;
+    c += (half3)tex2D(_MainTex, uv + float2( d.x,  d.y)).rgb;
+    return half4(c * half(0.25), half(1.0));
+}

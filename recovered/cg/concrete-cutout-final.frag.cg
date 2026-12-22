@@ -44,12 +44,15 @@ half4 main(float2 uv0 : TEXCOORD0,
 #else
     half3 col = main_tex.rgb * vlit_scaled.xyz;
 #endif
+    half3 bloom_ex = max(col - half3(1.87, 1.017, 1.017), half3(0.0, 0.0, 0.0));
+    half bloom_a = saturate(dot(bloom_ex, half3(0.45, 0.55, 0.45)));
     half3 sc = saturate(col * half(0.85));
     col = sc * (half(1.32) - half(0.32) * sc);
 #ifdef HAS__LocalFogColor
     half ft = saturate((half)fog_tp.x);
     half fw = saturate((ft * (half(0.35) + half(0.65) * ft)) * (half)fog_tp.y);
     col = lerp(col, (half3)_LocalFogColor.rgb, fw);
+    bloom_a *= (half(1.0) - fw);
 #endif
-    return half4(col, main_tex.a);
+    return half4(col, bloom_a);
 }

@@ -51,5 +51,8 @@ half4 main(float3 dir : TEXCOORD0) : COLOR {
                  float3(_GlobalPrototypePassPower * 0.3, _GlobalPrototypePassPower * 0.3, _GlobalPrototypePassPower * 0.3);
     sky = lerp(sky, _GlobalOverrideSkyboxColor.rgb, _GlobalOverrideSkybox);
     float active = (abs(1.0 - _GlobalIsEditor) > 0.0 || abs(_GlobalIsScreenshot) > 0.0) ? 1.0 : 0.0;
-    return half4((half3)(sky * active), half(0.0));
+    half3 hdr = (half3)(sky * active);
+    half3 bloom_ex = max(hdr - half3(1.87, 1.017, 1.017), half3(0.0, 0.0, 0.0));
+    half bloom_a = saturate(dot(bloom_ex, half3(0.45, 0.55, 0.45)));
+    return half4(saturate(hdr), bloom_a);
 }

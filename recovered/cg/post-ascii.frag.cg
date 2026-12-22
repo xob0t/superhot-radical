@@ -72,7 +72,13 @@ half4 main(float2 uv : TEXCOORD0) : COLOR {
     float2 cell_pos = uv * grid_scale + grid_bias;
     float2 cell_frac = frac(cell_pos);
     float2 grid_uv = (cell_pos - cell_frac) * inv_cells;
-    float2 glyph_off = cell_frac * glyph_scale;
+    // Clamp glyph_off inside [0.5 * inv_stored, glyph_scale - 0.5 * inv_stored] so
+    // bilinear _FontTexture sampling keeps full-bleed box-drawing glyphs solid with
+    // zero dark seams and zero cross-glyph bleeding (accounts for Vita's 1024px Alpha8 cap).
+    float2 stored_sz = font_sz * min(1.0, 1024.0 / max(font_sz.x, font_sz.y));
+    float2 inv_stored = float2(1.0, 1.0) / max(stored_sz, float2(1.0, 1.0));
+    float2 half_texel = 0.5 * inv_stored;
+    float2 glyph_off = clamp(cell_frac * glyph_scale, half_texel, max(glyph_scale - half_texel, half_texel));
 
     float4 coords = tex2D(_CoordsTexture, grid_uv);
     float2 fg_uv = coords.rg + glyph_off;

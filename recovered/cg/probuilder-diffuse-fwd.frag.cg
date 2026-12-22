@@ -46,5 +46,5 @@ half4 main(float2 uv0 : TEXCOORD0,
     half3 amb = half3(0.45, 0.46, 0.48) + half3(0.33, 0.33, 0.34) * hemi;
     half3 lit = lcol * ndl + max(sh.xyz, amb);
 #endif
-    return half4(saturate(albedo * lit), half(1.0));
+    return half4(saturate(albedo * lit), half(0.0));
 }

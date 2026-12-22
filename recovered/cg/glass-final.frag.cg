@@ -54,5 +54,5 @@ half4 main(half4 wnormal : TEXCOORD0, half4 v_in : TEXCOORD1) : COLOR {
     half scale = (half)_GlobalRegularPassPower;
 
     half3 rgb = (half3(0.46, 0.90, 1.0) * sky_refl + half3(0.94, 0.98, 1.0) * strk_refl + flash) * scale;
-    return half4(rgb, saturate(sky_refl + strk_refl));
+    return half4(rgb, saturate((half)_HDRPhase * scale));
 }

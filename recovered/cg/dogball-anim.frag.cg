@@ -30,5 +30,6 @@ half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
     float mask = (r < phase ? 1.0 : 0.0) * (r < fade_out ? 0.0 : 1.0);
     clip(mask - _Cutoff);
     half h = (half)_HDRScale;
-    return half4(h, h, h, (half)mask);
+    half bloom_a = saturate((h - half(1.0)) * half(0.5));
+    return half4(saturate(h), saturate(h), saturate(h), bloom_a);
 }

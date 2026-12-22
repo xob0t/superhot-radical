@@ -82,7 +82,7 @@ def alpha_kind(rgba):
     return "partial"
 
 
-def resample(rgba, width, height, point=False):
+def resample(rgba, width, height, point=False, *, texture_format=None):
     """Resample (h, w, 4) uint8 bottom-first RGBA to width x height."""
     import numpy as np
     from PIL import Image
@@ -90,7 +90,13 @@ def resample(rgba, width, height, point=False):
     if rgba.shape[1] == width and rgba.shape[0] == height:
         return rgba
     image = Image.fromarray(np.ascontiguousarray(rgba), "RGBA")
-    if point:
+    # Never use NEAREST when downscaling Alpha8/R8 bitmap font atlases (e.g. claconKorean,
+    # claconJapanese, claconCHS_0, claconCHT_0 with m_FilterMode == Point): point decimation
+    # drops 1px horizontal/vertical glyph strokes. BOX averages exact 2x2 blocks cleanly with
+    # zero ringing or cross-glyph bleed while keeping the same 0.5 MiB CDRAM footprint.
+    if point and texture_format in (TF_ALPHA8, TF_R8):
+        image = image.resize((width, height), Image.Resampling.BOX)
+    elif point:
         image = image.resize((width, height), Image.Resampling.NEAREST)
     else:
         image = image.convert("RGBa").resize((width, height), Image.Resampling.LANCZOS).convert("RGBA")
@@ -229,7 +235,11 @@ def build_file(job):
             tex.m_MipCount, tex.m_TextureSettings.m_FilterMode, rgba,
             max_size=max_size, lightmap_cap=lightmap_cap, alpha8_cap=alpha8_cap,
         )
-        level = resample(rgba, w, h, point=tex.m_TextureSettings.m_FilterMode == POINT)
+        level = resample(
+            rgba, w, h,
+            point=tex.m_TextureSettings.m_FilterMode == POINT,
+            texture_format=int(tex.m_TextureFormat),
+        )
         texels = w_subst.mip_chain(level, fmt_map[fmt], mips)
         decision = {
             "name": tex.m_Name,

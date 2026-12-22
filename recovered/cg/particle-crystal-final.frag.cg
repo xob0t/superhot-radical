@@ -64,8 +64,10 @@ half4 main(float2 uv0 : TEXCOORD0,
     half3 shade = vlit.xyz;
 #endif
     half3 col = base * shade + (half3)_SpecularColor.rgb * (spec_s * half(0.55) + rim * half(0.32));
+    half3 bloom_ex = max(col - half3(1.87, 1.017, 1.017), half3(0.0, 0.0, 0.0));
+    half bloom_a = saturate(dot(bloom_ex, half3(0.45, 0.55, 0.45)));
     half3 over = max(col - half3(0.88, 0.88, 0.88), half3(0.0, 0.0, 0.0));
     half spill = dot(over, half3(0.30, 0.30, 0.25));
     col = saturate(col) + half3(spill, spill * half(0.86), spill * half(0.76));
-    return half4(col, half(1.0));
+    return half4(col, bloom_a);
 }

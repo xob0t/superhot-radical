@@ -150,6 +150,11 @@ half4 main(float2 uv0 : TEXCOORD0,
     col += (spec_s * spec_s) * super_col;
     col += rim_col * rim_s;
 
+    // Pack HDR specular excess into .a before LDR clamping (matches MainBloom threshold
+    // (1.87, 1.017, 1.017): normal red enemy body = 0, hot specular glints > 0).
+    half3 bloom_ex = max(col - half3(1.87, 1.017, 1.017), half3(0.0, 0.0, 0.0));
+    half bloom_a = saturate(dot(bloom_ex, half3(0.45, 0.55, 0.45))) * hv_fmul.w;
+
     // Compact FP16 highlight shoulder + incandescent channel spill: prevents saturated crimson +
     // warm specular from clipping R at 1.0 while G rockets to 0.9 (garish canary-yellow triangles).
     half3 over = max(col - half3(0.88, 0.88, 0.88), half3(0.0, 0.0, 0.0));
@@ -158,5 +163,5 @@ half4 main(float2 uv0 : TEXCOORD0,
 
     col = min(col, half3(clamp_cap, clamp_cap, clamp_cap));
     col = col * hv_fmul.w + fog_add.xyz;
-    return half4(col, half(1.0));
+    return half4(col, bloom_a);
 }

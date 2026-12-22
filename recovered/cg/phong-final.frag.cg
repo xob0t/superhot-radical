@@ -56,5 +56,5 @@ half4 main(float2 uv0 : TEXCOORD0,
     half rim = f1 * f1 * f1;
     half3 rim_tint = (half3)_RampColor.rgb * (saturate((half)_RampPower) * half(0.35));
     half3 col = albedo * shade + half3(spec_s, spec_s, spec_s) * half(0.25) + rim_tint * rim;
-    return half4(col, half(1.0));
+    return half4(col, half(0.0));
 }

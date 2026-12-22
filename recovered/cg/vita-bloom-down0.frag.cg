@@ -1,0 +1,58 @@
+// Cleanroom PS Vita Dual-Kawase bloom downsample pass 0 (960x544 -> 240x136).
+// Bound to Hidden/BlurAndFlares pass 2.
+// 4-tap bilinear Kawase downsample covering the exact 4x4 source pixel box:
+//   - 3D mode (_Saturation < 0.5): multiplies each tap's RGB by its packed HDR bloom
+//     weight in .a (0 extra memory/bandwidth, zero threshold branch per pixel).
+//   - Menu mode (_Saturation >= 0.5): applies soft-knee RGB threshold (_Threshhold.rgb,
+//     knee = _Threshhold.w) + optional red boost (_TintColor.r) for SHMenu CRT glow.
+uniform sampler2D _MainTex;
+#ifdef HAS__MainTex_TexelSize
+uniform float4 _MainTex_TexelSize;
+#else
+#define _MainTex_TexelSize float4(0.0010416667, 0.0018382353, 960.0, 544.0)
+#endif
+#ifdef HAS__Threshhold
+uniform float4 _Threshhold;
+#else
+#define _Threshhold float4(0.35, 0.35, 0.35, 0.15)
+#endif
+#ifdef HAS__TintColor
+uniform float4 _TintColor;
+#else
+#define _TintColor float4(0.85, 0.55, 0.0, 0.0)
+#endif
+#ifdef HAS__Saturation
+uniform float _Saturation;
+#else
+#define _Saturation 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float2 d = _MainTex_TexelSize.xy;
+    half4 s0 = (half4)tex2D(_MainTex, uv + float2(-d.x, -d.y));
+    half4 s1 = (half4)tex2D(_MainTex, uv + float2( d.x, -d.y));
+    half4 s2 = (half4)tex2D(_MainTex, uv + float2(-d.x,  d.y));
+    half4 s3 = (half4)tex2D(_MainTex, uv + float2( d.x,  d.y));
+
+    if (_Saturation < 0.5) {
+        half3 c0 = s0.rgb * s0.a;
+        half3 c1 = s1.rgb * s1.a;
+        half3 c2 = s2.rgb * s2.a;
+        half3 c3 = s3.rgb * s3.a;
+        half3 avg = (c0 + c1 + c2 + c3) * half(0.25);
+        half3 peak = max(max(c0, c1), max(c2, c3));
+        return half4(lerp(avg, peak, half(0.45)), half(1.0));
+    }
+
+    half3 avg = (s0.rgb + s1.rgb + s2.rgb + s3.rgb) * half(0.25);
+    half3 peak = max(max(s0.rgb, s1.rgb), max(s2.rgb, s3.rgb));
+    half3 m = lerp(avg, peak, half(0.45));
+    half3 thr = (half3)_Threshhold.rgb;
+    half knee = max((half)_Threshhold.w, half(0.01));
+    half3 soft = clamp(m - thr + knee, half3(0.0, 0.0, 0.0), half3(knee * half(2.0), knee * half(2.0), knee * half(2.0)));
+    soft = (soft * soft) * (half(0.25) / knee);
+    half3 c = max(m - thr, soft) * (half3(0.55, 0.92, 1.05) * (half)_TintColor.g);
+    half red_ex = max(m.r - max(m.g, m.b), half(0.0));
+    c.r += red_ex * (half)_TintColor.r;
+    return half4(c, half(1.0));
+}

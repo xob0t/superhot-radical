@@ -34,6 +34,11 @@ REQUIRED_ENTRIES = (
     ("XULM/postprocess/postReplayEffect", 0),
     ("XULM/postprocess/show Alpha", 0),
     ("XULM/postprocess/znaczek", 0),
+    # Cheap Vita Dual-Kawase Bloom
+    ("Hidden/BlurAndFlares", 2),
+    ("Hidden/BlurAndFlares", 3),
+    ("Hidden/BlurAndFlares", 4),
+    ("Hidden/Dof/DepthOfFieldHdr", 12),
     # Core 3D Legacy Deferred & Forward
     ("XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA", 0),
     ("XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA", 1),
@@ -316,6 +321,63 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("o_depth", e_vs)
         self.assertIn("HAS__UseFog", e_fs)
         self.assertIn("lerp(col, (half3)_LocalFogColor.rgb", e_fs)
+
+    def test_ascii_half_texel_glyph_clamp_and_hdr_alpha_bloom_contracts(self):
+        # post-ascii.frag.cg must clamp glyph_off to [0.5 * inv_stored, glyph_scale - 0.5 * inv_stored]
+        # so bilinear _FontTexture sampling stays solid on box-drawing glyphs with zero neighbor bleed.
+        ascii_fs = (CG_DIR / "post-ascii.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("inv_stored", ascii_fs)
+        self.assertIn("half_texel", ascii_fs)
+        self.assertIn("clamp(cell_frac * glyph_scale, half_texel", ascii_fs)
+
+        # Core 3D opaque shaders pack HDR excess above MainBloom threshold (1.87, 1.017, 1.017) into .a.
+        for name in (
+            "concrete-final.frag.cg",
+            "crystal-final.frag.cg",
+            "emissive.frag.cg",
+            "skybox-emissive.frag.cg",
+            "concrete-cutout-final.frag.cg",
+            "skybox-procedural.frag.cg",
+            "particle-crystal-final.frag.cg",
+        ):
+            src = (CG_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("half3(1.87, 1.017, 1.017)", src, f"{name} must pack HDR excess against MainBloom threshold")
+            self.assertIn("bloom_a", src, f"{name} must output packed bloom_a in .a")
+
+        # Opaque non-emissive held weapons and additive glass must not write constant 1.0 bloom alpha.
+        bc_fs = (CG_DIR / "black-crystal.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("return half4(saturate(col), half(0.0));", bc_fs)
+        for name in ("glass-forward.frag.cg", "glass-final.frag.cg"):
+            src = (CG_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("saturate((half)_HDRPhase * scale)", src, f"{name} must not write constant 1.0 bloom alpha")
+
+        # Dual-Kawase bloom shaders stay lean (4 taps down/up, 2 taps fused composite, no pow/rsqrt).
+        for name, max_taps in (
+            ("vita-bloom-down0.frag.cg", 4),
+            ("vita-bloom-down1.frag.cg", 4),
+            ("vita-bloom-up.frag.cg", 4),
+            ("vita-bloom-composite.frag.cg", 2),
+        ):
+            src = (CG_DIR / name).read_text(encoding="utf-8")
+            code = "\n".join(line.split("//", 1)[0] for line in src.splitlines())
+            self.assertEqual(len(re.findall(r"\btex2D\s*\(", code)), max_taps, name)
+            self.assertNotRegex(code, r"\b(?:pow|rsqrt|clip)\s*\(", name)
+        down0 = (CG_DIR / "vita-bloom-down0.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("s0.rgb * s0.a", down0)
+        comp = (CG_DIR / "vita-bloom-composite.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("tex2D(_MainTex, uv)", comp)
+        self.assertIn("tex2D(_LowRez, uv)", comp)
+        self.assertIn("_Offsets.y", comp)
+
+        # Transparent 3D alpha-blended shaders with mask=15 preserve sceneRT.a via blend_alpha=Zero:One.
+        manifest_text = MANIFEST.read_text(encoding="utf-8")
+        for sh in (
+            "XULM/Concrete AlphaBlend 0.2",
+            "XULM/Dogball - forever 0.1",
+            "ProBuilder/UnlitVertexColor",
+        ):
+            self.assertIn(f"{sh}\t", manifest_text)
+        self.assertGreaterEqual(manifest_text.count("blend_alpha=Zero:One"), 6)
 
     def test_pack_py_validates_manifest_and_digest(self):
         pack = _find_radical_pack_module()

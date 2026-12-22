@@ -32,5 +32,7 @@ half4 main(float4 dir : TEXCOORD0,
     half sun_gain = saturate((half)_SunSize * half(14.0)) * horizon_exp.w;
     col += half3(1.0, 0.98, 0.94) * (sun_gain * s48);
 #endif
-    return half4(saturate(col), half(1.0));
+    half3 bloom_ex = max(col - half3(1.87, 1.017, 1.017), half3(0.0, 0.0, 0.0));
+    half bloom_a = saturate(dot(bloom_ex, half3(0.45, 0.55, 0.45)));
+    return half4(saturate(col), bloom_a);
 }
