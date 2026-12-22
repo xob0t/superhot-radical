@@ -241,21 +241,58 @@ static class VitaPlayback
             ++count;
         }
 
-        // On Vita, SHParticleSystemTimeKeyFrame.ApplyKeyFrame is already bypassed, so skip
-        // instantiating particle prefabs and allocating per-keyframe Particle[] arrays.
+        // Re-enable replay shatter/impact/blood/muzzle particles on Vita while capping each
+        // instantiated mimic ParticleSystem's maxParticles and guarding TimelineForPlayback null
+        // during ending-wait pre-warming (ResimulateParticles allocates evaluated keyframes lazily).
         var psInternal = particleObj.Methods.SingleOrDefault(m => m.Name == "PrepareMimicObjectInternal" && m.HasBody);
         var postFxType = new TypeReference("SHCompat", "VitaPostFX", module, compat.Scope);
         var vitaEnabled = Hook(postFxType, "Enabled", ts.Boolean);
         if (psInternal != null)
         {
-            Repairs.Cleanup.LongBranches(psInternal.Body);
-            var psIl = psInternal.Body.GetILProcessor();
-            var first = psInternal.Body.Instructions[0];
-            psIl.InsertBefore(first, psIl.Create(OpCodes.Call, vitaEnabled));
-            psIl.InsertBefore(first, psIl.Create(OpCodes.Brfalse, first));
-            psIl.InsertBefore(first, psIl.Create(OpCodes.Ret));
-            changed.Add(psInternal);
-            ++count;
+            var mimicCompType = module.GetType("SHReplays.SHMimicComponent");
+            var psField = mimicCompType != null ? mimicCompType.Fields.SingleOrDefault(f => f.Name == "ParticleSystem") : null;
+            var getMimicComp = leaf.Methods.SingleOrDefault(m => m.Name == "get_MimicComponent");
+            var tlPlaybackField = timeline.Fields.SingleOrDefault(f => f.Name == "TimelineForPlayback");
+            if (psField != null && getMimicComp != null && tlPlaybackField != null)
+            {
+                Repairs.Cleanup.LongBranches(psInternal.Body);
+                var psIl = psInternal.Body.GetILProcessor();
+                Instruction stPs = null;
+                Instruction checkTlBrFalse = null;
+                foreach (var ins in psInternal.Body.Instructions)
+                {
+                    if (stPs == null && ins.OpCode == OpCodes.Stfld &&
+                        ins.Operand is FieldReference && ((FieldReference)ins.Operand).Name == "ParticleSystem")
+                    {
+                        stPs = ins;
+                    }
+                    if (checkTlBrFalse == null && ins.OpCode == OpCodes.Ldloc_2 &&
+                        ins.Next != null && (ins.Next.OpCode == OpCodes.Brfalse || ins.Next.OpCode == OpCodes.Brfalse_S) &&
+                        ins.Next.Next != null && ins.Next.Next.OpCode == OpCodes.Ldc_I4_0)
+                    {
+                        checkTlBrFalse = ins.Next;
+                    }
+                }
+                if (stPs != null)
+                {
+                    var capPs = Hook(compat, "CapReplayParticleSystem", ts.Void, psField.FieldType);
+                    Instruction afterSt = stPs.Next;
+                    psIl.InsertBefore(afterSt, psIl.Create(OpCodes.Ldarg_0));
+                    psIl.InsertBefore(afterSt, psIl.Create(OpCodes.Call, getMimicComp));
+                    psIl.InsertBefore(afterSt, psIl.Create(OpCodes.Ldfld, psField));
+                    psIl.InsertBefore(afterSt, psIl.Create(OpCodes.Call, capPs));
+                }
+                if (checkTlBrFalse != null && checkTlBrFalse.Operand is Instruction)
+                {
+                    Instruction skipLoop = (Instruction)checkTlBrFalse.Operand;
+                    Instruction loopStart = checkTlBrFalse.Next;
+                    psIl.InsertBefore(loopStart, psIl.Create(OpCodes.Ldloc_2));
+                    psIl.InsertBefore(loopStart, psIl.Create(OpCodes.Ldfld, tlPlaybackField));
+                    psIl.InsertBefore(loopStart, psIl.Create(OpCodes.Brfalse, skipLoop));
+                }
+                changed.Add(psInternal);
+                ++count;
+            }
         }
 
         // Replace SHTimeline.PrepareForPlayback() with snapshot-aware exact copy + O(1) list reset.
@@ -321,7 +358,7 @@ static class VitaPlayback
             {
                 var beginPrep = Hook(compat, "BeginPlaybackScenePrep", ts.Void);
                 var endPrep = Hook(compat, "EndPlaybackScenePrep", ts.Void);
-                var skipRel = Hook(compat, "ShouldSkipReleaseRecord", ts.Boolean);
+                var skipRel = Hook(compat, "ShouldSkipReleaseRecord", ts.Boolean, piotr);
 
                 Repairs.Cleanup.LongBranches(prepScene.Body);
                 var psIl = prepScene.Body.GetILProcessor();
@@ -348,6 +385,7 @@ static class VitaPlayback
                 {
                     Repairs.Cleanup.LongBranches(releaseMethod.Body);
                     var rIl = releaseMethod.Body.GetILProcessor();
+                    rIl.InsertBefore(afterAcquire, rIl.Create(OpCodes.Ldarg_1));
                     rIl.InsertBefore(afterAcquire, rIl.Create(OpCodes.Call, skipRel));
                     rIl.InsertBefore(afterAcquire, rIl.Create(OpCodes.Brfalse, afterAcquire));
                     rIl.InsertBefore(afterAcquire, rIl.Create(OpCodes.Ret));
@@ -413,7 +451,64 @@ static class VitaPlayback
                 changed.Add(cleanupAi);
         }
 
-        log.Add("VitaPlayback: stagger all replay mimics, skip unused particle replay allocs, fast timeline copy, tracked handoff queries");
+        // Hide/suppress broken Killstagram APPeditreplay trigger and prompts on Vita where ReplayRecorder is disabled.
+        var launchEdit = player.Methods.SingleOrDefault(m => m.Name == "LaunchEditingApp" && m.HasBody && m.Parameters.Count == 0);
+        if (launchEdit != null)
+        {
+            Repairs.Cleanup.LongBranches(launchEdit.Body);
+            var leIl = launchEdit.Body.GetILProcessor();
+            var leFirst = launchEdit.Body.Instructions[0];
+            leIl.InsertBefore(leFirst, leIl.Create(OpCodes.Call, vitaEnabled));
+            leIl.InsertBefore(leFirst, leIl.Create(OpCodes.Brfalse, leFirst));
+            leIl.InsertBefore(leFirst, leIl.Create(OpCodes.Ret));
+            changed.Add(launchEdit);
+            ++count;
+        }
+
+        var superhotBatch = flow.Methods.SingleOrDefault(m => m.Name == "DisplaySUPERHOTBatch" && m.HasBody && m.Parameters.Count == 0);
+        if (superhotBatch != null)
+        {
+            Repairs.Cleanup.LongBranches(superhotBatch.Body);
+            Instruction ksLdstr = superhotBatch.Body.Instructions.FirstOrDefault(
+                i => i.OpCode == OpCodes.Ldstr && (string)i.Operand == "KILLSTAGRAM_SHARE_INPUT");
+            if (ksLdstr != null && ksLdstr.Previous != null &&
+                (ksLdstr.Previous.OpCode == OpCodes.Brfalse || ksLdstr.Previous.OpCode == OpCodes.Brfalse_S) &&
+                ksLdstr.Previous.Operand is Instruction)
+            {
+                Instruction skipKs = (Instruction)ksLdstr.Previous.Operand;
+                var sbIl = superhotBatch.Body.GetILProcessor();
+                sbIl.InsertBefore(ksLdstr, sbIl.Create(OpCodes.Call, vitaEnabled));
+                sbIl.InsertBefore(ksLdstr, sbIl.Create(OpCodes.Brtrue, skipKs));
+                changed.Add(superhotBatch);
+                ++count;
+            }
+        }
+
+        var endlessSummary = module.GetType("APPendlesssummary");
+        var endlessShow = endlessSummary != null
+            ? endlessSummary.Methods.SingleOrDefault(m => m.Name == "Show" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (endlessShow != null)
+        {
+            Repairs.Cleanup.LongBranches(endlessShow.Body);
+            Instruction ksLdstr = endlessShow.Body.Instructions.FirstOrDefault(
+                i => i.OpCode == OpCodes.Ldstr && (string)i.Operand == "KILLSTAGRAM_SHARE_INPUT");
+            if (ksLdstr != null && ksLdstr.Previous != null && ksLdstr.Previous.OpCode == OpCodes.Ldarg_0 &&
+                ksLdstr.Previous.Previous != null &&
+                (ksLdstr.Previous.Previous.OpCode == OpCodes.Brfalse || ksLdstr.Previous.Previous.OpCode == OpCodes.Brfalse_S) &&
+                ksLdstr.Previous.Previous.Operand is Instruction)
+            {
+                Instruction skipKs = (Instruction)ksLdstr.Previous.Previous.Operand;
+                Instruction target = ksLdstr.Previous;
+                var esIl = endlessShow.Body.GetILProcessor();
+                esIl.InsertBefore(target, esIl.Create(OpCodes.Call, vitaEnabled));
+                esIl.InsertBefore(target, esIl.Create(OpCodes.Brtrue, skipKs));
+                changed.Add(endlessShow);
+                ++count;
+            }
+        }
+
+        log.Add("VitaPlayback: stagger all replay mimics, cap replay particle allocs, fast timeline copy, tracked handoff queries, disable Vita Killstagram edit prompt");
         return count;
     }
 }

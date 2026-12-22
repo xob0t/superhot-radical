@@ -389,6 +389,52 @@ class VitaPackAndPassTests(unittest.TestCase):
         # Animator param deduplication must cover nested PejAiController behaviours (TurnLeft/TurnRight).
         self.assertIn("curType.NestedTypes", pass_src)
 
+    def test_vita_replay_fidelity_invariants(self):
+        opt_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        pb_src = (REPO / "recovered" / "compat" / "VitaPlayback.cs").read_text(encoding="utf-8")
+        pb_pass = (REPO / "recovered" / "passes" / "VitaPlayback.cs").read_text(encoding="utf-8")
+        pfx_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
+
+        # 1. Camera/weapon/bullet keyframe cadence & tight bone rotation deadzone (~0.7 deg).
+        self.assertIn("recorder.mode == PiotrThis.PiotringMode.Cam", opt_src)
+        self.assertIn("IsFastProjectileRecorder", opt_src)
+        self.assertIn("0.99998f", opt_src)
+        self.assertNotIn("0.9996f", opt_src)
+
+        # 2. Replay particles re-enabled and capped to MaxBurstParticles.
+        self.assertNotIn("bypassed SHParticleSystemTimeKeyFrame.ApplyKeyFrame()", opt_pass)
+        self.assertIn("CapReplayParticleSystem", pb_src)
+        self.assertIn("CapReplayParticleSystem", pb_pass)
+
+        # 3. Debris freeze requires grace time and never calls SetActive(false) in PruneVisibleFrozenQueues.
+        self.assertIn("s_DebrisGraceTime = 0.45f", opt_src)
+        self.assertIn("s_HardMaxActiveDebris = 32", opt_src)
+        prune_vis = opt_src.split("static void PruneVisibleFrozenQueues(", 1)[1].split("public static void DeactivateLiveDebrisForPlayback(", 1)[0]
+        prune_vis_code = "\n".join(line.split("//", 1)[0] for line in prune_vis.splitlines())
+        self.assertNotIn("e.Go.SetActive(false)", prune_vis_code)
+
+        # 4. Gun/glass shard recording on by default + explicit live debris sweep at handoff.
+        self.assertIn("s_RecordDebrisShards = true", opt_src)
+        self.assertIn("DeactivateLiveDebrisForPlayback()", pb_src)
+
+        # 5. Non-destructive timeline warmup & re-acquired pooled mimic safety.
+        warm_tl = pb_src.split("static bool WarmTimelineLeaf(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("SnapshotLeafTimelines(leaf)", warm_tl)
+        self.assertNotIn("PrepareMimicObject(null)", warm_tl)
+        skip_tl = pb_src.split("public static bool SkipTimelinePrep(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("tl.Timeline.Count > 0", skip_tl)
+
+        # 6. Material uniform reset, Behaviour disable on DestroyDeferred, pending record clear,
+        #    closing hold visibility wrap, stale s_BlitHasSpecialGuiEffect guard, Killstagram suppression.
+        self.assertIn("ResetMaterialInstanceToDefaults(rw)", pb_src)
+        self.assertNotIn("CopyPropertiesFromMaterial", pb_src)
+        self.assertIn("beh.enabled = false", pb_src)
+        self.assertIn("hold.Visible = false", pb_src)
+        self.assertIn("s_BlitSpecialEffectFrame", pfx_src)
+        self.assertIn("LaunchEditingApp", pb_pass)
+        self.assertIn("KILLSTAGRAM_SHARE_INPUT", pb_pass)
+
     @unittest.skipUnless(IL.is_dir(), "requires a repair build")
     def test_repair_logs_record_vita_passes(self):
         self.assertTrue((IL / "SHCompat.dll").is_file())
@@ -432,7 +478,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: cached 11 AudioMixer.SetFloat call sites in AudioManager",
             "VitaMusic: limited death music lookup to audio source owners on Vita",
             "VitaSpawn: prewarm up to two inactive enemies for later factory spawns on Vita",
-            "VitaPlayback: stagger all replay mimics, skip unused particle replay allocs, fast timeline copy, tracked handoff queries",
+            "VitaPlayback: stagger all replay mimics, cap replay particle allocs, fast timeline copy, tracked handoff queries, disable Vita Killstagram edit prompt",
             "VitaTextWarmup: sample gameplay font atlases after TextManager.LoadFonts on Vita",
             "VitaTextBounds: reuse projected box bounds within TypogenicText.GetScreenRect on Vita",
             "VitaScriptOpt: cached the hierarchy per PejAiAnimator.ChangeLayerToDead() call",
@@ -468,7 +514,6 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added auto-disable on completion to SimpleHDRAnim.Update()/Init()",
             "VitaScriptOpt: added auto-disable on idle to HDRChainReaction.Update()/Init()/set_IsReady()",
             "VitaScriptOpt: added delay/slow-mo skip guard to AnimHDRPhase.Update()",
-            "VitaScriptOpt: bypassed SHParticleSystemTimeKeyFrame.ApplyKeyFrame() on Vita",
             "VitaScriptOpt: replaced PejAiManager.UpdateEnemiesLODs() O(N^2) loop with UpdateEnemiesLODsFast()",
             "VitaScriptOpt: added Vita idle early-return to SHGUI.Update()",
             "VitaScriptOpt: added Vita FastObjectSinnerUpdate() path to ObjectSinner.Update()",

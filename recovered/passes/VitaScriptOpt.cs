@@ -3042,28 +3042,7 @@ static class VitaScriptOpt
             }
         }
 
-        // 12f. SHReplays.SHParticleSystemTimeKeyFrame.ApplyKeyFrame(): skip expensive replay particle
-        //      resimulation on Vita (cuts ~1,024 ms of ParticleSystem.Simulate during post-win replay).
-        TypeDefinition psKf = module.GetType("SHReplays.SHParticleSystemTimeKeyFrame");
-        MethodDefinition applyKf = psKf != null
-            ? psKf.Methods.SingleOrDefault(m => m.Name == "ApplyKeyFrame" && m.HasBody && m.Parameters.Count == 3)
-            : null;
-        if (psKf == null || applyKf == null)
-        {
-            errors.Add("VitaScriptOpt: missing SHReplays.SHParticleSystemTimeKeyFrame.ApplyKeyFrame()");
-        }
-        else if (!HasCallTo(applyKf, PostFXCompatType, "Enabled"))
-        {
-            Repairs.Cleanup.LongBranches(applyKf.Body);
-            ILProcessor il = applyKf.Body.GetILProcessor();
-            Instruction first = applyKf.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
-            changed.Add(applyKf);
-            sites++;
-            log.Add("VitaScriptOpt: bypassed SHParticleSystemTimeKeyFrame.ApplyKeyFrame() on Vita");
-        }
+        // 12f. (Replay particles re-enabled on Vita; particle arrays are capped via VitaPlayback.CapReplayParticleSystem.)
 
         // 12g. PejAiManager.UpdateEnemiesLODs(): replace O(N^2) FindClosestEnemies loop with single-pass UpdateEnemiesLODsFast().
         TypeDefinition aiMgr = module.GetType("PejAiManager");
