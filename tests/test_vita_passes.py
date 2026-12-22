@@ -31,7 +31,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_SECONDS"], "6.0")
         self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "40")
         self.assertEqual(vita["env"]["RADICAL_RENDER_SCALE"], "1.0")
-        self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.008")
+        self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.0005")
 
         names = [a["name"] for a in doc["assemblies"]]
         self.assertIn("SHCompat", names)
@@ -330,6 +330,33 @@ class VitaPackAndPassTests(unittest.TestCase):
         can_hit = src.split("public static bool CanBulletHitCustomCollider(", 1)[1].split("\n        }", 1)[0]
         self.assertNotIn(".bounds", can_hit)
 
+    def test_vita_shatter_skips_melee_chunks_and_clears_stale_wrapper(self):
+        compat_src = (REPO / "recovered" / "compat" / "VitaShatter.cs").read_text(encoding="utf-8")
+        pass_src = (REPO / "recovered" / "passes" / "VitaShatter.cs").read_text(encoding="utf-8")
+        # Melee ShardsChunk templates must never get a pre-warmed ground-material RendererWrapper.
+        self.assertGreaterEqual(compat_src.count("GetComponent<ShardsChunk>()"), 2)
+        self.assertIn("public static void ClearStaleChunkWrapper(ShardsChunk chunk)", compat_src)
+        self.assertIn("((Behaviour)wrapper).enabled = false;", compat_src)
+        self.assertIn("wrapper.Destroy();", compat_src)
+        self.assertIn('"ShardsChunk"', pass_src)
+        self.assertIn('"SetAsMeleeWeapon"', pass_src)
+        self.assertIn('"ClearStaleChunkWrapper"', pass_src)
+
+    def test_vita_npc_smoothness_invariants(self):
+        src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        # No stale local-rotation replay cache (causes 10-15 Hz head/spine horizontal shake).
+        self.assertNotIn("ReplayBoneLocalRots", src)
+        self.assertNotIn("IKReplayCache", src)
+        # Wide behind-camera cone (~123 deg) and 25m LookAtIK distance cap.
+        self.assertIn("BehindCamCosSq = 0.3025f", src)
+        self.assertIn("sqrDist > 625f", src)
+        # AnimLOD must not throttle visible slow-mo enemies and must reset ManualMode on exit.
+        anim_lod = src.split("public static bool PrepareEnemyAnimatorLateUpdate(", 1)[1].split("\n        // --- 3.", 1)[0]
+        self.assertNotIn("slowMoDist", anim_lod)
+        self.assertIn("sqrDist > 625f", anim_lod)
+        self.assertIn("st.ManualMode = false;", anim_lod)
+        self.assertIn("anim.enabled = true;", anim_lod)
+
     @unittest.skipUnless(IL.is_dir(), "requires a repair build")
     def test_repair_logs_record_vita_passes(self):
         self.assertTrue((IL / "SHCompat.dll").is_file())
@@ -375,7 +402,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaTextBounds: reuse projected box bounds within TypogenicText.GetScreenRect on Vita",
             "VitaScriptOpt: cached the hierarchy per PejAiAnimator.ChangeLayerToDead() call",
             "VitaScriptOpt: added zero-weight early return to PejAiPoser.UpdateBones()",
-            "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverAim.OnUpdate() (minTol=0.5)",
+            "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverAim.OnUpdate() (minTol=0.05)",
             "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverCCD.OnUpdate() (minTol=0.01)",
             "VitaScriptOpt: optimized CameraEffectsManager.Update() (dedup set_enabled + skip stopped interpolators)",
             "VitaScriptOpt: added zero-intensity early return to GunPickup.AvailablePickupEffectFadeOut()",
@@ -393,6 +420,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added Vita ragdoll budget hook to PejAiBody.Kill()",
             "VitaScriptOpt: added Vita debris budget hook to BodyPartMeshCutter.AddForceToSlices()",
             "VitaShatter: prepare inactive gun wrappers and play one glass fly-by per scatter on Vita",
+            "VitaShatter: clear stale RendererWrapper in ShardsChunk.SetAsMeleeWeapon()",
             "VitaScriptOpt: added Vita debris budget hook to CustomEnemyHead.Shatter()",
             "VitaScriptOpt: capped 7 ConstantForce Destroy durations in PejAiBodyPart",
             "VitaScriptOpt: added Vita debris budget hook to BreakGlass.SetupShard()",
