@@ -37,11 +37,14 @@ half4 main(float2 depth : TEXCOORD0) : COLOR {
 #else
     half3 col = (half3)_Color.rgb * scale;
 #endif
+    half3 bloom_ex = max(col - half3(1.87, 1.017, 1.017), half3(0.0, 0.0, 0.0));
+    half bloom_a = saturate(dot(bloom_ex, half3(0.45, 0.55, 0.45)));
 #if defined(HAS__UseFog) && defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor) && defined(HAS__LocalFogScale) && defined(HAS__LocalFogPower)
     half fog_on = saturate((half)abs(_UseFog) * half(1000.0)) * saturate((half)abs(_LocalShowFog) * half(1000.0));
     half ft = saturate((half)(depth.x / max(_LocalFogScale, 1e-3)));
     half fw = saturate((ft * (half(0.35) + half(0.65) * ft)) * max((half)_LocalFogPower, half(0.0)) * fog_on);
     col = lerp(col, (half3)_LocalFogColor.rgb, fw);
+    bloom_a *= (half(1.0) - fw);
 #endif
-    return half4(saturate(col), (half)_Color.a);
+    return half4(saturate(col), bloom_a);
 }

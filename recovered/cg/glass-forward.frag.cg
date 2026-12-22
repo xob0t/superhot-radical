@@ -57,5 +57,5 @@ half4 main(half4 wnormal : TEXCOORD0, half4 v_in : TEXCOORD1) : COLOR {
     // constant part into the uniform bias and keep the flash near white.
     half daylight = (base + sky) + sky * (rxy.y + half(2.0) * fresnel);
     half reflection = daylight + streak * (saturate((half)_BlikPower) * half(0.20));
-    return half4((tint * reflection + flash) * scale, half(1.0));
+    return half4((tint * reflection + flash) * scale, saturate((half)_HDRPhase * scale));
 }

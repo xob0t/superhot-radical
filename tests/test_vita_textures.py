@@ -54,6 +54,34 @@ class VitaTextureRuleTests(unittest.TestCase):
         fmt, w, h, mips, why = bvt.decide("crosshair_pt", 32, 32, 4, 1, bvt.POINT)
         self.assertEqual((fmt, w, h, mips, why), ("RGBA8", 32, 32, 1, "small-point"))
 
+    def test_alpha8_point_font_atlases_never_use_nearest_downscale(self):
+        # 2048x1024 claconKorean stays 1024x512 A8 (0.5 MiB CDRAM) in decide().
+        fmt, w, h, mips, why = bvt.decide("claconKorean", 2048, 1024, bvt.TF_ALPHA8, 1, bvt.POINT)
+        self.assertEqual((fmt, w, h, mips, why), ("A8", 1024, 512, 1, "alpha8-cap"))
+
+        # Odd-coordinate 1px horizontal and vertical strokes in a bitmap font atlas must survive
+        # 2x downscaling with BOX filtering (NEAREST would drop odd rows/columns to 0).
+        src = np.zeros((16, 16, 4), dtype=np.uint8)
+        src[..., :3] = 255
+        src[3, 2:10, 3] = 255   # 1px horizontal stroke on odd row y=3
+        src[2:10, 5, 3] = 255   # 1px vertical stroke on odd column x=5
+
+        for tf in (bvt.TF_ALPHA8, bvt.TF_R8):
+            out = bvt.resample(src, 8, 8, point=True, texture_format=tf)
+            self.assertEqual(out.shape, (8, 8, 4))
+            # Downscaled row y=1 (from rows 2..3) must preserve the horizontal stroke.
+            self.assertTrue((out[1, 1:5, 3] >= 120).all(), f"tf={tf}: horizontal stroke dropped")
+            # Downscaled col x=2 (from cols 4..5) must preserve the vertical stroke.
+            self.assertTrue((out[1:5, 2, 3] >= 120).all(), f"tf={tf}: vertical stroke dropped")
+            # Empty region outside the strokes must remain 0 (zero BOX ringing/bleed).
+            self.assertEqual(int(out[6:, :, 3].max()), 0, f"tf={tf}: unexpected bleed")
+
+        # Non-Alpha8/R8 point textures still use exact NEAREST downscaling.
+        src_rgba = np.zeros((8, 8, 4), dtype=np.uint8)
+        src_rgba[1, :, 3] = 255
+        out_rgba = bvt.resample(src_rgba, 4, 4, point=True, texture_format=4)
+        self.assertTrue(set(np.unique(out_rgba[..., 3])).issubset({0, 255}))
+
 
 if __name__ == "__main__":
     unittest.main()

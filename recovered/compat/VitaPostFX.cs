@@ -45,6 +45,7 @@ using System.Reflection;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 using UnityEngine.UI;
+using UnityStandardAssets.ImageEffects;
 
 namespace SHCompat
 {
@@ -52,6 +53,8 @@ namespace SHCompat
     {
         public const int VitaMenuRTWidth = 960;
         public const int VitaMenuRTHeight = 544;
+        public const int VitaMenuSceneRTWidth = 1920;
+        public const int VitaMenuSceneRTHeight = 1080;
 
         static bool s_Checked;
         static bool s_Enabled;
@@ -59,6 +62,7 @@ namespace SHCompat
         static bool s_SkipIdleTextCam = true;
         static bool s_CacheStaticUI = true;
         static bool s_DirectBBEnabled = true;
+        static bool s_BloomEnabled = true;
         internal static bool s_DiagEnabled;
         static int s_DiagDirectBbLogCount;
         static int s_DiagSceneHandle = int.MinValue;
@@ -106,7 +110,11 @@ namespace SHCompat
         static int s_DirectBBRegistryVersion;
 
         static bool s_DirectBBActive;
+        static bool s_BloomActive;
+        static bool s_BloomFusedOverlayActive;
         static bool s_DirectBBLogged;
+        static bool s_BloomLogged;
+        static int s_HotswitchBloomActiveCount;
         static Camera s_DirectBBCamera;
         static VitaDirectOverlay s_DirectBBOverlay;
         static bool s_DirectBBHasAnyUI;
@@ -302,10 +310,16 @@ namespace SHCompat
                 else if (directBbEnv == "1")
                     s_DirectBBEnabled = true;
 
+                string bloomEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_BLOOM");
+                if (bloomEnv == "0")
+                    s_BloomEnabled = false;
+                else if (bloomEnv == "1")
+                    s_BloomEnabled = true;
+
                 s_DiagEnabled = Environment.GetEnvironmentVariable("SUPERHOT_VITA_DIAG") == "1";
 
                 if (s_Enabled)
-                    Debug.Log("SHCompat.VitaPostFX: Vita post-FX cuts and 960x544 UI RT enabled (directBB=" + s_DirectBBEnabled + ")");
+                    Debug.Log("SHCompat.VitaPostFX: Vita post-FX cuts enabled (directBB=" + s_DirectBBEnabled + ", bloom=" + s_BloomEnabled + ")");
             }
             return s_Enabled;
         }
@@ -315,14 +329,42 @@ namespace SHCompat
             return Enabled() && s_DirectBBEnabled;
         }
 
+        public static bool BloomEnabled()
+        {
+            return Enabled() && s_BloomEnabled;
+        }
+
         public static bool IsDirectBBActive()
         {
             return s_DirectBBActive;
         }
 
+        public static bool IsBloomActive()
+        {
+            return s_BloomActive;
+        }
+
+        internal static bool IsOverlaySuppressingEffects()
+        {
+            return s_DirectBBActive || s_BloomFusedOverlayActive;
+        }
+
+        public static void OnCameraEffectSetActive(MonoBehaviour component, bool active)
+        {
+            if (!Enabled() || component == null)
+                return;
+            if (component is BloomHotswitch)
+                s_HotswitchBloomActiveCount = active ? (s_HotswitchBloomActiveCount + 1) : Math.Max(0, s_HotswitchBloomActiveCount - 1);
+        }
+
+        internal static bool IsHotswitchBloomActive()
+        {
+            return s_HotswitchBloomActiveCount > 0;
+        }
+
         // --- Reversed-Z + DirectBB-aware _CustomProjectionMatrix (player hands & held weapons) ---
 
-        static bool IsVitaTarget()
+        internal static bool IsVitaTarget()
         {
             if (!s_TargetChecked)
             {
@@ -434,14 +476,43 @@ namespace SHCompat
             s_CustomProjAppliedValid = true;
         }
 
+        static bool IsActiveSceneMenuForMenuRT()
+        {
+            Scene activeScene = SceneManager.GetActiveScene();
+            UpdateCachedScene(activeScene);
+            return s_CachedSceneIsMenu;
+        }
+
         public static int MenuRTWidth()
         {
-            return VitaMenuRTWidth;
+            return IsActiveSceneMenuForMenuRT() ? VitaMenuSceneRTWidth : VitaMenuRTWidth;
         }
 
         public static int MenuRTHeight()
         {
-            return VitaMenuRTHeight;
+            return IsActiveSceneMenuForMenuRT() ? VitaMenuSceneRTHeight : VitaMenuRTHeight;
+        }
+
+        public static void OnAsciiMaterialInit()
+        {
+            if (!Enabled())
+                return;
+            SHGUIFontAsset fa = AsciiText.ActiveFontAsset;
+            if (fa == null || fa.FontTexture == null)
+                return;
+            int mw = MenuRTWidth();
+            int mh = MenuRTHeight();
+            GlobalShaderValueControl gsvc = GlobalShaderValueControl.Instance;
+            if (gsvc != null && gsvc.MenuTexture != null)
+            {
+                mw = gsvc.MenuTexture.width;
+                mh = gsvc.MenuTexture.height;
+            }
+            FilterMode want = (mw < VitaMenuSceneRTWidth || mh < VitaMenuSceneRTHeight)
+                ? FilterMode.Bilinear
+                : FilterMode.Point;
+            if (fa.FontTexture.filterMode != want)
+                fa.FontTexture.filterMode = want;
         }
 
         // --- On-demand ScreenCaptureToMonitorTexture ("MonitorCapture") ---
@@ -691,7 +762,7 @@ namespace SHCompat
 
         public static bool ShouldSuppressForDirectBB(Behaviour component)
         {
-            if (!s_DirectBBActive || component == null)
+            if (!IsOverlaySuppressingEffects() || component == null)
                 return false;
             return component == s_PrimaryVignetteBehaviour ||
                    component == s_PrimarySubtitleBehaviour ||
@@ -714,7 +785,7 @@ namespace SHCompat
                 s_GradCCPower = power;
                 s_GradCCFullScreenPower = fullScreenPower;
                 s_GradCCDarkTexPower = darkTexPower;
-                if (s_DirectBBActive && Math.Abs(darkTexPower) <= 0.001f)
+                if (IsOverlaySuppressingEffects() && Math.Abs(darkTexPower) <= 0.001f)
                     return false;
             }
             else if (component != null)
@@ -742,14 +813,14 @@ namespace SHCompat
             {
                 s_PreGuiFadePower = power;
                 s_PreGuiFadeColor = color;
-                if (s_DirectBBActive)
+                if (IsOverlaySuppressingEffects())
                     return false;
             }
             else if (component != null && component == s_PrimaryPostGuiFadeBehaviour)
             {
                 s_PostGuiFadePower = power;
                 s_PostGuiFadeColor = color;
-                if (s_DirectBBActive)
+                if (IsOverlaySuppressingEffects())
                     return false;
             }
             else if (component != null)
@@ -775,7 +846,7 @@ namespace SHCompat
             if (component != null && component == s_PrimaryVignetteBehaviour)
             {
                 s_VignettePower = power;
-                if (s_DirectBBActive)
+                if (IsOverlaySuppressingEffects())
                     return false;
             }
             else if (component != null)
@@ -811,7 +882,7 @@ namespace SHCompat
                 s_SubtitleDownPower = downPower;
                 s_SubtitleUpRange = upRange;
                 s_SubtitleDownRange = downRange;
-                if (s_DirectBBActive)
+                if (IsOverlaySuppressingEffects())
                     return false;
             }
             else if (component != null)
@@ -880,7 +951,7 @@ namespace SHCompat
                     Math.Abs(overrideRed) > 0.01f;
             }
 
-            if (s_DirectBBActive && component == s_PrimaryBlitBehaviour &&
+            if (IsOverlaySuppressingEffects() && component == s_PrimaryBlitBehaviour &&
                 !IsKaszetaOrTransformActive() && !(s_DirectBBHasAnyUI && s_BlitHasSpecialGuiEffect))
                 return false;
 
@@ -1833,7 +1904,7 @@ namespace SHCompat
                     s_BlitSHGUIs.RemoveAt(i);
                     continue;
                 }
-                bool wantEnabled = needBlit && !(s_DirectBBActive && b == s_PrimaryBlitBehaviour &&
+                bool wantEnabled = needBlit && !(IsOverlaySuppressingEffects() && b == s_PrimaryBlitBehaviour &&
                     !IsKaszetaOrTransformActive() && !(hasAnyUI && s_BlitHasSpecialGuiEffect));
                 if (b.gameObject.activeInHierarchy && b.enabled != wantEnabled)
                     b.enabled = wantEnabled;
@@ -1842,9 +1913,11 @@ namespace SHCompat
 
         internal static void EnsureDirectOverlayAttached(Scene activeScene)
         {
-            if (!DirectBBEnabled())
+            if (!DirectBBEnabled() && !BloomEnabled())
             {
                 s_DirectBBActive = false;
+                s_BloomActive = false;
+                s_BloomFusedOverlayActive = false;
                 return;
             }
             CameraManager cm = CameraManager.Instance;
@@ -1852,6 +1925,8 @@ namespace SHCompat
             if (stdCam == null)
             {
                 s_DirectBBActive = false;
+                s_BloomActive = false;
+                s_BloomFusedOverlayActive = false;
                 return;
             }
             if (stdCam != s_DirectBBCamera || s_DirectBBOverlay == null)
@@ -1864,10 +1939,15 @@ namespace SHCompat
             }
         }
 
+        internal static bool IsCachedSceneMenu()
+        {
+            return s_CachedSceneIsMenu;
+        }
+
         internal static bool IsDirectBBOverlayReadyForScene(out string blockReason)
         {
             blockReason = null;
-            if (!DirectBBEnabled())
+            if (!DirectBBEnabled() && !BloomEnabled())
                 return false;
             if (s_CachedSceneIsMenu)
                 return false;
@@ -1897,14 +1977,22 @@ namespace SHCompat
             return true;
         }
 
-        internal static void SetDirectBBActiveState(bool active, Camera cam)
+        internal static void SetDirectBBActiveState(bool directBBActive, bool bloomActive, bool bloomFusedOverlay, Camera cam)
         {
-            s_DirectBBActive = active;
-            if (active && !s_DirectBBLogged)
+            s_DirectBBActive = directBBActive;
+            s_BloomActive = bloomActive;
+            s_BloomFusedOverlayActive = bloomFusedOverlay;
+            if (directBBActive && !s_DirectBBLogged)
             {
                 s_DirectBBLogged = true;
                 Debug.Log("SHCompat.VitaPostFX: direct-to-backbuffer active on '" +
                           (cam != null ? cam.name : "?") + "' (effects=0, on-chip overlays)");
+            }
+            if (bloomActive && !s_BloomLogged)
+            {
+                s_BloomLogged = true;
+                Debug.Log("SHCompat.VitaPostFX: cheap Dual-Kawase bloom active on '" +
+                          (cam != null ? cam.name : "?") + "' (fusedOverlay=" + bloomFusedOverlay + ")");
             }
         }
 
@@ -2201,6 +2289,9 @@ namespace SHCompat
             s_BlitMaxCenteredX = 0.55f;
             s_BlitMaxCenteredY = 0.55f;
             s_DirectBBActive = false;
+            s_BloomActive = false;
+            s_BloomFusedOverlayActive = false;
+            s_HotswitchBloomActiveCount = 0;
             s_DirectBBCamera = null;
             s_DirectBBOverlay = null;
             s_DirectBBHasAnyUI = false;
@@ -2717,12 +2808,22 @@ namespace SHCompat
         bool m_HasSavedAllowHDR;
         bool m_SavedAllowHDR;
         bool m_AllowHDRCleared;
+        bool m_HasSavedBgColor;
+        Color m_SavedBgColor;
         bool m_ActiveThisFrame;
+        bool m_OverlayAnyVisible;
         int m_LastComponentCount = -1;
         int m_LastRegistryVersion = -1;
         int m_LastRefreshFrame = -1000;
         int m_LastEvaluatedFrame = -1000;
         Behaviour[] m_OtherEffects;
+        VitaBloomEffect m_BloomEffect;
+        Bloom m_MainBloom;
+        Bloom m_PunchBloom;
+        Bloom m_TerminalBloom;
+        Bloom m_TerminalRedBloom;
+        BloomHotswitch m_HotswitchBloom;
+        DepthOfField m_Dof;
 
         public static bool IsInternalOverlayCanvas(Canvas c)
         {
@@ -2736,11 +2837,19 @@ namespace SHCompat
                 m_Camera = cam;
                 m_HasSavedAllowHDR = false;
                 m_AllowHDRCleared = false;
+                m_HasSavedBgColor = false;
                 m_LastComponentCount = -1;
                 m_LastRegistryVersion = -1;
                 m_LastRefreshFrame = -1000;
                 m_LastEvaluatedFrame = -1000;
                 m_OtherEffects = null;
+                m_BloomEffect = null;
+                m_MainBloom = null;
+                m_PunchBloom = null;
+                m_TerminalBloom = null;
+                m_TerminalRedBloom = null;
+                m_HotswitchBloom = null;
+                m_Dof = null;
             }
         }
 
@@ -2773,12 +2882,33 @@ namespace SHCompat
         public void OnPostRender()
         {
             // Keep overlay canvas visibility aligned if anything toggled mid-frame.
-            if (s_OverlayCanvas != null && s_OverlayCanvasEnabled != m_ActiveThisFrame)
+            bool want = m_ActiveThisFrame && m_OverlayAnyVisible;
+            if (s_OverlayCanvas != null && s_OverlayCanvasEnabled != want)
             {
-                s_OverlayCanvasEnabled = m_ActiveThisFrame;
-                if (s_OverlayCanvas.enabled != m_ActiveThisFrame)
-                    s_OverlayCanvas.enabled = m_ActiveThisFrame;
+                s_OverlayCanvasEnabled = want;
+                if (s_OverlayCanvas.enabled != want)
+                    s_OverlayCanvas.enabled = want;
             }
+        }
+
+        VitaBloomEffect EnsureBloomEffectAttached()
+        {
+            if (m_Camera == null)
+                return null;
+            if (m_BloomEffect == null)
+            {
+                m_BloomEffect = m_Camera.GetComponent<VitaBloomEffect>();
+                if (m_BloomEffect == null)
+                    m_BloomEffect = m_Camera.gameObject.AddComponent<VitaBloomEffect>();
+                m_BloomEffect.BindSources(m_MainBloom, m_PunchBloom, m_TerminalBloom, m_TerminalRedBloom, m_HotswitchBloom, m_Dof);
+            }
+            return m_BloomEffect;
+        }
+
+        void DisableBloomEffect()
+        {
+            if (m_BloomEffect != null && m_BloomEffect.enabled)
+                m_BloomEffect.enabled = false;
         }
 
         void EvaluateAndApply(bool updateOverlayWidgets)
@@ -2795,9 +2925,49 @@ namespace SHCompat
                 RefreshEffectListIfNeeded(frame);
             m_LastEvaluatedFrame = frame;
 
+            bool camReady = m_Camera != null &&
+                            (sameFrameActive || (m_Camera.enabled && m_Camera.gameObject.activeInHierarchy && m_Camera.targetTexture == null));
+
+            // 2D menu scenes (SHMenu / PCFirst): no DirectBB overlay canvas, but enable cheap
+            // Vita menu bloom after BlitSHGUI to preserve the subtle cyan-white CRT + red glow.
+            if (VitaPostFX.IsCachedSceneMenu())
+            {
+                if (s_OverlayCanvas != null && s_OverlayCanvasEnabled)
+                {
+                    s_OverlayCanvasEnabled = false;
+                    if (s_OverlayCanvas.enabled)
+                        s_OverlayCanvas.enabled = false;
+                }
+                if (m_ActiveThisFrame || VitaPostFX.IsOverlaySuppressingEffects())
+                    RestoreFallbackState();
+                m_ActiveThisFrame = false;
+                m_OverlayAnyVisible = false;
+                m_AllowHDRCleared = false;
+
+                bool menuBloomOn = false;
+                if (camReady && VitaPostFX.BloomEnabled())
+                {
+                    VitaBloomEffect bloom = EnsureBloomEffectAttached();
+                    if (bloom != null)
+                    {
+                        bloom.Configure(true, false);
+                        if (!bloom.enabled)
+                            bloom.enabled = true;
+                        menuBloomOn = true;
+                    }
+                }
+                else
+                {
+                    DisableBloomEffect();
+                }
+
+                VitaPostFX.SetDirectBBActiveState(false, menuBloomOn, false, m_Camera);
+                VitaPostFX.SyncCustomProjectionMatrix(true);
+                return;
+            }
+
             string blockReason = null;
-            if (m_Camera == null ||
-                (!sameFrameActive && (!m_Camera.enabled || !m_Camera.gameObject.activeInHierarchy || m_Camera.targetTexture != null)) ||
+            if (!camReady ||
                 !EnsureOverlayAssets() ||
                 !VitaPostFX.IsDirectBBOverlayReadyForScene(out blockReason))
             {
@@ -2837,14 +3007,46 @@ namespace SHCompat
                 }
             }
 
-            // Enter / stay in direct-to-backbuffer mode (effects == 0, allowHDR == false).
+            bool useBloom = VitaPostFX.BloomEnabled();
             if (!m_HasSavedAllowHDR)
             {
                 m_SavedAllowHDR = m_Camera.allowHDR;
                 m_HasSavedAllowHDR = true;
                 m_AllowHDRCleared = !m_SavedAllowHDR;
             }
-            if (!m_AllowHDRCleared)
+
+            if (useBloom)
+            {
+                // On PS Vita, StandardCamera renders into LDR RGBA8 sceneRT with HDR packed in .a
+                // (allowHDR = false). On PC D3D11, keep saved allowHDR (FP16) so BrightPassFilter2
+                // sees real DXBC HDR values above (1.87, 1.017, 1.017).
+                if (VitaPostFX.IsVitaTarget())
+                {
+                    if (!m_AllowHDRCleared)
+                    {
+                        if (m_Camera.allowHDR)
+                            m_Camera.allowHDR = false;
+                        m_AllowHDRCleared = true;
+                    }
+                    if (m_Camera.clearFlags == CameraClearFlags.SolidColor && m_Camera.backgroundColor.a > 0.001f)
+                    {
+                        if (!m_HasSavedBgColor)
+                        {
+                            m_SavedBgColor = m_Camera.backgroundColor;
+                            m_HasSavedBgColor = true;
+                        }
+                        Color bg = m_Camera.backgroundColor;
+                        bg.a = 0f;
+                        m_Camera.backgroundColor = bg;
+                    }
+                }
+                else if (m_Camera.allowHDR != m_SavedAllowHDR)
+                {
+                    m_Camera.allowHDR = m_SavedAllowHDR;
+                    m_AllowHDRCleared = false;
+                }
+            }
+            else if (!m_AllowHDRCleared)
             {
                 if (m_Camera.allowHDR)
                     m_Camera.allowHDR = false;
@@ -2873,15 +3075,38 @@ namespace SHCompat
                     blit.enabled = false;
             }
 
+            bool bloomActiveNow = false;
+            if (useBloom)
+            {
+                VitaBloomEffect bloom = EnsureBloomEffectAttached();
+                if (bloom != null)
+                {
+                    bloom.Configure(false, true);
+                    if (!bloom.enabled)
+                        bloom.enabled = true;
+                    bloomActiveNow = true;
+                }
+            }
+            else
+            {
+                DisableBloomEffect();
+            }
+
+            bool directBBNow = !bloomActiveNow;
             m_ActiveThisFrame = true;
-            VitaPostFX.SetDirectBBActiveState(true, m_Camera);
-            VitaPostFX.SyncCustomProjectionMatrix(VitaPostFX.ShouldCustomProjRenderIntoTexture(m_ActiveThisFrame, m_Camera));
+            VitaPostFX.SetDirectBBActiveState(directBBNow, bloomActiveNow, bloomActiveNow, m_Camera);
+            // CRITICAL: when VitaBloomEffect is enabled, StandardCamera renders into sceneRT
+            // (intoTexture = true); when SUPERHOT_VITA_BLOOM=0, DirectBB renders straight to the
+            // hardware backbuffer (intoTexture = false on Vita). Keeping directBBNow in sync
+            // guarantees held weapons (_CustomProjectionMatrix) never flip upside-down.
+            VitaPostFX.SyncCustomProjectionMatrix(VitaPostFX.ShouldCustomProjRenderIntoTexture(directBBNow, m_Camera));
             if (updateOverlayWidgets)
                 VitaPostFX.DiagRecordDirectBBFrame(true, null);
 
+            bool fuseInBloomComposite = bloomActiveNow && VitaPostFX.IsVitaTarget();
             if (updateOverlayWidgets)
-                UpdateOverlayWidgets();
-            else if (s_OverlayCanvas != null && !s_OverlayCanvasEnabled)
+                UpdateOverlayWidgets(fuseInBloomComposite);
+            else if (s_OverlayCanvas != null && m_OverlayAnyVisible && !s_OverlayCanvasEnabled)
             {
                 s_OverlayCanvasEnabled = true;
                 if (!s_OverlayCanvas.enabled)
@@ -2889,7 +3114,7 @@ namespace SHCompat
             }
         }
 
-        void UpdateOverlayWidgets()
+        void UpdateOverlayWidgets(bool fuseInBloomComposite)
         {
             if (s_OverlayCanvas == null)
                 return;
@@ -2925,7 +3150,8 @@ namespace SHCompat
             }
 
             float vigPower = Mathf.Clamp01(VitaPostFX.GetVignettePower());
-            bool drawVig = vigPower > 0.005f;
+            // On Vita with bloom active, analytical vignette is fused into vita-bloom-composite.frag.cg.
+            bool drawVig = !fuseInBloomComposite && vigPower > 0.005f;
             if (s_VignetteImage != null)
             {
                 if (s_VigImgEnabled != drawVig)
@@ -2994,7 +3220,7 @@ namespace SHCompat
 
             // Standard Gradient Color Correction (Sciemnianie) full-screen darken overlay.
             float gradAlpha = Mathf.Clamp01(VitaPostFX.GetGradCCPower() * Mathf.Clamp01(VitaPostFX.GetGradCCFullScreenPower()));
-            bool drawGradCC = gradAlpha > 0.005f;
+            bool drawGradCC = !fuseInBloomComposite && gradAlpha > 0.005f;
             if (s_GradCCImage != null)
             {
                 if (s_GradCCImgEnabled != drawGradCC)
@@ -3011,7 +3237,9 @@ namespace SHCompat
 
             // Pre-GUI XULM/postprocess/Fade (NaiwnyFadePrzedGui): exact lerp(dst, _Color, saturate(_Power)).
             float preFadeAlpha = Mathf.Clamp01(VitaPostFX.GetPreGuiFadePower());
-            bool drawPreFade = preFadeAlpha > 0.002f;
+            Color preFadeColor = VitaPostFX.GetPreGuiFadeColor();
+            bool preFadeIsBlack = preFadeColor.r <= 0.01f && preFadeColor.g <= 0.01f && preFadeColor.b <= 0.01f;
+            bool drawPreFade = preFadeAlpha > 0.002f && !(fuseInBloomComposite && preFadeIsBlack);
             if (s_PreGuiFadeImage != null)
             {
                 if (s_PreFadeImgEnabled != drawPreFade)
@@ -3021,8 +3249,7 @@ namespace SHCompat
                 }
                 if (drawPreFade)
                 {
-                    Color fc = VitaPostFX.GetPreGuiFadeColor();
-                    Color targetCol = new Color(fc.r, fc.g, fc.b, preFadeAlpha);
+                    Color targetCol = new Color(preFadeColor.r, preFadeColor.g, preFadeColor.b, preFadeAlpha);
                     if (Math.Abs(targetCol.r - s_LastPreFadeColor.r) > 0.002f ||
                         Math.Abs(targetCol.g - s_LastPreFadeColor.g) > 0.002f ||
                         Math.Abs(targetCol.b - s_LastPreFadeColor.b) > 0.002f ||
@@ -3085,6 +3312,7 @@ namespace SHCompat
             }
 
             bool anyVisible = drawVig || drawSubDown || drawSubUp || drawGradCC || drawPreFade || drawMenu || drawPostFade;
+            m_OverlayAnyVisible = anyVisible;
             if (s_OverlayCanvasEnabled != anyVisible)
             {
                 s_OverlayCanvasEnabled = anyVisible;
@@ -3140,17 +3368,19 @@ namespace SHCompat
 
         void ExitDirectBB()
         {
+            DisableBloomEffect();
             if (s_OverlayCanvas != null && s_OverlayCanvasEnabled)
             {
                 s_OverlayCanvasEnabled = false;
                 if (s_OverlayCanvas.enabled)
                     s_OverlayCanvas.enabled = false;
             }
-            if (m_ActiveThisFrame || VitaPostFX.IsDirectBBActive())
+            if (m_ActiveThisFrame || VitaPostFX.IsOverlaySuppressingEffects())
                 RestoreFallbackState();
             m_ActiveThisFrame = false;
+            m_OverlayAnyVisible = false;
             m_AllowHDRCleared = false;
-            VitaPostFX.SetDirectBBActiveState(false, m_Camera);
+            VitaPostFX.SetDirectBBActiveState(false, false, false, m_Camera);
             VitaPostFX.SyncCustomProjectionMatrix(true);
         }
 
@@ -3158,6 +3388,11 @@ namespace SHCompat
         {
             if (m_Camera != null && m_HasSavedAllowHDR && m_Camera.allowHDR != m_SavedAllowHDR)
                 m_Camera.allowHDR = m_SavedAllowHDR;
+            if (m_Camera != null && m_HasSavedBgColor)
+            {
+                m_Camera.backgroundColor = m_SavedBgColor;
+                m_HasSavedBgColor = false;
+            }
 
             Behaviour vig = VitaPostFX.GetVignetteBehaviour();
             if (vig != null)
@@ -3267,17 +3502,62 @@ namespace SHCompat
             }
             VitaPostFX.BindDirectBBCameraEffects(primaryVig, primarySub, primaryGrad, preGuiFade, postGuiFade, primaryBlit);
 
+            m_MainBloom = null;
+            m_PunchBloom = null;
+            m_TerminalBloom = null;
+            m_TerminalRedBloom = null;
+            m_HotswitchBloom = null;
+            m_Dof = null;
+
             var others = new List<Behaviour>(all.Length);
             for (int i = 0; i < all.Length; i++)
             {
                 MonoBehaviour mb = all[i];
-                if (mb == null || mb == this || mb == primaryVig || mb == primarySub ||
+                if (mb == null)
+                    continue;
+                Bloom bl = mb as Bloom;
+                if (bl != null)
+                {
+                    string bn = bl.name ?? "";
+                    if (bn.IndexOf("MainBloom", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (m_MainBloom == null) m_MainBloom = bl;
+                    }
+                    else if (bn.IndexOf("PunchBloom", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (m_PunchBloom == null) m_PunchBloom = bl;
+                    }
+                    else if (bn.IndexOf("TerminalRedBloom", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (m_TerminalRedBloom == null) m_TerminalRedBloom = bl;
+                    }
+                    else if (bn.IndexOf("TerminalBloom", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        if (m_TerminalBloom == null) m_TerminalBloom = bl;
+                    }
+                    else if (m_MainBloom == null)
+                    {
+                        m_MainBloom = bl;
+                    }
+                }
+                else if (m_HotswitchBloom == null && mb is BloomHotswitch)
+                {
+                    m_HotswitchBloom = (BloomHotswitch)mb;
+                }
+                else if (m_Dof == null && mb is DepthOfField)
+                {
+                    m_Dof = (DepthOfField)mb;
+                }
+
+                if (mb == this || mb is VitaBloomEffect || mb == primaryVig || mb == primarySub ||
                     mb == primaryGrad || mb == preGuiFade || mb == postGuiFade || mb == primaryBlit)
                     continue;
                 if (HasOnRenderImageMethod(mb.GetType()))
                     others.Add(mb);
             }
             m_OtherEffects = others.ToArray();
+            if (m_BloomEffect != null)
+                m_BloomEffect.BindSources(m_MainBloom, m_PunchBloom, m_TerminalBloom, m_TerminalRedBloom, m_HotswitchBloom, m_Dof);
         }
 
         static bool HasOnRenderImageMethod(Type type)
@@ -3444,6 +3724,345 @@ namespace SHCompat
             img.color = Color.white;
             img.enabled = false;
             return img;
+        }
+    }
+
+    // Ultra-cheap Dual-Kawase bloom attached to StandardCamera when VitaPostFX.BloomEnabled().
+    // Uses 2 tiny persistent RTs (quarter 240x136 + eighth 120x68, ~163 KB total CDRAM on Vita,
+    // reusing bloomQ for the tent upsample pass) and 4 lightweight blits:
+    //   - On PS Vita: down0 (HDR-in-alpha 3D or soft-knee RGB + red boost SHMenu) -> down1 -> up
+    //     -> composite (fused scene + bloom*intensity + analytical radial vignette + darken/fade).
+    //   - On PC D3D11 (SUPERHOT_VITA_POSTFX=1): runs the matching quarter/eighth-res budget with
+    //     SUPERHOT's shipped DXBC passes (BrightPassFilter2 -> BlurAndFlares -> BlendForBloom) so
+    //     headless PC verification captures real bloom and exercises the exact RT/projection lifecycle.
+    public sealed class VitaBloomEffect : MonoBehaviour
+    {
+        static int s_ThreshholdId;
+        static int s_TintColorId;
+        static int s_SaturationId;
+        static int s_OffsetsId;
+        static int s_LowRezId;
+        static int s_RedOnlyId;
+        static int s_ColorBufferId;
+        static int s_IntensityId;
+
+        Bloom m_MainBloom;
+        Bloom m_PunchBloom;
+        Bloom m_TerminalBloom;
+        Bloom m_TerminalRedBloom;
+        BloomHotswitch m_HotswitchBloom;
+        DepthOfField m_Dof;
+
+        bool m_MenuMode;
+        bool m_FusedOverlay;
+
+        Material m_BlurMat;
+        Material m_CompositeMat;
+        Material m_BrightMat;
+        Material m_BlendMat;
+        bool m_MaterialsInitialized;
+
+        RenderTexture m_BloomQ;
+        RenderTexture m_BloomE;
+        int m_CachedSrcW;
+        int m_CachedSrcH;
+        RenderTextureFormat m_CachedFormat;
+
+        static void EnsurePropIds()
+        {
+            if (s_ThreshholdId != 0)
+                return;
+            s_ThreshholdId = Shader.PropertyToID("_Threshhold");
+            s_TintColorId = Shader.PropertyToID("_TintColor");
+            s_SaturationId = Shader.PropertyToID("_Saturation");
+            s_OffsetsId = Shader.PropertyToID("_Offsets");
+            s_LowRezId = Shader.PropertyToID("_LowRez");
+            s_RedOnlyId = Shader.PropertyToID("_RedOnly");
+            s_ColorBufferId = Shader.PropertyToID("_ColorBuffer");
+            s_IntensityId = Shader.PropertyToID("_Intensity");
+        }
+
+        public void BindSources(
+            Bloom mainBloom,
+            Bloom punchBloom,
+            Bloom terminalBloom,
+            Bloom terminalRedBloom,
+            BloomHotswitch hotswitchBloom,
+            DepthOfField dof)
+        {
+            m_MainBloom = mainBloom;
+            m_PunchBloom = punchBloom;
+            m_TerminalBloom = terminalBloom;
+            m_TerminalRedBloom = terminalRedBloom;
+            m_HotswitchBloom = hotswitchBloom;
+            m_Dof = dof;
+        }
+
+        public void Configure(bool menuMode, bool fusedOverlay)
+        {
+            m_MenuMode = menuMode;
+            m_FusedOverlay = fusedOverlay;
+        }
+
+        void OnDisable()
+        {
+            ReleaseRTs();
+        }
+
+        void OnDestroy()
+        {
+            ReleaseRTs();
+            DestroyMat(ref m_BlurMat);
+            DestroyMat(ref m_CompositeMat);
+            DestroyMat(ref m_BrightMat);
+            DestroyMat(ref m_BlendMat);
+            m_MaterialsInitialized = false;
+        }
+
+        static void DestroyMat(ref Material m)
+        {
+            if (m != null)
+            {
+                UnityEngine.Object.DestroyImmediate(m);
+                m = null;
+            }
+        }
+
+        void ReleaseRTs()
+        {
+            if (m_BloomQ != null)
+            {
+                m_BloomQ.Release();
+                UnityEngine.Object.DestroyImmediate(m_BloomQ);
+                m_BloomQ = null;
+            }
+            if (m_BloomE != null)
+            {
+                m_BloomE.Release();
+                UnityEngine.Object.DestroyImmediate(m_BloomE);
+                m_BloomE = null;
+            }
+            m_CachedSrcW = 0;
+            m_CachedSrcH = 0;
+        }
+
+        bool EnsureMaterials()
+        {
+            if (m_MaterialsInitialized)
+                return VitaPostFX.IsVitaTarget()
+                    ? (m_BlurMat != null && m_CompositeMat != null)
+                    : (m_BrightMat != null && m_BlurMat != null && m_BlendMat != null);
+
+            m_MaterialsInitialized = true;
+            EnsurePropIds();
+
+            Shader blurSh = (m_MainBloom != null && m_MainBloom.blurAndFlaresShader != null)
+                ? m_MainBloom.blurAndFlaresShader
+                : Shader.Find("Hidden/BlurAndFlares");
+            if (blurSh != null)
+            {
+                m_BlurMat = new Material(blurSh);
+                m_BlurMat.name = "VitaBloomBlur";
+                m_BlurMat.hideFlags = HideFlags.HideAndDontSave;
+            }
+
+            if (VitaPostFX.IsVitaTarget())
+            {
+                Shader compSh = (m_Dof != null && m_Dof.dofHdrShader != null)
+                    ? m_Dof.dofHdrShader
+                    : Shader.Find("Hidden/Dof/DepthOfFieldHdr");
+                if (compSh != null)
+                {
+                    m_CompositeMat = new Material(compSh);
+                    m_CompositeMat.name = "VitaBloomComposite";
+                    m_CompositeMat.hideFlags = HideFlags.HideAndDontSave;
+                }
+                return m_BlurMat != null && m_CompositeMat != null;
+            }
+
+            Shader brightSh = (m_MainBloom != null && m_MainBloom.brightPassFilterShader != null)
+                ? m_MainBloom.brightPassFilterShader
+                : Shader.Find("Hidden/BrightPassFilter2");
+            if (brightSh != null)
+            {
+                m_BrightMat = new Material(brightSh);
+                m_BrightMat.name = "VitaBloomBrightPC";
+                m_BrightMat.hideFlags = HideFlags.HideAndDontSave;
+            }
+
+            Shader blendSh = (m_MainBloom != null && m_MainBloom.screenBlendShader != null)
+                ? m_MainBloom.screenBlendShader
+                : Shader.Find("Hidden/BlendForBloom");
+            if (blendSh != null)
+            {
+                m_BlendMat = new Material(blendSh);
+                m_BlendMat.name = "VitaBloomBlendPC";
+                m_BlendMat.hideFlags = HideFlags.HideAndDontSave;
+            }
+
+            return m_BrightMat != null && m_BlurMat != null && m_BlendMat != null;
+        }
+
+        bool EnsureRTs(RenderTexture src)
+        {
+            int sw = src.width;
+            int sh = src.height;
+            RenderTextureFormat fmt = VitaPostFX.IsVitaTarget() ? RenderTextureFormat.ARGB32 : src.format;
+            if (m_BloomQ != null && m_BloomE != null &&
+                sw == m_CachedSrcW && sh == m_CachedSrcH && fmt == m_CachedFormat)
+                return true;
+
+            ReleaseRTs();
+            int qw = Math.Max(4, sw / 4);
+            int qh = Math.Max(4, sh / 4);
+            int ew = Math.Max(4, sw / 8);
+            int eh = Math.Max(4, sh / 8);
+
+            m_BloomQ = new RenderTexture(qw, qh, 0, fmt);
+            m_BloomQ.name = "VitaBloomQ";
+            m_BloomQ.filterMode = FilterMode.Bilinear;
+            m_BloomQ.wrapMode = TextureWrapMode.Clamp;
+            m_BloomQ.hideFlags = HideFlags.HideAndDontSave;
+            m_BloomQ.Create();
+
+            m_BloomE = new RenderTexture(ew, eh, 0, fmt);
+            m_BloomE.name = "VitaBloomE";
+            m_BloomE.filterMode = FilterMode.Bilinear;
+            m_BloomE.wrapMode = TextureWrapMode.Clamp;
+            m_BloomE.hideFlags = HideFlags.HideAndDontSave;
+            m_BloomE.Create();
+
+            m_CachedSrcW = sw;
+            m_CachedSrcH = sh;
+            m_CachedFormat = fmt;
+            return m_BloomQ != null && m_BloomE != null;
+        }
+
+        float ComputeIntensity()
+        {
+            if (m_MenuMode)
+            {
+                float tb = (m_TerminalBloom != null && m_TerminalBloom.bloomIntensity > 0.01f)
+                    ? m_TerminalBloom.bloomIntensity
+                    : 0.35f;
+                return Mathf.Clamp(tb * 0.80f, 0.15f, 0.65f);
+            }
+
+            float intensity = (m_MainBloom != null && m_MainBloom.bloomIntensity > 0.001f)
+                ? m_MainBloom.bloomIntensity
+                : 0.40f;
+            if (m_PunchBloom != null && m_PunchBloom.bloomIntensity > 0.001f)
+                intensity += m_PunchBloom.bloomIntensity * 0.75f;
+            if (m_HotswitchBloom != null && VitaPostFX.IsHotswitchBloomActive())
+                intensity += m_HotswitchBloom.bloomIntensity * Mathf.Clamp01(m_HotswitchBloom.power) * 0.65f;
+            return Mathf.Clamp(intensity, 0.0f, 2.0f);
+        }
+
+        public void OnRenderImage(RenderTexture source, RenderTexture destination)
+        {
+            if (source == null || !VitaPostFX.BloomEnabled() || !EnsureMaterials() || !EnsureRTs(source))
+            {
+                Graphics.Blit(source, destination);
+                return;
+            }
+
+            float intensity = ComputeIntensity();
+            if (VitaPostFX.IsVitaTarget())
+            {
+                RenderVitaKawase(source, destination, intensity);
+            }
+            else
+            {
+                RenderPcEquivalent(source, destination, intensity);
+            }
+        }
+
+        void RenderVitaKawase(RenderTexture source, RenderTexture destination, float intensity)
+        {
+            // Pass 1: 960x544 -> 240x136 (vita-bloom-down0.frag.cg via Hidden/BlurAndFlares pass 2).
+            if (m_MenuMode)
+            {
+                m_BlurMat.SetFloat(s_SaturationId, 1.0f);
+                m_BlurMat.SetVector(s_ThreshholdId, new Vector4(0.05f, 0.05f, 0.05f, 0.08f));
+                m_BlurMat.SetVector(s_TintColorId, new Vector4(1.60f, 0.95f, 0.0f, 0.0f));
+            }
+            else
+            {
+                m_BlurMat.SetFloat(s_SaturationId, 0.0f);
+            }
+            Graphics.Blit(source, m_BloomQ, m_BlurMat, 2);
+
+            // Pass 2: 240x136 -> 120x68 (vita-bloom-down1.frag.cg via Hidden/BlurAndFlares pass 3).
+            // Keep diagonal tap spacing <= 1.75 texels so bilinear 2x2 footprints fully overlap
+            // with zero vertical striping on sharp 1px SHMenu text.
+            m_BlurMat.SetVector(s_OffsetsId, m_MenuMode
+                ? new Vector4(1.75f, 1.15f, 0.0f, 0.0f)
+                : new Vector4(1.50f, 1.50f, 0.0f, 0.0f));
+            Graphics.Blit(m_BloomQ, m_BloomE, m_BlurMat, 3);
+
+            // Pass 3: 120x68 -> 240x136 reusing bloomQ (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
+            float upRx = m_MenuMode ? 1.00f : 0.85f;
+            float upRy = m_MenuMode ? 0.75f : 0.85f;
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(upRx / (float)m_BloomE.width, upRy / (float)m_BloomE.height, 0.0f, 0.0f));
+            Graphics.Blit(m_BloomE, m_BloomQ, m_BlurMat, 4);
+
+            // Pass 4: 960x544 -> backbuffer (vita-bloom-composite.frag.cg via Hidden/Dof/DepthOfFieldHdr pass 12).
+            float vigPower = m_FusedOverlay ? Mathf.Clamp01(VitaPostFX.GetVignettePower()) : 0.0f;
+            float gradDark = m_FusedOverlay
+                ? Mathf.Clamp01(VitaPostFX.GetGradCCPower() * Mathf.Clamp01(VitaPostFX.GetGradCCFullScreenPower()))
+                : 0.0f;
+            float blackFade = 0.0f;
+            if (m_FusedOverlay)
+            {
+                float pfa = Mathf.Clamp01(VitaPostFX.GetPreGuiFadePower());
+                Color pfc = VitaPostFX.GetPreGuiFadeColor();
+                if (pfa > 0.002f && pfc.r <= 0.01f && pfc.g <= 0.01f && pfc.b <= 0.01f)
+                    blackFade = pfa;
+            }
+            // LDR [0,1] packed bloom needs ~2.2x composite gain in 3D (1.6x in SHMenu) to match
+            // stock PC's FP16 HDR excess + 2-octave accumulated blur energy.
+            float compIntensity = intensity * (m_MenuMode ? 1.6f : 2.2f);
+            m_CompositeMat.SetTexture(s_LowRezId, m_BloomQ);
+            m_CompositeMat.SetVector(s_OffsetsId, new Vector4(compIntensity, vigPower, gradDark, blackFade));
+            Graphics.Blit(source, destination, m_CompositeMat, 12);
+        }
+
+        void RenderPcEquivalent(RenderTexture source, RenderTexture destination, float intensity)
+        {
+            // Quarter-res bright-pass filter using stock MainBloom threshold ratio (1.87, 1.017, 1.017)
+            // in 3D scenes, or near-zero CRT threshold in SHMenu (matching TerminalBloom).
+            if (m_MenuMode)
+            {
+                m_BrightMat.SetVector(s_ThreshholdId, new Vector4(0.04f, 0.04f, 0.04f, 1.0f));
+                m_BrightMat.SetVector(s_RedOnlyId, Vector4.zero);
+            }
+            else
+            {
+                float thr = (m_MainBloom != null && m_MainBloom.bloomThreshold > 0.01f)
+                    ? m_MainBloom.bloomThreshold
+                    : 1.87f;
+                Color tc = (m_MainBloom != null)
+                    ? m_MainBloom.bloomThresholdColor
+                    : new Color(1.0f, 0.544f, 0.544f, 1.0f);
+                m_BrightMat.SetVector(s_ThreshholdId, new Vector4(thr * tc.r * 0.85f, thr * tc.g * 0.85f, thr * tc.b * 0.85f, 1.0f));
+                m_BrightMat.SetVector(s_RedOnlyId, Vector4.zero);
+            }
+            Graphics.Blit(source, m_BloomQ, m_BrightMat, 1);
+
+            // Quarter -> eighth horizontal blur + eighth -> quarter vertical blur (reuses bloomQ).
+            // Keep 5-tap Gaussian offset <= 1.8 texels so sharp 1px text never echoes into bands.
+            float spreadX = m_MenuMode ? 1.35f : 1.80f;
+            float spreadY = m_MenuMode ? 1.05f : 1.80f;
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(spreadX / (float)m_BloomQ.width, 0.0f, 0.0f, 0.0f));
+            Graphics.Blit(m_BloomQ, m_BloomE, m_BlurMat, 4);
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(0.0f, spreadY / (float)m_BloomE.height, 0.0f, 0.0f));
+            Graphics.Blit(m_BloomE, m_BloomQ, m_BlurMat, 4);
+
+            // Additive composite onto destination (compensates for BrightPassFilter2's 0.574 544p
+            // height factor and single-octave vs stock 2-octave accumulated blur).
+            m_BlendMat.SetFloat(s_IntensityId, intensity * (m_MenuMode ? 3.2f : 3.0f));
+            m_BlendMat.SetTexture(s_ColorBufferId, source);
+            Graphics.Blit(m_BloomQ, destination, m_BlendMat, 1);
         }
     }
 }

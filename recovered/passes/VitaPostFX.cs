@@ -119,6 +119,8 @@ static class VitaPostFX
             sites += PatchMonitorCapture(module, compatType, enabledRef, setEnabledRef, blitRef, changed, log, errors);
             sites += PatchSHGUIPrint(module, compatType, changed, log, errors);
             sites += PatchGlobalShaderValueControl(module, compatType, enabledRef, changed, log, errors);
+            sites += PatchAsciiTextFontFilter(module, compatType, changed, log, errors);
+            sites += PatchCameraEffectsBloomTracking(module, compatType, coreRef, changed, log, errors);
             sites += PatchShadowBudget(module, compatType, changed, log, errors);
             sites += PatchCustomProjectionMatrix(module, compatType, coreRef, changed, log, errors);
         }
@@ -964,6 +966,88 @@ static class VitaPostFX
 
         changed.Add(print);
         log.Add("VitaPostFX: added unchanged-frame deduplication to SHGUI.Print()");
+        return 1;
+    }
+
+    static int PatchAsciiTextFontFilter(
+        ModuleDefinition module,
+        TypeReference compatType,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        int sites = 0;
+        var onAsciiInitRef = new MethodReference("OnAsciiMaterialInit", module.TypeSystem.Void, compatType) { HasThis = false };
+
+        TypeDefinition ascii = module.GetType("AsciiText");
+        MethodDefinition matInit = ascii != null
+            ? ascii.Methods.SingleOrDefault(m => m.Name == "MaterialInit" && m.HasBody && m.Parameters.Count == 0 && !m.IsStatic)
+            : null;
+        if (matInit == null)
+        {
+            errors.Add("VitaPostFX: AsciiText.MaterialInit() not found");
+        }
+        else if (!HasCompatCallTo(matInit, "OnAsciiMaterialInit"))
+        {
+            AppendStaticCallBeforeAllRets(matInit, onAsciiInitRef);
+            changed.Add(matInit);
+            sites++;
+            log.Add("VitaPostFX: hooked AsciiText.MaterialInit() font filter mode sync");
+        }
+
+        TypeDefinition gsvc = module.GetType("GlobalShaderValueControl");
+        MethodDefinition initMenu = gsvc != null
+            ? gsvc.Methods.SingleOrDefault(m => m.Name == "InitMenuTexture" && m.HasBody && m.Parameters.Count == 0 && !m.IsStatic)
+            : null;
+        if (initMenu == null)
+        {
+            errors.Add("VitaPostFX: GlobalShaderValueControl.InitMenuTexture() not found");
+        }
+        else if (!HasCompatCallTo(initMenu, "OnAsciiMaterialInit"))
+        {
+            AppendStaticCallBeforeAllRets(initMenu, onAsciiInitRef);
+            changed.Add(initMenu);
+            sites++;
+            log.Add("VitaPostFX: hooked GlobalShaderValueControl.InitMenuTexture() font filter mode sync");
+        }
+
+        return sites;
+    }
+
+    static int PatchCameraEffectsBloomTracking(
+        ModuleDefinition module,
+        TypeReference compatType,
+        AssemblyNameReference coreRef,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        TypeDefinition cem = module.GetType("Utilities.CameraEffects.CameraEffectsManager");
+        MethodDefinition setActive = cem != null
+            ? cem.Methods.SingleOrDefault(
+                m => m.Name == "SetActive" && m.HasBody && m.Parameters.Count == 3 && !m.IsStatic)
+            : null;
+        if (setActive == null)
+        {
+            errors.Add("VitaPostFX: CameraEffectsManager.SetActive() not found");
+            return 0;
+        }
+        if (HasCompatCallTo(setActive, "OnCameraEffectSetActive"))
+            return 0;
+
+        var monoBehaviourType = new TypeReference("UnityEngine", "MonoBehaviour", module, coreRef);
+        var notifyRef = new MethodReference("OnCameraEffectSetActive", module.TypeSystem.Void, compatType) { HasThis = false };
+        notifyRef.Parameters.Add(new ParameterDefinition(monoBehaviourType));
+        notifyRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+        Repairs.Cleanup.LongBranches(setActive.Body);
+        ILProcessor il = setActive.Body.GetILProcessor();
+        Instruction first = setActive.Body.Instructions[0];
+        il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+        il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
+        il.InsertBefore(first, il.Create(OpCodes.Call, notifyRef));
+        changed.Add(setActive);
+        log.Add("VitaPostFX: hooked CameraEffectsManager.SetActive() for Vita bloom boost tracking");
         return 1;
     }
 

@@ -26,5 +26,5 @@ half4 main(half4 wnormal : TEXCOORD0,
     half3 col = vbase.xyz + focus_add +
                 half3(0.05, 0.14, 0.19) * rim +
                 half3(0.68, 0.86, 0.96) * spec;
-    return half4(saturate(col), half(1.0));
+    return half4(saturate(col), half(0.0));
 }

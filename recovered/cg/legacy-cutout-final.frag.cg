@@ -63,5 +63,5 @@ half4 main(float2 uv0 : TEXCOORD0,
     half3 amb = max(sh.xyz, half3(0.35, 0.36, 0.38) + half3(0.23, 0.23, 0.24) * hemi);
     half3 shade = lcol * (ndl * half(0.55)) + amb;
 #endif
-    return half4(tex.rgb * shade, half(1.0));
+    return half4(tex.rgb * shade, half(0.0));
 }
