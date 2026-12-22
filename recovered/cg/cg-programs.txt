@@ -35,7 +35,7 @@ program	XULM/postprocess/mosaic	0	-	blit.vert.cg	post-mosaic.frag.cg
 program	XULM/postprocess/mosaic Static	0	-	blit.vert.cg	post-static.frag.cg
 program	XULM/postprocess/Static	0	-	blit.vert.cg	post-static.frag.cg
 program	XULM/postprocess/redPunchEffect	0	-	blit.vert.cg	post-red-effect.frag.cg
-program	XULM/postprocess/postReplayEffect	0	-	blit.vert.cg	post-red-effect.frag.cg
+program	XULM/postprocess/postReplayEffect	0	-	blit.vert.cg	post-replay-effect.frag.cg
 program	XULM/postprocess/redEnding	0	-	blit.vert.cg	post-red-effect.frag.cg
 program	XULM/postprocess/RealRedEnding	0	-	blit.vert.cg	post-red-effect.frag.cg
 program	XULM/postprocess/postDywanyEffect	0	-	blit.vert.cg	post-red-effect.frag.cg

@@ -379,6 +379,16 @@ class CgProgramsTests(unittest.TestCase):
             self.assertIn(f"{sh}\t", manifest_text)
         self.assertGreaterEqual(manifest_text.count("blend_alpha=Zero:One"), 6)
 
+    def test_post_replay_effect_program_covers_mosaic_gradient_and_red_boost(self):
+        entries, _files = _parse_manifest(MANIFEST)
+        replay_p0 = [fs for sh, pa, _kws, _vs, fs in entries
+                     if sh == "XULM/postprocess/postReplayEffect" and pa == 0]
+        self.assertEqual(replay_p0, ["post-replay-effect.frag.cg"])
+        src = (CG_DIR / "post-replay-effect.frag.cg").read_text(encoding="utf-8")
+        for sym in ("_MainTex", "_GradientMap", "_GradientMapPower", "_FactorX", "_FactorY",
+                    "_RedPower", "_EnemyRedPower", "_GlobalPower"):
+            self.assertIn(sym, src)
+
     def test_pack_py_validates_manifest_and_digest(self):
         pack = _find_radical_pack_module()
         if pack is None:

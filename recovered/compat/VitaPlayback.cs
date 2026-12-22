@@ -49,7 +49,6 @@ namespace SHCompat
         static int boneIdx;
         static bool warmedAnyInPass;
         static SHMimicObject building;
-        static SHMimicObject preppingTimeline;
         static int cleanupFrame = -1;
         static int cleanupSlot;
 
@@ -90,11 +89,101 @@ namespace SHCompat
             }
         }
 
+        static void ResetMaterialInstanceToDefaults(RendererWrapper rw)
+        {
+            var mats = rw.materials;
+            if (mats == null)
+                return;
+            for (int i = 0; i < mats.Length; ++i)
+            {
+                var mw = mats[i];
+                if (mw == null || mw.MaterialInstance == null || mw.MaterialDefinition == null)
+                    continue;
+                var customProps = mw.MaterialDefinition.GetCustomProperties();
+                if (customProps != null)
+                {
+                    for (int j = 0; j < customProps.Count; ++j)
+                    {
+                        var cp = customProps[j];
+                        if (cp == null || cp.DefaultValue == null)
+                            continue;
+                        switch (cp.Type)
+                        {
+                            case MaterialDefinition.MaterialPropertyType.Float:
+                                mw.SetFloat(cp.ID, cp.DefaultValue.GetFloat());
+                                break;
+                            case MaterialDefinition.MaterialPropertyType.Color:
+                                mw.SetColor(cp.ID, cp.DefaultValue.GetColor());
+                                break;
+                            case MaterialDefinition.MaterialPropertyType.Vector:
+                                mw.SetVector(cp.ID, cp.DefaultValue.GetVector());
+                                break;
+                            case MaterialDefinition.MaterialPropertyType.Matrix:
+                                mw.SetMatrix(cp.ID, cp.DefaultValue.GetMatrix());
+                                break;
+                        }
+                    }
+                }
+            }
+            var recProps = rw.RecordableProperties;
+            if (recProps != null)
+            {
+                for (int i = 0; i < recProps.Count; ++i)
+                {
+                    var rp = recProps[i];
+                    if (rp.MaterialIndex < 0 || rp.MaterialIndex >= mats.Length)
+                        continue;
+                    var mw = mats[rp.MaterialIndex];
+                    if (mw == null || mw.MaterialInstance == null || mw.MaterialDefinition == null)
+                        continue;
+                    var src = mw.MaterialDefinition.Material;
+                    if (src == null || !src.HasProperty(rp.ID))
+                        continue;
+                    switch (rp.Type)
+                    {
+                        case MaterialDefinition.MaterialPropertyType.Float:
+                            mw.SetFloat(rp.ID, src.GetFloat(rp.ID));
+                            break;
+                        case MaterialDefinition.MaterialPropertyType.Color:
+                            mw.SetColor(rp.ID, src.GetColor(rp.ID));
+                            break;
+                        case MaterialDefinition.MaterialPropertyType.Vector:
+                            mw.SetVector(rp.ID, src.GetVector(rp.ID));
+                            break;
+                        case MaterialDefinition.MaterialPropertyType.Texture:
+                            mw.SetTexture(rp.ID, src.GetTexture(rp.ID));
+                            break;
+                        case MaterialDefinition.MaterialPropertyType.Matrix:
+                            mw.SetMatrix(rp.ID, src.GetMatrix(rp.ID));
+                            break;
+                    }
+                }
+            }
+        }
+
         public static bool SkipMimicWrapperDisable(RendererWrapper rw)
         {
             if (releasingMimicWrappers || rw == null || mimicWrapperIds.Count == 0)
                 return false;
-            return mimicWrapperIds.Contains(rw.GetInstanceID());
+            if (!mimicWrapperIds.Contains(rw.GetInstanceID()))
+                return false;
+            // Keep the pre-warmed MaterialInstance alive (avoiding Material clone/destroy thrash),
+            // but reset its shader properties back to MaterialDefinition defaults using implemented
+            // per-property setters so Loop #1 uniforms (_HDRPhase, dissolve, tint) never leak into Loop #2.
+            ResetMaterialInstanceToDefaults(rw);
+            return true;
+        }
+
+        public static void CapReplayParticleSystem(ParticleSystem ps)
+        {
+            if (!VitaPostFX.Enabled() || ps == null)
+                return;
+            int cap = VitaScriptOpt.MaxBurstParticles();
+            if (cap <= 0)
+                return;
+            var main = ps.main;
+            if (main.maxParticles > cap)
+                main.maxParticles = cap;
         }
 
         public static void ReleaseMimicWrappers()
@@ -175,23 +264,11 @@ namespace SHCompat
         {
             if (leaf == null || timelinesReady.Contains(leaf))
                 return false;
-            if (leaf.IsAcquired)
-                return SnapshotLeafTimelines(leaf);
-            snapshottedLeaves.Remove(leaf);
-            preppingTimeline = leaf;
-            try
-            {
-                leaf.PrepareMimicObject(null);
-                timelinesReady.Add(leaf);
-                return true;
-            }
-            catch (System.Exception error)
-            {
-                tlStage = 6;
-                Debug.LogWarning("Replay timeline warmup stopped: " + error.Message);
-                return false;
-            }
-            finally { preppingTimeline = null; }
+            // Always use non-destructive snapshotting during recording: pooled mimics (bullets,
+            // trails, shards, particles) can be re-acquired before replay handoff, so never clear
+            // tl.Timeline prematurely (PrepareTimeline reuses the snapshot in O(1) when unchanged
+            // and cleanly appends any post-reacquire keyframes when extended).
+            return SnapshotLeafTimelines(leaf);
         }
 
         static void WarmTimelinesSimple<T>(ref LinkedListNode<T> owner, ref int budget, float deadline) where T : SHMimic
@@ -508,11 +585,27 @@ namespace SHCompat
 
         public static bool IsBuilding(SHMimicObject leaf) { return building == leaf; }
 
-        public static bool IsPreppingTimeline(SHMimicObject leaf) { return preppingTimeline == leaf; }
+        public static bool IsPreppingTimeline(SHMimicObject leaf) { return false; }
 
         public static bool SkipTimelinePrep(SHMimicObject leaf)
         {
-            return preppingTimeline != leaf && timelinesReady.Remove(leaf);
+            if (leaf == null)
+                return false;
+            if (!timelinesReady.Remove(leaf))
+                return false;
+            if (leaf.IsAcquired)
+                return false;
+            var timelines = leaf.Timelines;
+            if (timelines != null)
+            {
+                for (int i = 0; i < timelines.Count; ++i)
+                {
+                    var tl = timelines[i];
+                    if (tl != null && tl.Timeline != null && tl.Timeline.Count > 0)
+                        return false;
+                }
+            }
+            return true;
         }
 
         public static bool Take(SHMimicObject leaf, SHMimic mimic)
@@ -572,7 +665,7 @@ namespace SHCompat
 
         static bool NeedsClosingHoldKeyFrame(SHKeyFrame last, float endTime)
         {
-            return last != null && last.Visible && endTime > last.Time;
+            return last != null && last.Visible && endTime > last.Time + 1e-5f;
         }
 
         static SHKeyFrame MakeClosingHoldKeyFrame(SHKeyFrame last, float endTime)
@@ -581,6 +674,7 @@ namespace SHCompat
             if (hold == null)
                 return null;
             hold.Time = endTime;
+            hold.Visible = false;
             return hold;
         }
 
@@ -591,10 +685,33 @@ namespace SHCompat
             var list = tl.Timeline;
             if (list == null)
             {
-                tl.TimelineForPlayback = new SHKeyFrame[0];
+                if (tl.TimelineForPlayback == null)
+                    tl.TimelineForPlayback = new SHKeyFrame[0];
                 return;
             }
+            if (list.Count == 0 && tl.TimelineForPlayback != null && tl.TimelineForPlayback.Length > 0)
+                return;
             float endTime = VitaPostFX.Enabled() ? GetPlaybackEndTime() : 0f;
+            if (tl.TimelineForPlayback != null && tl.TimelineForPlayback.Length > 0 && list.Count > 0)
+            {
+                // Merge previously prepared keyframes with newly recorded post-reacquire keyframes.
+                var existing = tl.TimelineForPlayback;
+                SHKeyFrame mergedLast = list.Last != null ? list.Last.Value : null;
+                SHKeyFrame mergedHold = NeedsClosingHoldKeyFrame(mergedLast, endTime)
+                    ? MakeClosingHoldKeyFrame(mergedLast, endTime)
+                    : null;
+                var merged = new SHKeyFrame[existing.Length + list.Count + (mergedHold != null ? 1 : 0)];
+                System.Array.Copy(existing, 0, merged, 0, existing.Length);
+                int mi = existing.Length;
+                for (var n = list.First; n != null; n = n.Next)
+                    merged[mi++] = n.Value;
+                if (mergedHold != null)
+                    merged[mi] = mergedHold;
+                tl.TimelineForPlayback = merged;
+                tl.Timeline = new LinkedList<SHKeyFrame>();
+                timelineSnapshots.Remove(tl);
+                return;
+            }
             TimelineSnapshot snap;
             if (timelineSnapshots.TryGetValue(tl, out snap))
             {
@@ -705,12 +822,26 @@ namespace SHCompat
 
         public static void EndPlaybackScenePrep()
         {
+            if (VitaPostFX.Enabled())
+                VitaScriptOpt.DeactivateLiveDebrisForPlayback();
             inPlaybackScenePrep = false;
         }
 
-        public static bool ShouldSkipReleaseRecord()
+        public static bool ShouldSkipReleaseRecord(PiotrThis recorder)
         {
-            return inPlaybackScenePrep && VitaPostFX.Enabled();
+            if (!inPlaybackScenePrep || !VitaPostFX.Enabled())
+                return false;
+            if (recorder == null)
+                return true;
+            // Always record the exact final live frame at T_end for active/moving objects
+            // (Camera, Weapons, Particles, and non-settled actors/bullets/shards) so end-of-level
+            // motion is never cut off early; skip only settled/static recorders whose closing
+            // hold keyframe is synthesized zero-copy in PrepareTimeline().
+            if (recorder.mode == PiotrThis.PiotringMode.Lightmapped ||
+                recorder.mode == PiotrThis.PiotringMode.Light ||
+                VitaScriptOpt.IsSettledRecorder(recorder))
+                return true;
+            return false;
         }
 
         public static void RegisterPiotr(PiotrThis p)
@@ -831,8 +962,26 @@ namespace SHCompat
                 return;
             }
             var go = obj as GameObject;
-            if (go != null && go.activeSelf)
-                go.SetActive(false);
+            if (go != null)
+            {
+                if (go.activeSelf)
+                    go.SetActive(false);
+            }
+            else
+            {
+                var beh = obj as Behaviour;
+                if (beh != null)
+                {
+                    if (beh.enabled)
+                        beh.enabled = false;
+                }
+                else
+                {
+                    var comp = obj as Component;
+                    if (comp != null && comp.gameObject != null && comp.gameObject.activeSelf)
+                        comp.gameObject.SetActive(false);
+                }
+            }
             if (cleanupFrame != Time.frameCount)
             {
                 cleanupFrame = Time.frameCount;

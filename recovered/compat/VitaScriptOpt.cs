@@ -82,7 +82,7 @@ namespace SHCompat
         // --- Vita distance-adaptive bullet & trail visibility ---
         static bool s_VisConfigParsed;
         static float s_VisRenderScale = 1.0f;
-        static float s_VisTrailMinPx = 2.4f;
+        static float s_VisTrailMinPx = 3.2f;
         static float s_VisBulletMinPx = 2.5f;
         static bool s_VisConfigLogged;
 
@@ -532,6 +532,13 @@ namespace SHCompat
             UnregisterActivePiotrFixedById(id);
         }
 
+        public static bool IsSettledRecorder(PiotrThis p)
+        {
+            if (p == null || s_SettledRecorderIds.Count == 0)
+                return false;
+            return s_SettledRecorderIds.Contains(p.GetInstanceID());
+        }
+
         public static void ForgetSettledPose(PiotrThis p)
         {
             if (p == null)
@@ -567,7 +574,11 @@ namespace SHCompat
 
             SHReplays.SHReplaysManager mgr = SHReplays.SHReplaysManager.Instance;
             if (mgr == null || !mgr.IsRecording)
+            {
+                s_PendingPiotrRecords.Clear();
+                s_PendingPiotrRecordIds.Clear();
                 return;
+            }
 
             s_FlushVita = VitaPostFX.Enabled();
             s_FlushCurrentTime = mgr.CurrentTime;
@@ -707,10 +718,11 @@ namespace SHCompat
             float dist = (float)Math.Sqrt(dx * dx + dy * dy + dz * dz);
 
             float pxWorld = dist * s_VisPxWorldPerMeter;
-            // PentaTrailMesh diameter is ~1.54 * localScale.x (extents 0.8096 x 0.7700).
+            // PentaTrailMesh diameter is ~1.54 * localScale.x (extents 0.8096 x 0.7700), tapering
+            // along Z; keep a slightly wider floor on 960x544 non-MSAA so trails stay continuous in replays.
             float minScale = (pxWorld * s_VisTrailMinPx) / 1.54f;
-            if (minScale > 0.085f) minScale = 0.085f;
-            float effBase = baseW * 1.25f;
+            if (minScale > 0.12f) minScale = 0.12f;
+            float effBase = baseW * 1.55f;
             if (minScale > effBase) effBase = minScale;
 
             float w = effBase * fadeFrac;
@@ -829,21 +841,21 @@ namespace SHCompat
 
         // --- Vita combat shatter / debris / ragdoll physics & visual budget ---
         static bool s_PhysConfigParsed;
-        static int s_MaxActiveDebris = 10;
-        static int s_HardMaxActiveDebris = 16;
+        static int s_MaxActiveDebris = 24;
+        static int s_HardMaxActiveDebris = 32;
         static int s_MaxActiveRagdolls = 1;
-        static int s_MaxVisibleFrozenDebris = 12;
+        static int s_MaxVisibleFrozenDebris = 36;
         static int s_MaxVisibleFrozenRagdolls = 2;
         static bool s_KeepDebrisCCD;
-        static bool s_RecordDebrisShards;
+        static bool s_RecordDebrisShards = true;
         static float s_MaxShardConstantForceTime = 0.25f;
-        static float s_DebrisGraceTime = 0.16f;
-        static float s_DebrisUnscaledGraceTime = 1.2f;
-        static float s_DebrisAutoFreezeTime = 0.65f;
+        static float s_DebrisGraceTime = 0.45f;
+        static float s_DebrisUnscaledGraceTime = 1.8f;
+        static float s_DebrisAutoFreezeTime = 1.15f;
         static float s_RagdollGraceTime = 0.25f;
         static float s_RagdollUnscaledGraceTime = 1.5f;
         static float s_RagdollAutoFreezeTime = 1.0f;
-        static float s_VisibleDebrisGraceTime = 0.8f;
+        static float s_VisibleDebrisGraceTime = 1.5f;
 
         // --- Vita combat update / replay / burst-particle budgets ---
         static bool s_CombatConfigParsed;
@@ -913,7 +925,8 @@ namespace SHCompat
             s_KeepDebrisCCD = ccdEnv == "1" || string.Equals(ccdEnv, "true", StringComparison.OrdinalIgnoreCase);
 
             string recShardEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_RECORD_SHARDS");
-            s_RecordDebrisShards = recShardEnv == "1" || string.Equals(recShardEnv, "true", StringComparison.OrdinalIgnoreCase);
+            if (!string.IsNullOrEmpty(recShardEnv))
+                s_RecordDebrisShards = recShardEnv == "1" || string.Equals(recShardEnv, "true", StringComparison.OrdinalIgnoreCase);
 
             string cfEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_SHARD_CF_TIME");
             float parsedFloat;
@@ -964,15 +977,49 @@ namespace SHCompat
             return originalProbes > s_AIProbesPerFrame ? s_AIProbesPerFrame : originalProbes;
         }
 
+        public static int MaxBurstParticles()
+        {
+            EnsureCombatConfig();
+            return s_MaxBurstParticles;
+        }
+
         static int s_WeaponRbSceneHandle = int.MinValue;
         static readonly Dictionary<int, Rigidbody> s_PiotrWeaponRbCache = new Dictionary<int, Rigidbody>();
+        static int s_PiotrFastProjScene = int.MinValue;
+        static readonly Dictionary<int, bool> s_PiotrFastProjCache = new Dictionary<int, bool>();
         static int s_PiotrPhaseSceneHandle = int.MinValue;
         static readonly HashSet<int> s_PiotrStaggeredIds = new HashSet<int>();
         static int s_PiotrPhaseSlot;
 
+        static bool IsFastProjectileRecorder(PiotrThis recorder)
+        {
+            if (recorder == null || recorder.mode != PiotrThis.PiotringMode.Simple)
+                return false;
+            int sh = GetActiveSceneHandleCached();
+            if (sh != s_PiotrFastProjScene)
+            {
+                s_PiotrFastProjScene = sh;
+                s_PiotrFastProjCache.Clear();
+            }
+            int id = recorder.GetInstanceID();
+            bool fast;
+            if (!s_PiotrFastProjCache.TryGetValue(id, out fast))
+            {
+                fast = recorder.GetComponentInParent<Bullet>() != null ||
+                       recorder.GetComponentInParent<TrailSimpleStretch>() != null;
+                s_PiotrFastProjCache[id] = fast;
+            }
+            return fast;
+        }
+
         static int ApplyPiotrInitialPhaseStagger(int stride, PiotrThis recorder)
         {
             if (stride <= 1 || recorder == null)
+                return stride;
+            // Never phase-stagger camera or weapons so held weapons stay locked in phase with the camera.
+            if (recorder.mode == PiotrThis.PiotringMode.Cam ||
+                recorder.mode == PiotrThis.PiotringMode.Weapon ||
+                recorder.mode == PiotrThis.PiotringMode.WeaponSkinnedMesh)
                 return stride;
             int sh = GetActiveSceneHandleCached();
             if (sh != s_PiotrPhaseSceneHandle)
@@ -995,10 +1042,18 @@ namespace SHCompat
                 return originalStride;
             if (s_ReplayStrideOverride > 0)
                 return ApplyPiotrInitialPhaseStagger(s_ReplayStrideOverride, recorder);
+
+            bool step30Hz = Time.fixedDeltaTime >= 0.025f;
+
+            // Camera (1 object): record every 30 Hz step (stride 0) with zero stagger so replay
+            // camera motion is silky smooth and stays locked in phase with held weapons.
+            if (recorder != null && recorder.mode == PiotrThis.PiotringMode.Cam)
+                return 0;
+
             if (originalStride == 0)
             {
-                // Weapon / WeaponSkinnedMesh: skip per-FixedUpdate recording when stationary/sleeping,
-                // use 7.5 Hz interpolated for held weapons (no Rigidbody), and 10 Hz while flying.
+                // Held weapons (rb == null) record every 30 Hz step in exact phase with Camera;
+                // flying/thrown weapons record every 30 Hz step (stride 1); stationary weapons 10 Hz.
                 int sh = GetActiveSceneHandleCached();
                 if (sh != s_WeaponRbSceneHandle)
                 {
@@ -1012,45 +1067,48 @@ namespace SHCompat
                     rb = recorder.GetComponent<Rigidbody>();
                     s_PiotrWeaponRbCache[id] = rb;
                 }
-                int wStride;
                 if (rb == null)
-                    wStride = Time.fixedDeltaTime >= 0.025f ? 4 : 6;
-                else if (rb.IsSleeping() || rb.velocity.sqrMagnitude < 0.01f)
-                    wStride = 8;
-                else
-                    wStride = Time.fixedDeltaTime >= 0.025f ? 3 : 4;
-                return ApplyPiotrInitialPhaseStagger(wStride, recorder);
+                    return 0;
+                if (rb.IsSleeping() || rb.velocity.sqrMagnitude < 0.01f)
+                    return step30Hz ? 3 : 6;
+                return step30Hz ? 1 : 2;
             }
-            // A fall may last only a quarter of a second before the FIFO freezes
-            // it. Keep the authored cadence for moving ragdolls.
-            if (recorder.mode == PiotrThis.PiotringMode.EnemyMaster)
+
+            // Bullets & TrailSimpleStretch: record every 30 Hz step (stride 1) to prevent
+            // teleporting/vanishing bullets and stale close-up trail scales in replays.
+            if (IsFastProjectileRecorder(recorder))
+                return step30Hz ? 1 : 2;
+
+            // Moving ragdolls: 15 Hz on Vita 30 Hz fixedDeltaTime so falls stay smooth.
+            if (recorder != null && recorder.mode == PiotrThis.PiotringMode.EnemyMaster)
             {
                 for (int i = 0; i < s_ActiveRagdolls.Count; i++)
                     if (object.ReferenceEquals(s_ActiveRagdolls[i].Recorder, recorder))
-                        return originalStride;
+                        return step30Hz ? 2 : originalStride;
             }
-            // At 30 Hz fixedDeltaTime (0.0333s), 6/8 keeps smooth ~4-5 Hz interpolated replay keyframes,
-            // phase-staggered on first registration to eliminate synchronized thundering-herd spikes.
+
+            // Vita fixedDeltaTime is already 0.0333s (30 Hz = 4x slower than stock 120 Hz):
+            // stride 2 = 15 Hz for close/active actors & shatter shards; stride 3 = 10 Hz for far/behind enemies & lights.
             int stride;
-            if (Time.fixedDeltaTime >= 0.025f)
+            if (step30Hz)
             {
                 if (originalStride >= 6)
                 {
-                    stride = 8;
+                    stride = 3;
                 }
-                else if (recorder.mode == PiotrThis.PiotringMode.EnemyMaster &&
+                else if (recorder != null && recorder.mode == PiotrThis.PiotringMode.EnemyMaster &&
                          IsFarOrBehindCamera(recorder.Transform, 49f))
                 {
-                    stride = 8;
+                    stride = 3;
                 }
                 else
                 {
-                    stride = 6;
+                    stride = 2;
                 }
             }
             else
             {
-                stride = originalStride >= 6 ? 12 : 9;
+                stride = originalStride >= 6 ? 6 : 3;
             }
             return ApplyPiotrInitialPhaseStagger(stride, recorder);
         }
@@ -1108,7 +1166,7 @@ namespace SHCompat
             {
                 Vector3 dp = pos - lastTf.Position;
                 bool posEq = (dp.x * dp.x + dp.y * dp.y + dp.z * dp.z) < 4e-6f;
-                bool rotEq = posEq && Math.Abs(Quaternion.Dot(rot, lastTf.Rotation)) > 0.9996f;
+                bool rotEq = posEq && Math.Abs(Quaternion.Dot(rot, lastTf.Rotation)) > 0.99998f;
                 scale = skipBoneScale ? lastTf.Scale : tf.lossyScale;
                 equal = rotEq && (skipBoneScale || lastTf.Scale == scale);
             }
@@ -1823,14 +1881,20 @@ namespace SHCompat
                     s_FrozenDebris.RemoveAt(idx);
                     continue;
                 }
+                // Never call e.Go.SetActive(false) on frozen shards: that triggers PiotrThis.OnDisable()
+                // -> ReleaseMimic() and pops shards out of replays mid-flight. Only hide renderers of
+                // old off-screen shards well past the limit while keeping their GameObject/replay intact.
                 if (s_FrozenDebris.Count > s_MaxVisibleFrozenDebris &&
-                    ((now - e.SpawnTime) >= s_VisibleDebrisGraceTime || (unscaledNow - e.SpawnUnscaledTime) >= 2.5f))
+                    ((now - e.SpawnTime) >= 2.0f || (unscaledNow - e.SpawnUnscaledTime) >= 4.0f) &&
+                    IsFarOrBehindCamera(e.Go.transform, 100f))
                 {
-                    e.Go.SetActive(false);
+                    MeshRenderer mr = e.Go.GetComponent<MeshRenderer>();
+                    if (mr != null && mr.enabled)
+                        mr.enabled = false;
                     s_FrozenDebris.RemoveAt(idx);
                     continue;
                 }
-                break;
+                idx++;
             }
 
             idx = 0;
@@ -1863,6 +1927,39 @@ namespace SHCompat
                 }
                 break;
             }
+        }
+
+        public static void DeactivateLiveDebrisForPlayback()
+        {
+            // Explicitly deactivate all live debris shards (gun/glass/body fragments) before
+            // replay playback begins so unrecorded or disabled-PiotrThis shards can never leak
+            // on top of the replay at t=0.
+            Transform debrisRoot = Folders.Debris;
+            if (debrisRoot != null)
+            {
+                int childCount = debrisRoot.childCount;
+                for (int i = 0; i < childCount; i++)
+                {
+                    Transform child = debrisRoot.GetChild(i);
+                    if (child != null && child.gameObject != null && child.gameObject.activeSelf)
+                        child.gameObject.SetActive(false);
+                }
+            }
+            for (int i = 0; i < s_ActiveDebris.Count; i++)
+            {
+                GameObject go = s_ActiveDebris[i].Go;
+                if (go != null && go.activeSelf)
+                    go.SetActive(false);
+            }
+            for (int i = 0; i < s_FrozenDebris.Count; i++)
+            {
+                GameObject go = s_FrozenDebris[i].Go;
+                if (go != null && go.activeSelf)
+                    go.SetActive(false);
+            }
+            s_ActiveDebris.Clear();
+            s_FrozenDebris.Clear();
+            s_TrackedDebrisIds.Clear();
         }
 
         static void AddDebrisBody(Rigidbody rb, GameObject go, float now, float unscaledNow, bool bodyFragment = false)
@@ -1908,17 +2005,24 @@ namespace SHCompat
                 int count = s_ActiveDebris.Count;
                 float age = now - e.SpawnTime;
                 float uAge = unscaledNow - e.SpawnUnscaledTime;
-                bool settled = age >= s_DebrisAutoFreezeTime;
-                bool overHard = count > s_HardMaxActiveDebris;
+                bool sleeping = e.Body.IsSleeping();
+                bool slow = sleeping || e.Body.velocity.sqrMagnitude < 0.25f;
+                bool minAirDone = age >= s_DebrisGraceTime;
+                bool settled = (age >= 0.30f && sleeping) ||
+                    (age >= s_DebrisAutoFreezeTime && (slow || age >= s_DebrisAutoFreezeTime * 1.75f));
+                // Never freeze airborne debris/limbs with 0 grace time during a normal shatter;
+                // require minimum flight time or low velocity unless queue hits extreme emergency cap.
+                bool overHard = count > s_HardMaxActiveDebris &&
+                    (minAirDone || (age >= 0.25f && slow) || count > s_HardMaxActiveDebris * 2);
                 bool overSoft = enforceSoftCap && count > s_MaxActiveDebris &&
-                    (age >= s_DebrisGraceTime || uAge >= s_DebrisUnscaledGraceTime);
+                    minAirDone && (slow || uAge >= s_DebrisUnscaledGraceTime);
                 if (settled || overHard || overSoft)
                 {
                     FreezeDebrisEntry(e);
                     s_ActiveDebris.RemoveAt(idx);
                     continue;
                 }
-                break;
+                idx++;
             }
         }
 
@@ -3810,6 +3914,9 @@ namespace SHCompat
         {
             int count = s_ActiveFixedPiotrs.Count;
             if (count == 0)
+                return;
+            SHReplays.SHReplaysManager mgr = SHReplays.SHReplaysManager.Instance;
+            if (mgr == null || !mgr.IsRecording)
                 return;
 
             for (int i = count - 1; i >= 0; i--)

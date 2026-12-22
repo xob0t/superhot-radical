@@ -1,0 +1,83 @@
+// Cleanroom lightweight replay post-process fragment program for PS Vita GXM
+// (XULM/postprocess/postReplayEffect): optional mosaic pixelation, grayscale gradient map,
+// red enemy isolation boost, and global strength blend.
+uniform sampler2D _MainTex;
+#ifdef HAS__GradientMap
+uniform sampler2D _GradientMap;
+#endif
+#ifdef HAS__FactorX
+uniform float _FactorX;
+#else
+#define _FactorX 0.0
+#endif
+#ifdef HAS__FactorY
+uniform float _FactorY;
+#else
+#define _FactorY 0.0
+#endif
+#ifdef HAS__GlobalScreenWidth
+uniform float _GlobalScreenWidth;
+#else
+#define _GlobalScreenWidth 960.0
+#endif
+#ifdef HAS__GlobalScreenHeight
+uniform float _GlobalScreenHeight;
+#else
+#define _GlobalScreenHeight 544.0
+#endif
+#ifdef HAS__GradientMapPower
+uniform float _GradientMapPower;
+#else
+#define _GradientMapPower 0.0
+#endif
+#ifdef HAS__RedPower
+uniform float _RedPower;
+#else
+#define _RedPower 0.0
+#endif
+#ifdef HAS__EnemyRedPower
+uniform float _EnemyRedPower;
+#else
+#define _EnemyRedPower 0.0
+#endif
+#ifdef HAS__GlobalPower
+uniform float _GlobalPower;
+#else
+#define _GlobalPower 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float2 sample_uv = uv;
+    float2 screen = float2(max(_GlobalScreenWidth, 1.0), max(_GlobalScreenHeight, 1.0));
+    float2 fx = saturate(float2(_FactorX, _FactorY));
+    if (fx.x > 0.001 || fx.y > 0.001) {
+        float2 grid = max((1.0 - fx) * screen, float2(1.0, 1.0));
+        sample_uv = (floor(uv * grid) + 0.5) / grid;
+    }
+
+    half4 col = (half4)tex2D(_MainTex, sample_uv);
+    half gpow = (half)saturate(_GlobalPower);
+    if (gpow <= half(0.001)) {
+        return col;
+    }
+
+    half enemy_red = saturate(col.r - half(0.5) * (col.g + col.b)) * (half)_EnemyRedPower;
+    half3 mapped = col.rgb;
+#ifdef HAS__GradientMap
+    half grad_pow = (half)saturate(_GradientMapPower);
+    if (grad_pow > half(0.001)) {
+        float avg = saturate((float)(col.r + col.g + col.b) * 0.3333);
+        half3 grad = (half3)tex2D(_GradientMap, float2(avg, 0.5)).rgb;
+        mapped = lerp(mapped, grad, grad_pow);
+    }
+#endif
+
+    half rpow = (half)max(_RedPower, 0.0);
+    float r_base = max((float)mapped.r + (float)enemy_red * 3.0, 1e-4);
+    half3 effected;
+    effected.r = (half)exp(log(r_base) * (1.0 + (float)rpow));
+    effected.gb = mapped.gb * saturate(half(1.0) - rpow);
+
+    col.rgb = lerp(col.rgb, effected, gpow);
+    return col;
+}

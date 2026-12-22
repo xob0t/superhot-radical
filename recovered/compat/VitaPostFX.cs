@@ -139,6 +139,7 @@ namespace SHCompat
         static float s_PostGuiFadePower;
         static Color s_PostGuiFadeColor = Color.black;
         static bool s_BlitHasSpecialGuiEffect;
+        static int s_BlitSpecialEffectFrame = -1;
         static float s_BlitOverlayMode;
 
         // Cached active scene metadata (avoids per-frame Scene.get_name() icalls & string allocs).
@@ -949,10 +950,12 @@ namespace SHCompat
                     (Math.Abs(fishX) + Math.Abs(fishY)) > 0.25f ||
                     (mosaicX + mosaicY) > 0.005f ||
                     Math.Abs(overrideRed) > 0.01f;
+                s_BlitSpecialEffectFrame = Time.frameCount;
             }
 
+            bool blitSpecialActive = s_BlitHasSpecialGuiEffect && s_BlitSpecialEffectFrame == Time.frameCount;
             if (IsOverlaySuppressingEffects() && component == s_PrimaryBlitBehaviour &&
-                !IsKaszetaOrTransformActive() && !(s_DirectBBHasAnyUI && s_BlitHasSpecialGuiEffect))
+                !IsKaszetaOrTransformActive() && !(s_DirectBBHasAnyUI && blitSpecialActive))
                 return false;
 
             return ComputeBlitSHGUINeeded();
@@ -1895,6 +1898,7 @@ namespace SHCompat
             if (s_DirectBBOverlay != null)
                 s_DirectBBOverlay.SyncInLateUpdate();
 
+            bool blitSpecialActive = s_BlitHasSpecialGuiEffect && s_BlitSpecialEffectFrame == Time.frameCount;
             bool needBlit = hasAnyUI || IsKaszetaOrTransformActive();
             for (int i = s_BlitSHGUIs.Count - 1; i >= 0; i--)
             {
@@ -1905,7 +1909,7 @@ namespace SHCompat
                     continue;
                 }
                 bool wantEnabled = needBlit && !(IsOverlaySuppressingEffects() && b == s_PrimaryBlitBehaviour &&
-                    !IsKaszetaOrTransformActive() && !(hasAnyUI && s_BlitHasSpecialGuiEffect));
+                    !IsKaszetaOrTransformActive() && !(hasAnyUI && blitSpecialActive));
                 if (b.gameObject.activeInHierarchy && b.enabled != wantEnabled)
                     b.enabled = wantEnabled;
             }
@@ -1962,7 +1966,7 @@ namespace SHCompat
                 }
                 return false;
             }
-            if (s_DirectBBHasAnyUI && s_BlitHasSpecialGuiEffect)
+            if (s_DirectBBHasAnyUI && s_BlitHasSpecialGuiEffect && s_BlitSpecialEffectFrame == Time.frameCount)
             {
                 if (s_DiagEnabled)
                     blockReason = "specialGuiEffect hasAnyUI=" + s_DirectBBHasAnyUI;
@@ -2011,6 +2015,12 @@ namespace SHCompat
             s_PrimaryGradCCBehaviour = gradCC;
             s_PrimaryPreGuiFadeBehaviour = preGuiFade;
             s_PrimaryPostGuiFadeBehaviour = postGuiFade;
+            if (s_PrimaryBlitBehaviour != blit)
+            {
+                s_BlitHasSpecialGuiEffect = false;
+                s_BlitSpecialEffectFrame = -1;
+                s_BlitOverlayMode = 0f;
+            }
             s_PrimaryBlitBehaviour = blit;
 
             s_VignettePower = 0f;
@@ -2302,6 +2312,7 @@ namespace SHCompat
             s_PrimaryPostGuiFadeBehaviour = null;
             s_PrimaryBlitBehaviour = null;
             s_BlitHasSpecialGuiEffect = false;
+            s_BlitSpecialEffectFrame = -1;
             s_BlitOverlayMode = 0f;
 
             // Prune destroyed effect references from previous scenes (keep live newly-awoken ones).
