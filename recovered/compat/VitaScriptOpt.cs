@@ -499,6 +499,8 @@ namespace SHCompat
             s_EnemyAnimLod.Clear();
             s_WeaponShotGraceUntil.Clear();
             s_EnemyContactShadows.Clear();
+            s_ContactShadowHasLightDir = false;
+            s_ContactShadowLightScene = int.MinValue;
         }
 
         public static void RegisterPendingPiotrRecord(PiotrThis p)
@@ -3468,14 +3470,23 @@ namespace SHCompat
 
         static readonly Dictionary<int, EnemyAnimLodState> s_EnemyAnimLod = new Dictionary<int, EnemyAnimLodState>();
 
-        // --- Vita grounded enemy contact shadows (1 shared 32x32 texture, 1 material, 1 quad mesh) ---
+        // --- Vita grounded directional enemy contact shadows (1 shared 32x32 texture, 1 material, 1 quad mesh) ---
+        struct ContactShadowEntry
+        {
+            public GameObject Go;
+            public Transform Tf;
+        }
+
         static bool s_ContactShadowConfigParsed;
         static bool s_ContactShadowsEnabled = true;
         static bool s_ContactShadowAssetsAttempted;
         static Texture2D s_ContactShadowTex;
         static Material s_ContactShadowMat;
         static Mesh s_ContactShadowMesh;
-        static readonly Dictionary<int, GameObject> s_EnemyContactShadows = new Dictionary<int, GameObject>();
+        static int s_ContactShadowLightScene = int.MinValue;
+        static bool s_ContactShadowHasLightDir;
+        static Quaternion s_ContactShadowWorldRot = Quaternion.identity;
+        static readonly Dictionary<int, ContactShadowEntry> s_EnemyContactShadows = new Dictionary<int, ContactShadowEntry>();
 
         static bool EnsureContactShadowConfig()
         {
@@ -3489,6 +3500,63 @@ namespace SHCompat
                     s_ContactShadowsEnabled = true;
             }
             return s_ContactShadowsEnabled && VitaPostFX.Enabled() && !VitaPostFX.ShadowsEnabled();
+        }
+
+        static Quaternion GetSceneContactShadowWorldRotation()
+        {
+            int handle = GetActiveSceneHandleCached();
+            if (s_ContactShadowHasLightDir && handle == s_ContactShadowLightScene)
+                return s_ContactShadowWorldRot;
+
+            s_ContactShadowLightScene = handle;
+            s_ContactShadowHasLightDir = true;
+
+            // Default studio cast direction if scene has no active directional light.
+            Vector3 castDir = new Vector3(0.45f, 0f, 0.89f);
+            Light best = RenderSettings.sun;
+            if (best == null || !best.isActiveAndEnabled || best.type != LightType.Directional)
+            {
+                best = null;
+                Light[] lights = UnityEngine.Object.FindObjectsOfType<Light>();
+                float bestIntensity = -1f;
+                if (lights != null)
+                {
+                    for (int i = 0; i < lights.Length; i++)
+                    {
+                        Light l = lights[i];
+                        if (l == null || !l.isActiveAndEnabled || l.type != LightType.Directional)
+                            continue;
+                        if (l.intensity > bestIntensity)
+                        {
+                            bestIntensity = l.intensity;
+                            best = l;
+                        }
+                    }
+                }
+            }
+            if (best != null)
+            {
+                // A directional light's +Z forward is the ray travel (shadow cast) direction.
+                Vector3 fwd = best.transform.forward;
+                fwd.y = 0f;
+                float sqr = fwd.x * fwd.x + fwd.z * fwd.z;
+                if (sqr > 1e-4f)
+                    castDir = fwd / (float)Math.Sqrt(sqr);
+            }
+            s_ContactShadowWorldRot = Quaternion.LookRotation(castDir, Vector3.up);
+            return s_ContactShadowWorldRot;
+        }
+
+        static void SyncEnemyContactShadowOrientation(int id)
+        {
+            if (s_EnemyContactShadows.Count == 0)
+                return;
+            ContactShadowEntry entry;
+            if (!s_EnemyContactShadows.TryGetValue(id, out entry) || entry.Tf == null)
+                return;
+            Quaternion want = GetSceneContactShadowWorldRotation();
+            if (Math.Abs(Quaternion.Dot(entry.Tf.rotation, want)) < 0.9995f)
+                entry.Tf.rotation = want;
         }
 
         static bool EnsureContactShadowAssets()
@@ -3514,16 +3582,29 @@ namespace SHCompat
             Color32[] pixels = new Color32[size * size];
             for (int y = 0; y < size; y++)
             {
-                float ny = ((y + 0.5f) / size - 0.5f) * 2.0f;
+                // v in [0, 1] maps from heel (0) through ankle core (0.18) to cast tail tip (1.0).
+                float v = (y + 0.5f) / size;
+                float sTail = v <= 0.18f ? 0.0f : (v >= 0.96f ? 1.0f : (v - 0.18f) / 0.78f);
+                float halfWidthTail = 0.86f - 0.20f * sTail;
+                float dvCore = (v - 0.18f) / 0.16f;
+                float dvTail = (v - 0.52f) / 0.42f;
                 for (int x = 0; x < size; x++)
                 {
                     float nx = ((x + 0.5f) / size - 0.5f) * 2.0f;
-                    float r = (float)Math.Sqrt(nx * nx + ny * ny) / 0.92f;
-                    float t = r < 1.0f ? (1.0f - r) : 0.0f;
-                    float a = 0.44f * t * t * (3.0f - 2.0f * t);
+                    // Darker grounded ankle contact core (peak alpha 0.58).
+                    float dxCore = nx / 0.72f;
+                    float rCore = (float)Math.Sqrt(dxCore * dxCore + dvCore * dvCore);
+                    float tCore = rCore < 1.0f ? (1.0f - rCore) : 0.0f;
+                    float aCore = 0.58f * tCore * tCore * (3.0f - 2.0f * tCore);
+                    // Elongated directional cast tail tapering smoothly along +Z (~0.26 mid-tail -> 0).
+                    float dxTail = nx / halfWidthTail;
+                    float rTail = (float)Math.Sqrt(dxTail * dxTail + dvTail * dvTail);
+                    float tTail = rTail < 1.0f ? (1.0f - rTail) : 0.0f;
+                    float aTail = (0.30f - 0.08f * sTail) * tTail * tTail * (3.0f - 2.0f * tTail);
+                    float a = aCore > aTail ? aCore : aTail;
                     byte ab = (byte)(a * 255f + 0.5f);
                     // Cool blue-slate shadow tint matching SUPERHOT's concrete rooms.
-                    pixels[y * size + x] = new Color32(28, 38, 48, ab);
+                    pixels[y * size + x] = new Color32(24, 34, 46, ab);
                 }
             }
             tex.SetPixels32(pixels);
@@ -3538,16 +3619,17 @@ namespace SHCompat
             Mesh mesh = new Mesh();
             mesh.name = "VitaContactShadowQuad";
             mesh.hideFlags = HideFlags.HideAndDontSave;
-            const float halfW = 0.46f;
-            const float halfD = 0.52f;
-            const float offX = 0.06f;
-            const float offZ = 0.05f;
+            // Elongated ~0.55m x 1.45m directional shadow quad: ankle centered at z=0 (v=0.18),
+            // tail cast along local +Z (oriented to scene directional light XZ vector).
+            const float halfW = 0.275f;
+            const float zMin = -0.26f;
+            const float zMax = 1.19f;
             mesh.vertices = new Vector3[]
             {
-                new Vector3(offX - halfW, 0f, offZ - halfD),
-                new Vector3(offX + halfW, 0f, offZ - halfD),
-                new Vector3(offX + halfW, 0f, offZ + halfD),
-                new Vector3(offX - halfW, 0f, offZ + halfD),
+                new Vector3(-halfW, 0f, zMin),
+                new Vector3( halfW, 0f, zMin),
+                new Vector3( halfW, 0f, zMax),
+                new Vector3(-halfW, 0f, zMax),
             };
             mesh.uv = new Vector2[]
             {
@@ -3588,11 +3670,13 @@ namespace SHCompat
 
             GetActiveSceneHandleCached();
             int id = pa.GetInstanceID();
-            GameObject existing;
-            if (s_EnemyContactShadows.TryGetValue(id, out existing) && existing != null)
+            ContactShadowEntry existing;
+            if (s_EnemyContactShadows.TryGetValue(id, out existing) && existing.Go != null)
             {
-                if (!existing.activeSelf)
-                    existing.SetActive(true);
+                if (!existing.Go.activeSelf)
+                    existing.Go.SetActive(true);
+                if (existing.Tf != null)
+                    existing.Tf.rotation = GetSceneContactShadowWorldRotation();
                 return;
             }
 
@@ -3605,7 +3689,7 @@ namespace SHCompat
             Transform tf = go.transform;
             tf.SetParent(parent, false);
             tf.localPosition = new Vector3(0f, 0.016f, 0f);
-            tf.localRotation = Quaternion.identity;
+            tf.rotation = GetSceneContactShadowWorldRotation();
             tf.localScale = Vector3.one;
 
             MeshFilter mf = go.AddComponent<MeshFilter>();
@@ -3616,7 +3700,7 @@ namespace SHCompat
             mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             mr.receiveShadows = false;
 
-            s_EnemyContactShadows[id] = go;
+            s_EnemyContactShadows[id] = new ContactShadowEntry { Go = go, Tf = tf };
         }
 
         public static void OnEnemyAnimatorKilled(PejAiAnimator pa)
@@ -3626,12 +3710,12 @@ namespace SHCompat
             int id = pa.GetInstanceID();
             if (s_EnemyAnimLod.Count != 0)
                 s_EnemyAnimLod.Remove(id);
-            GameObject shadowGo;
-            if (s_EnemyContactShadows.Count != 0 && s_EnemyContactShadows.TryGetValue(id, out shadowGo))
+            ContactShadowEntry shadowEntry;
+            if (s_EnemyContactShadows.Count != 0 && s_EnemyContactShadows.TryGetValue(id, out shadowEntry))
             {
                 s_EnemyContactShadows.Remove(id);
-                if (shadowGo != null && shadowGo.activeSelf)
-                    shadowGo.SetActive(false);
+                if (shadowEntry.Go != null && shadowEntry.Go.activeSelf)
+                    shadowEntry.Go.SetActive(false);
             }
         }
 
@@ -3649,16 +3733,16 @@ namespace SHCompat
         {
             if (!VitaPostFX.Enabled() || pa == null || anim == null || mind == null)
                 return true;
-            EnsureAnimConfigParsed();
-            if (!s_EnableEnemyAnimLod)
-                return true;
-
             int id = pa.GetInstanceID();
             if (toKill || mind.IsDead)
             {
                 s_EnemyAnimLod.Remove(id);
                 return true;
             }
+            SyncEnemyContactShadowOrientation(id);
+            EnsureAnimConfigParsed();
+            if (!s_EnableEnemyAnimLod)
+                return true;
 
             int frame = Time.frameCount;
             EnemyAnimLodState st;

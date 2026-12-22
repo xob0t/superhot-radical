@@ -3775,6 +3775,7 @@ namespace SHCompat
 
         RenderTexture m_BloomQ;
         RenderTexture m_BloomE;
+        RenderTexture m_BloomS;
         int m_CachedSrcW;
         int m_CachedSrcH;
         RenderTextureFormat m_CachedFormat;
@@ -3853,6 +3854,12 @@ namespace SHCompat
                 UnityEngine.Object.DestroyImmediate(m_BloomE);
                 m_BloomE = null;
             }
+            if (m_BloomS != null)
+            {
+                m_BloomS.Release();
+                UnityEngine.Object.DestroyImmediate(m_BloomS);
+                m_BloomS = null;
+            }
             m_CachedSrcW = 0;
             m_CachedSrcH = 0;
         }
@@ -3919,7 +3926,7 @@ namespace SHCompat
             int sw = src.width;
             int sh = src.height;
             RenderTextureFormat fmt = VitaPostFX.IsVitaTarget() ? RenderTextureFormat.ARGB32 : src.format;
-            if (m_BloomQ != null && m_BloomE != null &&
+            if (m_BloomQ != null && m_BloomE != null && m_BloomS != null &&
                 sw == m_CachedSrcW && sh == m_CachedSrcH && fmt == m_CachedFormat)
                 return true;
 
@@ -3928,6 +3935,8 @@ namespace SHCompat
             int qh = Math.Max(4, sh / 4);
             int ew = Math.Max(4, sw / 8);
             int eh = Math.Max(4, sh / 8);
+            int sxw = Math.Max(4, sw / 16);
+            int sxh = Math.Max(4, sh / 16);
 
             m_BloomQ = new RenderTexture(qw, qh, 0, fmt);
             m_BloomQ.name = "VitaBloomQ";
@@ -3943,10 +3952,18 @@ namespace SHCompat
             m_BloomE.hideFlags = HideFlags.HideAndDontSave;
             m_BloomE.Create();
 
+            // Extra 60x34 octave (~8 KB CDRAM) for wide dreamy PC-like bloom halos.
+            m_BloomS = new RenderTexture(sxw, sxh, 0, fmt);
+            m_BloomS.name = "VitaBloomS";
+            m_BloomS.filterMode = FilterMode.Bilinear;
+            m_BloomS.wrapMode = TextureWrapMode.Clamp;
+            m_BloomS.hideFlags = HideFlags.HideAndDontSave;
+            m_BloomS.Create();
+
             m_CachedSrcW = sw;
             m_CachedSrcH = sh;
             m_CachedFormat = fmt;
-            return m_BloomQ != null && m_BloomE != null;
+            return m_BloomQ != null && m_BloomE != null && m_BloomS != null;
         }
 
         float ComputeIntensity()
@@ -3990,7 +4007,11 @@ namespace SHCompat
 
         void RenderVitaKawase(RenderTexture source, RenderTexture destination, float intensity)
         {
+            // All Hidden/BlurAndFlares passes (2, 3, 4) use vita-bloom-blur.vert.cg, which reads
+            // UV-space tap half-offsets from _Offsets.xy in the vertex stage (where _Offsets is
+            // reflected) and passes 4 non-dependent tap UVs in TEXCOORD0..3.
             // Pass 1: 960x544 -> 240x136 (vita-bloom-down0.frag.cg via Hidden/BlurAndFlares pass 2).
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(1.0f / (float)source.width, 1.0f / (float)source.height, 0.0f, 0.0f));
             if (m_MenuMode)
             {
                 m_BlurMat.SetFloat(s_SaturationId, 1.0f);
@@ -4004,20 +4025,30 @@ namespace SHCompat
             Graphics.Blit(source, m_BloomQ, m_BlurMat, 2);
 
             // Pass 2: 240x136 -> 120x68 (vita-bloom-down1.frag.cg via Hidden/BlurAndFlares pass 3).
-            // Keep diagonal tap spacing <= 1.75 texels so bilinear 2x2 footprints fully overlap
-            // with zero vertical striping on sharp 1px SHMenu text.
-            m_BlurMat.SetVector(s_OffsetsId, m_MenuMode
-                ? new Vector4(1.75f, 1.15f, 0.0f, 0.0f)
-                : new Vector4(1.50f, 1.50f, 0.0f, 0.0f));
+            // Subtle 1.35x horizontal anamorphic stretch in 3D; keep tap spacing <= 1.75 texels
+            // so bilinear 2x2 footprints overlap cleanly with zero striping on 1px SHMenu text.
+            float d1x = m_MenuMode ? 1.60f : 1.65f;
+            float d1y = m_MenuMode ? 1.15f : 1.22f;
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(d1x / (float)m_BloomQ.width, d1y / (float)m_BloomQ.height, 0.0f, 0.0f));
             Graphics.Blit(m_BloomQ, m_BloomE, m_BlurMat, 3);
 
-            // Pass 3: 120x68 -> 240x136 reusing bloomQ (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
-            float upRx = m_MenuMode ? 1.00f : 0.85f;
+            // Pass 3: 120x68 -> 60x34 (extra wide octave, 2,040 pixels / ~8 KB CDRAM).
+            float d2x = m_MenuMode ? 1.40f : 1.55f;
+            float d2y = m_MenuMode ? 1.05f : 1.15f;
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(d2x / (float)m_BloomE.width, d2y / (float)m_BloomE.height, 0.0f, 0.0f));
+            Graphics.Blit(m_BloomE, m_BloomS, m_BlurMat, 3);
+
+            // Pass 4: 60x34 -> 120x68 reusing bloomE (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
+            float upRx = m_MenuMode ? 1.00f : 1.15f;
             float upRy = m_MenuMode ? 0.75f : 0.85f;
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(upRx / (float)m_BloomS.width, upRy / (float)m_BloomS.height, 0.0f, 0.0f));
+            Graphics.Blit(m_BloomS, m_BloomE, m_BlurMat, 4);
+
+            // Pass 5: 120x68 -> 240x136 reusing bloomQ (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
             m_BlurMat.SetVector(s_OffsetsId, new Vector4(upRx / (float)m_BloomE.width, upRy / (float)m_BloomE.height, 0.0f, 0.0f));
             Graphics.Blit(m_BloomE, m_BloomQ, m_BlurMat, 4);
 
-            // Pass 4: 960x544 -> backbuffer (vita-bloom-composite.frag.cg via Hidden/Dof/DepthOfFieldHdr pass 12).
+            // Pass 6: 960x544 -> backbuffer (vita-bloom-composite.frag.cg via Hidden/Dof/DepthOfFieldHdr pass 12).
             float vigPower = m_FusedOverlay ? Mathf.Clamp01(VitaPostFX.GetVignettePower()) : 0.0f;
             float gradDark = m_FusedOverlay
                 ? Mathf.Clamp01(VitaPostFX.GetGradCCPower() * Mathf.Clamp01(VitaPostFX.GetGradCCFullScreenPower()))
@@ -4030,9 +4061,8 @@ namespace SHCompat
                 if (pfa > 0.002f && pfc.r <= 0.01f && pfc.g <= 0.01f && pfc.b <= 0.01f)
                     blackFade = pfa;
             }
-            // LDR [0,1] packed bloom needs ~2.2x composite gain in 3D (1.6x in SHMenu) to match
-            // stock PC's FP16 HDR excess + 2-octave accumulated blur energy.
-            float compIntensity = intensity * (m_MenuMode ? 1.6f : 2.2f);
+            // Balanced with down0's 1.6x pre-blur boost + composite soft bloom rolloff (1.15 - 0.35 * scene).
+            float compIntensity = intensity * (m_MenuMode ? 1.55f : 2.0f);
             m_CompositeMat.SetTexture(s_LowRezId, m_BloomQ);
             m_CompositeMat.SetVector(s_OffsetsId, new Vector4(compIntensity, vigPower, gradDark, blackFade));
             Graphics.Blit(source, destination, m_CompositeMat, 12);

@@ -1,5 +1,6 @@
 // Cleanroom XULM/FINAL Glass XULM 2.5 ForwardBase FP16 fragment program for PS Vita GXM.
-// Pass blends additively (One One): pure FP16 Fresnel + streak reflection with zero rsqrt/pow.
+// Pass blends additively (One One): pure FP16 Fresnel + dual-band studio-window reflection
+// streaks with dark-band contrast and zero rsqrt/pow/texture reads.
 #ifdef HAS__ReflectionPower
 uniform float _ReflectionPower;
 #else
@@ -40,22 +41,32 @@ half4 main(half4 wnormal : TEXCOORD0, half4 v_in : TEXCOORD1) : COLOR {
     half2 rxy = (half(2.0) * ndv_raw) * n.xy - v.xy;
     half f1 = half(1.0) - ndotv;
     half fresnel = f1 * f1;
-    // A unit streak axis and the even power make abs and saturation redundant.
+    // Sharper dual-band studio-window reflection streaks + dark-band contrast so plate glass
+    // gleams crisply instead of washing into milky grey.
     half s = dot(rxy, half2(0.6, 0.8));
     half s2 = s * s;
     half s4 = s2 * s2;
-    half streak = s4 * s4;
+    half s8 = s4 * s4;
+    half streak1 = s8 * s8;
+    half t = dot(rxy, half2(-0.78, 0.62)) - half(0.28);
+    half t2 = saturate(half(1.0) - t * t * half(6.0));
+    half streak2 = t2 * t2 * t2;
+    half streak = max(streak1, streak2 * half(0.65));
+    half dark_band = half(0.72) + half(0.28) * s2;
 
     // The authored reflection strength can exceed one. Apply the exposure
     // before clamping so the panes retain some sky at near-normal incidence.
-    half sky = saturate((half)max(_ReflectionPower, _RimPower) * half(0.20)) * half(0.0625);
-    half base = saturate((half)_DefaultReflectionPower) * half(0.0625);
+    half sky = saturate((half)max(_ReflectionPower, _RimPower) * half(0.20)) * half(0.055);
+    half base = saturate((half)_DefaultReflectionPower) * half(0.055);
     half3 tint = half3(0.42, 0.90, 1.0);
     half3 flash = half3(0.86, 0.94, 1.0) * ((half)_HDRPhase * half(5.0));
     half scale = half(0.90) * (half)_GlobalRegularPassPower;
-    // Map reflected height from [-1,1] into the daylight lobe. Fold the
-    // constant part into the uniform bias and keep the flash near white.
-    half daylight = (base + sky) + sky * (rxy.y + half(2.0) * fresnel);
-    half reflection = daylight + streak * (saturate((half)_BlikPower) * half(0.20));
-    return half4((tint * reflection + flash) * scale, saturate((half)_HDRPhase * scale));
+    // Drive streak from max(_BlikPower, _ReflectionPower * 0.22) so MAIN szklo glass
+    // (_BlikPower=0, _ReflectionPower=4.17) restores studio-window reflection streaks.
+    half daylight = ((base + sky) + sky * (rxy.y + half(2.0) * fresnel)) * dark_band;
+    half blik_eff = saturate((half)max(_BlikPower, _ReflectionPower * 0.22));
+    half strk_refl = streak * (blik_eff * half(0.32));
+    half3 rgb = (tint * daylight + half3(0.88, 0.97, 1.0) * strk_refl + flash) * scale;
+    half bloom_a = saturate(((half)_HDRPhase + strk_refl * half(0.85)) * scale);
+    return half4(rgb, bloom_a);
 }

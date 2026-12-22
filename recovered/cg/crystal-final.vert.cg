@@ -1,7 +1,7 @@
 // Cleanroom XULM/Generic Crystal 0.8 postbeta single-pass vertex program for PS Vita GXM.
-// Strips unused SH/vertex-color pow() overhead, computes unit view/half vectors, studio env
-// reflection factor, and pre-multiplied smoothstep fog per vertex, and aligns all outputs as
-// float2/float4 (zero misalignment warnings).
+// Strips unused SH/vertex-color pow() overhead, computes unit view/half vectors, concave
+// atmospheric fog, and aspect-corrected screen-space diagonal coordinates for hotswitch/crystal
+// stripes per vertex, aligning all outputs as float2/float4 (zero misalignment warnings).
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
@@ -29,7 +29,8 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
           out float4 o_wnormal_fbase : TEXCOORD1,
           out float4 o_v_env : TEXCOORD2,
           out float4 o_hv_fmul : TEXCOORD3,
-          out float4 o_fog_add : TEXCOORD4) {
+          out float4 o_fog_add : TEXCOORD4,
+          out float2 o_spos_diag : TEXCOORD5) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
@@ -75,19 +76,16 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
     float3 hv = ldir + v;
     hv *= rsqrt(max(dot(hv, hv), 1e-12));
 
-    float ry = 2.0 * ndv * wn.y - v.y;
-    float sky = saturate(ry * 0.60 + 0.42);
-    float sky2 = sky * sky;
-    float env = 0.08 + 0.34 * sky + 0.36 * sky2;
-
     float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
     float fog_t = saturate((dist2 * inv_dist) / max(_LocalFogScale, 1e-3));
-    float fog_w = saturate((fog_t * fog_t * (3.0 - 2.0 * fog_t)) * _LocalFogPower * show_fog);
+    float fog_w = saturate(saturate(fog_t * (2.5 - 1.5 * fog_t)) * _LocalFogPower * show_fog);
 
-    // Rich low-poly facet contrast: deep ruby shadows on back-facing planes, crisp bright key planes.
+    // Rich low-poly facet contrast: deep velvety ruby shadows on back-facing planes, crisp bright key planes.
     float side_key = saturate(dot(wn, float3(0.42, 0.72, -0.55)));
-    o_wnormal_fbase = float4(wn, 0.16 + 0.56 * ndl + 0.14 * side_key);
-    o_v_env = float4(v, env);
+    o_wnormal_fbase = float4(wn, 0.12 + 0.62 * ndl + 0.14 * side_key);
+    o_v_env = float4(v, ndv);
     o_hv_fmul = float4(hv, 1.0 - fog_w);
     o_fog_add = float4(_LocalFogColor.rgb * fog_w, 0.0);
+    // Aspect-corrected 45-degree screen-space stripe coordinate (1.765 = 960/544).
+    o_spos_diag = float2(c.x * 1.765 + c.y, max(abs(c.w), 1e-3));
 }

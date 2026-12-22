@@ -74,6 +74,9 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("IsBloomActive", compat_src)
         self.assertIn("OnCameraEffectSetActive", compat_src)
         self.assertIn("class VitaBloomEffect", compat_src)
+        self.assertIn("VitaBloomS", compat_src)
+        self.assertIn("sw / 16", compat_src)
+        self.assertIn("m_BloomS", compat_src)
         self.assertIn("SUPERHOT_VITA_SHADOW_CASCADES", compat_src)
         self.assertIn("SUPERHOT_VITA_SHADOWS", compat_src)
         self.assertIn("s_ShadowsEnabled = false;", compat_src)
@@ -216,6 +219,12 @@ class VitaPackAndPassTests(unittest.TestCase):
             "DisableNoControllerAnimators",
             "ConfigureEnemyAnimator",
             "AttachEnemyContactShadow",
+            "GetSceneContactShadowWorldRotation",
+            "SyncEnemyContactShadowOrientation",
+            "0.58f",
+            "halfW = 0.275f",
+            "zMin = -0.26f",
+            "zMax = 1.19f",
             "SUPERHOT_VITA_CONTACT_SHADOWS",
             "SUPERHOT_VITA_ANIM_CULL",
             "SUPERHOT_VITA_ANIM_LOD",
