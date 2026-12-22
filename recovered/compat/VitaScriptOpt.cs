@@ -1962,6 +1962,40 @@ namespace SHCompat
             s_TrackedDebrisIds.Clear();
         }
 
+        static void ReplaceBodyFragmentMeshColliderWithBox(GameObject go)
+        {
+            if (go.GetComponent<GunPickup>() != null || go.GetComponent<ShardsChunk>() != null)
+                return;
+            MeshCollider mc = go.GetComponent<MeshCollider>();
+            if (mc == null || !mc.enabled)
+                return;
+
+            Mesh mesh = null;
+            MeshFilter mf = go.GetComponent<MeshFilter>();
+            if (mf != null)
+                mesh = mf.sharedMesh;
+            if (mesh == null)
+                mesh = mc.sharedMesh;
+            if (mesh == null)
+                return;
+
+            Bounds b = mesh.bounds;
+            Vector3 size = b.size;
+            const float MinExtent = 0.02f;
+            if (!(size.x >= MinExtent)) size.x = MinExtent;
+            if (!(size.y >= MinExtent)) size.y = MinExtent;
+            if (!(size.z >= MinExtent)) size.z = MinExtent;
+
+            BoxCollider box = go.GetComponent<BoxCollider>();
+            if (box == null)
+                box = go.AddComponent<BoxCollider>();
+            box.center = b.center;
+            box.size = size;
+            box.isTrigger = mc.isTrigger;
+            mc.enabled = false;
+            UnityEngine.Object.Destroy(mc);
+        }
+
         static void AddDebrisBody(Rigidbody rb, GameObject go, float now, float unscaledNow, bool bodyFragment = false)
         {
             if (rb == null || go == null)
@@ -1969,6 +2003,8 @@ namespace SHCompat
             int id = rb.GetInstanceID();
             if (!s_TrackedDebrisIds.Add(id))
                 return;
+            if (bodyFragment)
+                ReplaceBodyFragmentMeshColliderWithBox(go);
             if (!s_KeepDebrisCCD && rb.collisionDetectionMode != CollisionDetectionMode.Discrete)
                 rb.collisionDetectionMode = CollisionDetectionMode.Discrete;
             rb.solverIterations = 1;

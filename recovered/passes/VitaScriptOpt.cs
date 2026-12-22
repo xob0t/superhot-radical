@@ -117,6 +117,7 @@ static class VitaScriptOpt
             sites += PatchWave3CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchWave4CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchWave5CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
+            sites += PatchGameplayNreGuards(module, changed, log, errors);
             sites += StripEmptyPhysicsCallbacks(module, log);
         }
 
@@ -5824,6 +5825,133 @@ static class VitaScriptOpt
             {
                 changed.Add(audioPlaySound);
                 log.Add("VitaScriptOpt: skipped duplicate AudioSource.Play() in AudioManager.PlaySound()");
+            }
+        }
+
+        return sites;
+    }
+
+    // =========================================================================
+    // 18. Gameplay NRE guards (cross-platform safety: SplineTrailRenderer, TirAlleyFlowControl)
+    // =========================================================================
+
+    static int PatchGameplayNreGuards(
+        ModuleDefinition module,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        int sites = 0;
+
+        // 18a. SplineTrailRenderer.LateUpdate(): guard spline == null || spline.knots == null || spline.knots.Count < 4.
+        TypeDefinition splineTrail = module.GetType("SplineTrailRenderer");
+        MethodDefinition lateUpdate = splineTrail != null
+            ? splineTrail.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition splineField = splineTrail != null
+            ? splineTrail.Fields.SingleOrDefault(f => f.Name == "spline")
+            : null;
+        TypeDefinition catmullType = module.GetType("CatmullRomSpline");
+        FieldDefinition knotsField = catmullType != null
+            ? catmullType.Fields.SingleOrDefault(f => f.Name == "knots")
+            : null;
+
+        if (splineTrail == null || lateUpdate == null || splineField == null || catmullType == null || knotsField == null)
+        {
+            errors.Add("VitaScriptOpt: missing SplineTrailRenderer.LateUpdate() or CatmullRomSpline.knots");
+        }
+        else
+        {
+            var insList = lateUpdate.Body.Instructions;
+            bool alreadyGuarded = insList.Count >= 3 &&
+                insList[0].OpCode == OpCodes.Ldarg_0 &&
+                insList[1].OpCode == OpCodes.Ldfld &&
+                insList[1].Operand is FieldReference &&
+                ((FieldReference)insList[1].Operand).Name == "spline";
+
+            if (!alreadyGuarded)
+            {
+                MethodReference knotsGetCount = null;
+                foreach (Instruction ins in insList)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if (mr != null && mr.Name == "get_Count" && mr.Parameters.Count == 0 &&
+                        mr.DeclaringType != null && mr.DeclaringType.FullName.Contains("List`1<Knot>"))
+                    {
+                        knotsGetCount = mr;
+                        break;
+                    }
+                }
+
+                if (knotsGetCount == null)
+                {
+                    errors.Add("VitaScriptOpt: List<Knot>.get_Count not found in SplineTrailRenderer.LateUpdate()");
+                }
+                else
+                {
+                    Repairs.Cleanup.LongBranches(lateUpdate.Body);
+                    ILProcessor il = lateUpdate.Body.GetILProcessor();
+                    Instruction first = lateUpdate.Body.Instructions[0];
+                    Instruction earlyRetPop = il.Create(OpCodes.Pop);
+                    Instruction earlyRet = il.Create(OpCodes.Ret);
+
+                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(first, il.Create(OpCodes.Ldfld, splineField));
+                    il.InsertBefore(first, il.Create(OpCodes.Dup));
+                    il.InsertBefore(first, il.Create(OpCodes.Brfalse, earlyRetPop));
+                    il.InsertBefore(first, il.Create(OpCodes.Ldfld, knotsField));
+                    il.InsertBefore(first, il.Create(OpCodes.Dup));
+                    il.InsertBefore(first, il.Create(OpCodes.Brfalse, earlyRetPop));
+                    il.InsertBefore(first, il.Create(OpCodes.Callvirt, knotsGetCount));
+                    il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_4));
+                    il.InsertBefore(first, il.Create(OpCodes.Blt, earlyRet));
+                    il.InsertBefore(first, il.Create(OpCodes.Br, first));
+                    il.InsertBefore(first, earlyRetPop);
+                    il.InsertBefore(first, earlyRet);
+
+                    changed.Add(lateUpdate);
+                    sites++;
+                    log.Add("VitaScriptOpt: added null/min-knot guard to SplineTrailRenderer.LateUpdate()");
+                }
+            }
+        }
+
+        // 18b. TirAlleyFlowControl/<>c::<Start>b__7_13(Material): guard null Material -> return false.
+        TypeDefinition tirAlley = module.GetType("TirAlleyFlowControl");
+        TypeDefinition tirAlleyNestedC = tirAlley != null
+            ? tirAlley.NestedTypes.SingleOrDefault(t => t.Name == "<>c")
+            : null;
+        MethodDefinition matPred = tirAlleyNestedC != null
+            ? tirAlleyNestedC.Methods.SingleOrDefault(
+                m => m.Name == "<Start>b__7_13" && m.HasBody && m.Parameters.Count == 1 &&
+                     m.Parameters[0].ParameterType.FullName == "UnityEngine.Material")
+            : null;
+
+        if (tirAlley == null || tirAlleyNestedC == null || matPred == null)
+        {
+            errors.Add("VitaScriptOpt: missing TirAlleyFlowControl/<>c::<Start>b__7_13(UnityEngine.Material)");
+        }
+        else
+        {
+            var insList = matPred.Body.Instructions;
+            bool alreadyGuarded = insList.Count >= 2 &&
+                insList[0].OpCode == OpCodes.Ldarg_1 &&
+                (insList[1].OpCode == OpCodes.Brtrue || insList[1].OpCode == OpCodes.Brtrue_S);
+
+            if (!alreadyGuarded)
+            {
+                Repairs.Cleanup.LongBranches(matPred.Body);
+                ILProcessor il = matPred.Body.GetILProcessor();
+                Instruction first = matPred.Body.Instructions[0];
+
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+                il.InsertBefore(first, il.Create(OpCodes.Brtrue, first));
+                il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ret));
+
+                changed.Add(matPred);
+                sites++;
+                log.Add("VitaScriptOpt: added null Material guard to TirAlleyFlowControl/<>c::<Start>b__7_13()");
             }
         }
 

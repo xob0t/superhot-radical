@@ -435,6 +435,44 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("LaunchEditingApp", pb_pass)
         self.assertIn("KILLSTAGRAM_SHARE_INPUT", pb_pass)
 
+    def test_vita_shatter_boxcollider_and_nre_guards(self):
+        opt_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+
+        # 1. Body fragment MeshCollider -> BoxCollider replacement preserves flight grace/budgets
+        #    and skips GunPickup / ShardsChunk while clamping thin crystal shards to >= 0.02m.
+        self.assertIn("ReplaceBodyFragmentMeshColliderWithBox", opt_src)
+        replace_fn = opt_src.split("static void ReplaceBodyFragmentMeshColliderWithBox(", 1)[1].split(
+            "\n        static void AddDebrisBody(", 1
+        )[0]
+        self.assertIn("GetComponent<GunPickup>()", replace_fn)
+        self.assertIn("GetComponent<ShardsChunk>()", replace_fn)
+        self.assertIn("GetComponent<MeshCollider>()", replace_fn)
+        self.assertIn("GetComponent<MeshFilter>()", replace_fn)
+        self.assertIn("sharedMesh", replace_fn)
+        self.assertIn("mesh.bounds", replace_fn)
+        self.assertIn("AddComponent<BoxCollider>()", replace_fn)
+        self.assertIn("0.02f", replace_fn)
+        self.assertIn("mc.enabled = false;", replace_fn)
+        self.assertIn("UnityEngine.Object.Destroy(mc);", replace_fn)
+        add_fn = opt_src.split("static void AddDebrisBody(", 1)[1].split("\n        static void PruneDebrisQueue(", 1)[0]
+        self.assertIn("if (bodyFragment)", add_fn)
+        self.assertIn("ReplaceBodyFragmentMeshColliderWithBox(go);", add_fn)
+        # Ensure PR #77 flight grace times and budgets remain intact (no mid-air freeze regression).
+        self.assertIn("s_DebrisGraceTime = 0.45f", opt_src)
+        self.assertIn("s_HardMaxActiveDebris = 32", opt_src)
+
+        # 2. SplineTrailRenderer.LateUpdate() null/min-knot guard and
+        #    TirAlleyFlowControl/<>c::<Start>b__7_13 null Material guard.
+        self.assertIn("PatchGameplayNreGuards", opt_pass)
+        self.assertIn('"SplineTrailRenderer"', opt_pass)
+        self.assertIn('"CatmullRomSpline"', opt_pass)
+        self.assertIn("OpCodes.Ldc_I4_4", opt_pass)
+        self.assertIn('"TirAlleyFlowControl"', opt_pass)
+        self.assertIn('"<Start>b__7_13"', opt_pass)
+        self.assertIn("added null/min-knot guard to SplineTrailRenderer.LateUpdate()", opt_pass)
+        self.assertIn("added null Material guard to TirAlleyFlowControl/<>c::<Start>b__7_13()", opt_pass)
+
     @unittest.skipUnless(IL.is_dir(), "requires a repair build")
     def test_repair_logs_record_vita_passes(self):
         self.assertTrue((IL / "SHCompat.dll").is_file())
@@ -563,6 +601,8 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added clean-material loop skip to PejAiBody.Update()",
             "VitaScriptOpt: throttled 2 collision AudioManager.PlaySound bursts via PlayCollisionSoundThrottled()",
             "VitaScriptOpt: skipped duplicate AudioSource.Play() in AudioManager.PlaySound()",
+            "VitaScriptOpt: added null/min-knot guard to SplineTrailRenderer.LateUpdate()",
+            "VitaScriptOpt: added null Material guard to TirAlleyFlowControl/<>c::<Start>b__7_13()",
             "VitaScriptOpt: stripped 3 empty no-op physics callbacks",
         ):
             self.assertIn(line, acs_log)
