@@ -1214,7 +1214,7 @@ static class VitaScriptOpt
 
         var ikTargets = new[]
         {
-            new { TypeName = "RootMotion.FinalIK.IKSolverAim", MinTol = 0.05f },
+            new { TypeName = "RootMotion.FinalIK.IKSolverAim", MinTol = 0.15f },
             new { TypeName = "RootMotion.FinalIK.IKSolverCCD", MinTol = 0.01f },
         };
 
@@ -5183,7 +5183,10 @@ static class VitaScriptOpt
                     }
                 }
 
-                // Deduplicate Animator.SetFloat / SetInteger / SetBool in UpdateMovement(), Update(), and set_Guard().
+                // Deduplicate ALL Animator.SetFloat / SetInteger / SetBool(int, ...) calls across
+                // PejAiAnimator AND PejAiController (including nested behaviours such as
+                // TurnLeftBehaviour, TurnRightBehaviour, HideBehaviour, HackerBehaviour) so no raw
+                // writer can ever bypass s_AnimBools/s_AnimFloats/s_AnimInts and desync the cache.
                 var setFloatCachedRef = new MethodReference("SetAnimatorFloatCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
                 setFloatCachedRef.Parameters.Add(new ParameterDefinition(animatorType));
                 setFloatCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
@@ -5199,46 +5202,63 @@ static class VitaScriptOpt
                 setBoolCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
                 setBoolCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
 
-                int dedupAnimCalls = 0;
-                foreach (MethodDefinition m in new[] { animUpdateMove, animUpdate, animSetGuard })
+                var enemyAnimTypes = new List<TypeDefinition> { aiAnim, aiCtrl };
+                var typeQueue = new Queue<TypeDefinition>(enemyAnimTypes);
+                while (typeQueue.Count > 0)
                 {
-                    bool mod = false;
-                    foreach (Instruction ins in m.Body.Instructions)
+                    TypeDefinition curType = typeQueue.Dequeue();
+                    foreach (TypeDefinition nt in curType.NestedTypes)
                     {
-                        var mr = ins.Operand as MethodReference;
-                        if ((ins.OpCode != OpCodes.Callvirt && ins.OpCode != OpCodes.Call) ||
-                            mr == null || mr.DeclaringType == null || mr.DeclaringType.FullName != "UnityEngine.Animator" ||
-                            mr.Parameters.Count != 2 || mr.Parameters[0].ParameterType.MetadataType != MetadataType.Int32)
-                            continue;
-                        if (mr.Name == "SetFloat")
-                        {
-                            ins.OpCode = OpCodes.Call;
-                            ins.Operand = setFloatCachedRef;
-                            dedupAnimCalls++;
-                            mod = true;
-                        }
-                        else if (mr.Name == "SetInteger")
-                        {
-                            ins.OpCode = OpCodes.Call;
-                            ins.Operand = setIntCachedRef;
-                            dedupAnimCalls++;
-                            mod = true;
-                        }
-                        else if (mr.Name == "SetBool")
-                        {
-                            ins.OpCode = OpCodes.Call;
-                            ins.Operand = setBoolCachedRef;
-                            dedupAnimCalls++;
-                            mod = true;
-                        }
+                        enemyAnimTypes.Add(nt);
+                        typeQueue.Enqueue(nt);
                     }
-                    if (mod)
-                        changed.Add(m);
+                }
+
+                int dedupAnimCalls = 0;
+                foreach (TypeDefinition td in enemyAnimTypes)
+                {
+                    foreach (MethodDefinition m in td.Methods)
+                    {
+                        if (!m.HasBody)
+                            continue;
+                        bool mod = false;
+                        foreach (Instruction ins in m.Body.Instructions)
+                        {
+                            var mr = ins.Operand as MethodReference;
+                            if ((ins.OpCode != OpCodes.Callvirt && ins.OpCode != OpCodes.Call) ||
+                                mr == null || mr.DeclaringType == null || mr.DeclaringType.FullName != "UnityEngine.Animator" ||
+                                mr.Parameters.Count != 2 || mr.Parameters[0].ParameterType.MetadataType != MetadataType.Int32)
+                                continue;
+                            if (mr.Name == "SetFloat")
+                            {
+                                ins.OpCode = OpCodes.Call;
+                                ins.Operand = setFloatCachedRef;
+                                dedupAnimCalls++;
+                                mod = true;
+                            }
+                            else if (mr.Name == "SetInteger")
+                            {
+                                ins.OpCode = OpCodes.Call;
+                                ins.Operand = setIntCachedRef;
+                                dedupAnimCalls++;
+                                mod = true;
+                            }
+                            else if (mr.Name == "SetBool")
+                            {
+                                ins.OpCode = OpCodes.Call;
+                                ins.Operand = setBoolCachedRef;
+                                dedupAnimCalls++;
+                                mod = true;
+                            }
+                        }
+                        if (mod && !changed.Contains(m))
+                            changed.Add(m);
+                    }
                 }
                 if (dedupAnimCalls > 0)
                 {
                     sites += dedupAnimCalls;
-                    log.Add("VitaScriptOpt: deduplicated " + dedupAnimCalls + " Animator SetFloat/SetInteger/SetBool calls in PejAiAnimator");
+                    log.Add("VitaScriptOpt: deduplicated " + dedupAnimCalls + " Animator SetFloat/SetInteger/SetBool calls across PejAiAnimator & PejAiController");
                 }
             }
         }

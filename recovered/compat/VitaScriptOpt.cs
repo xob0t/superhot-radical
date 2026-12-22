@@ -61,7 +61,10 @@ namespace SHCompat
 
         // --- Vita FinalIK budget ---
         static bool s_IKConfigParsed;
-        static int s_IKMaxIter = 2;
+        // Full 4 iterations (original Unity value) so 6-bone rifle/shotgun AimIK chains and
+        // two-handed LeftHandIK grips converge cleanly; steady-state enemies early-out on iter 1
+        // via tolerance (IKSolverAim MinTol = 0.15 deg, IKSolverCCD MinTol = 0.01).
+        static int s_IKMaxIter = 4;
 
         // --- EasyLookAtPlayer per-frame shared cache ---
         static int s_LookAtFrame = -1;
@@ -491,12 +494,10 @@ namespace SHCompat
             s_LastAimCurveIn = float.NaN;
             s_EnemyVelCache.Clear();
             s_AgentSpeedCache.Clear();
-            s_EnemyBodyPosCache.Clear();
-            s_EnemyBodyRotCache.Clear();
-            s_EnemyRootYawCache.Clear();
             s_CleanBodyIds.Clear();
             s_SightCache.Clear();
             s_EnemyAnimLod.Clear();
+            s_WeaponShotGraceUntil.Clear();
             s_EnemyContactShadows.Clear();
         }
 
@@ -2795,6 +2796,10 @@ namespace SHCompat
             solver.DoUpdate = false;
         }
 
+        // Per-WeaponSocket post-shot grace window (frames) so a weapon never snaps back to raw
+        // Animator pose right after firing while bullets are leaving the barrel.
+        static readonly Dictionary<int, int> s_WeaponShotGraceUntil = new Dictionary<int, int>();
+
         public static void FastUpdateWeaponSocketIK(WeaponSocket ws, bool mustSolveNow, Transform ownerTf)
         {
             if (ws == null || ws.AimIK == null)
@@ -2810,16 +2815,32 @@ namespace SHCompat
             if (aimZero && leftZero)
                 return;
 
-            if (VitaPostFX.Enabled() && !mustSolveNow && ownerTf != null)
+            if (VitaPostFX.Enabled())
             {
-                EnsureLookAtCam();
-                if (s_LookAtHasCam)
+                int frame = Time.frameCount;
+                int wsId = ws.GetInstanceID();
+                if (mustSolveNow)
                 {
-                    Vector3 d = ownerTf.position - s_LookAtCamPos;
-                    float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
-                    // Only skip WeaponSocket IK for enemies strictly behind the camera or very far away.
-                    if (sqrDist > 625f || IsStrictlyBehindCam(d, sqrDist))
-                        return;
+                    s_WeaponShotGraceUntil[wsId] = frame + 30;
+                }
+                else if (ownerTf != null)
+                {
+                    int graceUntil;
+                    bool inGrace = s_WeaponShotGraceUntil.TryGetValue(wsId, out graceUntil) && frame <= graceUntil;
+                    if (!inGrace)
+                    {
+                        EnsureLookAtCam();
+                        if (s_LookAtHasCam)
+                        {
+                            Vector3 d = ownerTf.position - s_LookAtCamPos;
+                            float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
+                            // Never skip WeaponSocket IK for visible enemies (at any distance) or
+                            // close off-camera enemies (<= 10 m) so rifles/shotguns/pistols stay
+                            // aimed with their bullets and two-handed LeftHandIK grips never detach.
+                            if (sqrDist > 100f && IsStrictlyBehindCam(d, sqrDist))
+                                return;
+                        }
+                    }
                 }
             }
 
@@ -3299,6 +3320,7 @@ namespace SHCompat
         {
             public int SpawnFrame;
             public int LastFrame;
+            public int ShotGraceUntil;
             public float AccumDt;
             public bool ManualMode;
             public bool SteppedThisFrame;
@@ -3523,7 +3545,11 @@ namespace SHCompat
                 return true;
             }
 
-            bool critical = deferredBulletSpawn || grabIKWeight > 0.01f || useBodyRotation || animAimIKWeight;
+            if (deferredBulletSpawn)
+                st.ShotGraceUntil = frame + 30;
+
+            bool critical = deferredBulletSpawn || frame <= st.ShotGraceUntil ||
+                            grabIKWeight > 0.01f || useBodyRotation || animAimIKWeight;
 
             bool wantStagger = false;
             if (!critical)
@@ -3536,12 +3562,10 @@ namespace SHCompat
                     bool closeMelee = (meleeWeight > 0.25f || meleeWeaponWeight > 0.25f) && sqrDist < 25f;
                     if (!closeMelee)
                     {
-                        // Only stagger enemies strictly behind the camera (>123 deg) or very distant (>25 m).
-                        // Visible close/midground enemies always animate at full 30 Hz even in slow-mo so
-                        // skeleton animation never lags behind 30 Hz root motion.
-                        bool behindCam = IsStrictlyBehindCam(d, sqrDist);
-                        bool farEnemy = sqrDist > 625f; // > 25 m away
-                        wantStagger = behindCam || farEnemy;
+                        // Only stagger enemies strictly behind the camera (>123 deg) and >10 m away.
+                        // Visible enemies at any distance always animate at full 30 Hz so distant
+                        // corridor enemies (e.g. hallOfFame, TirAlley) never desync poses or IK.
+                        wantStagger = sqrDist > 100f && IsStrictlyBehindCam(d, sqrDist);
                     }
                 }
             }
@@ -3649,9 +3673,6 @@ namespace SHCompat
 
         static readonly Dictionary<int, EnemyVelCacheEntry> s_EnemyVelCache = new Dictionary<int, EnemyVelCacheEntry>();
         static readonly Dictionary<int, float> s_AgentSpeedCache = new Dictionary<int, float>();
-        static readonly Dictionary<int, Vector3> s_EnemyBodyPosCache = new Dictionary<int, Vector3>();
-        static readonly Dictionary<int, Quaternion> s_EnemyBodyRotCache = new Dictionary<int, Quaternion>();
-        static readonly Dictionary<int, float> s_EnemyRootYawCache = new Dictionary<int, float>();
 
         public static Vector2 FastGetCurrentVelocity(
             PejAiController ctrl,
@@ -3707,33 +3728,25 @@ namespace SHCompat
         {
             if (tf == null)
                 return;
-            int id = tf.GetInstanceID();
-            float prev;
-            if (s_EnemyRootYawCache.TryGetValue(id, out prev) && Math.Abs(prev - yaw) < 1e-4f)
+            // Compare against live Transform rotation (never a static cache that can desync
+            // if spawn, Animator, or parent rotation modifies the Transform externally).
+            Quaternion target = Quaternion.Euler(0f, yaw, 0f);
+            if (Math.Abs(Quaternion.Dot(tf.rotation, target)) >= 0.999999f)
                 return;
-            s_EnemyRootYawCache[id] = yaw;
-            tf.rotation = Quaternion.Euler(0f, yaw, 0f);
+            tf.rotation = target;
         }
 
         public static void SetEnemyBodyTransformIfChanged(Transform tf, Vector3 pos, Quaternion rot)
         {
             if (tf == null)
                 return;
-            int id = tf.GetInstanceID();
-            Vector3 prevPos;
-            if (!s_EnemyBodyPosCache.TryGetValue(id, out prevPos) ||
-                (pos - prevPos).sqrMagnitude > 1e-8f)
-            {
-                s_EnemyBodyPosCache[id] = pos;
+            // Enemy AnimationClips animate <ROOT:EnemyBody> localPosition/localRotation every frame.
+            // Compare against live Transform state so Animator root-offset writes are always cancelled
+            // even when the enemy's root world position has not moved.
+            if ((tf.position - pos).sqrMagnitude > 1e-8f)
                 tf.position = pos;
-            }
-            Quaternion prevRot;
-            if (!s_EnemyBodyRotCache.TryGetValue(id, out prevRot) ||
-                Math.Abs(Quaternion.Dot(rot, prevRot)) < 0.999999f)
-            {
-                s_EnemyBodyRotCache[id] = rot;
+            if (Math.Abs(Quaternion.Dot(tf.rotation, rot)) < 0.999999f)
                 tf.rotation = rot;
-            }
         }
 
         // --- 5. Centralized PiotrThis.FixedUpdate (eliminates ~22,800 MonoBehaviour dispatches) ---
