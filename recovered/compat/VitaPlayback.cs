@@ -817,6 +817,7 @@ namespace SHCompat
 
         public static void BeginPlaybackScenePrep()
         {
+            VitaEnemyProxy.DeactivateAll();
             inPlaybackScenePrep = true;
         }
 
