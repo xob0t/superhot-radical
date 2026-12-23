@@ -741,17 +741,29 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("OnBulletPoolExitAudio", opt_pass)
         self.assertIn("OnBulletPoolEnterAudio", opt_pass)
 
-        # 2. Ambient audio sanity: R_TrafoHigh distance mute (>8.5 m) & R_Lamp_buzz nearest-2 cap.
+        # 2. Ambient audio sanity: R_TrafoHigh distance mute (>8.5 m) & R_Lamp_buzz nearest-2 cap,
+        #    applied immediately on scene change once a listener position exists (no 15-frame wait).
         self.assertIn("TickVitaAmbientAudio", opt_src)
         self.assertIn("VitaTrafoMuteDistSqr = 72.25f", opt_src)
         self.assertIn("VitaMaxActiveLampBuzz = 2", opt_src)
         self.assertIn('"R_TrafoHigh"', opt_src)
         self.assertIn('"R_Lamp_buzz"', opt_src)
         self.assertIn("VitaScriptOpt.TickVitaAmbientAudio(sceneHandle);", pfx_src)
+        tick_amb = opt_src.split("public static void TickVitaAmbientAudio(", 1)[1].split(
+            "\n        // --- 12. Vita weapon", 1
+        )[0]
+        self.assertIn("bool sceneChanged = (sceneHandle != s_AmbientSceneHandle);", tick_amb)
+        self.assertLess(tick_amb.index("EnsureLookAtCam();"), tick_amb.index("s_AmbientLastTickFrame = frame;"))
+        self.assertNotIn(".Pause()", tick_amb)
+        self.assertIn("src.Stop();", tick_amb)
 
-        # 3. Intact-enemy single-SkinnedMeshRenderer proxy (11 -> 1 draw) with replay-safe
-        #    RendererWrapper.enabled/isVisible and instant fallback on damage/material changes.
+        # 3. Intact-enemy single-SkinnedMeshRenderer proxy (11 -> 1 draw) disabled by default on
+        #    Vita (preserves Radical's rigid single-bone fast path) with opt-in env override and
+        #    replay-safe RendererWrapper.enabled/isVisible + instant fallback on damage/material changes.
         self.assertIn("public static class VitaEnemyProxy", proxy_src)
+        self.assertIn("static bool s_Enabled = false;", proxy_src)
+        self.assertIn('"SUPERHOT_VITA_ENEMY_PROXY"', proxy_src)
+        self.assertIn('"RADICAL_SUPERHOT_VITA_ENEMY_PROXY"', proxy_src)
         self.assertIn("MAIN RedCrystalNuEnemyMaterial", proxy_src)
         self.assertIn("IsCoveredEnabled", proxy_src)
         self.assertIn("IsCoveredVisible", proxy_src)

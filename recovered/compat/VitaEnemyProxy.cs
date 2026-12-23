@@ -1,15 +1,21 @@
-// Intact-enemy single-SkinnedMeshRenderer proxy for PS Vita (11 body parts -> 1 draw call).
+// Opt-in intact-enemy single-SkinnedMeshRenderer proxy for PS Vita (11 body parts -> 1 draw call).
 //
-// Every intact enemy (PejAiBody) normally renders 11 separate SkinnedMeshRenderer body parts
-// sharing the exact same skeleton and MAIN RedCrystalNuEnemyMaterial. When an enemy is alive,
-// intact, finished spawning, and has no active material effect (pickup/hotswitch highlight,
-// white hit flash, spawn dissolve, EnemiesVisibleOnlyOnMove), VitaEnemyProxy combines those
-// parts into 1 cached SkinnedMeshRenderer proxy while keeping RendererWrapper.enabled /
-// isVisible reporting true so SHReplays records all 11 individual parts faithfully.
+// Disabled by default on Vita: SUPERHOT's 11 enemy body-part meshes are largely 1-bone rigid
+// meshes that hit Radical's zero-cost `try_rigid_single_bone_world()` fast path
+// (`runtime/render/skinning.cpp` — zero CPU skinning, zero dynamic vertex uploads). Merging all
+// 11 parts into a single 21-bone, 5,155-vertex `SkinnedMeshRenderer` defeats `is_rigid_single_bone()`,
+// tripling CPU skinning and LPDDR vertex upload traffic (`96.7 -> 286.1 KiB/frame` in hallOfFame)
+// and adding ~1.9 MiB of managed GC setup allocation, outweighing the draw-call reduction on Vita.
 //
-// Any damage, limb shatter, kill, material switch, highlight, or replay playback immediately
-// disables the proxy and re-enables the individual SkinnedMeshRenderers on the exact same frame.
-// Override via SUPERHOT_VITA_ENEMY_PROXY=0|1.
+// Keep the replay-safe proxy implementation available as an opt-in experiment via
+// `SUPERHOT_VITA_ENEMY_PROXY=1` or `RADICAL_SUPERHOT_VITA_ENEMY_PROXY=1`. When disabled (default),
+// all public entry points are instant O(1) no-ops with zero allocations.
+//
+// When opted in: every intact enemy (PejAiBody) combines its 11 MAIN RedCrystalNuEnemyMaterial
+// body parts into 1 cached SkinnedMeshRenderer proxy while keeping RendererWrapper.enabled /
+// isVisible reporting true so SHReplays records all 11 individual parts faithfully. Any damage,
+// limb shatter, kill, material switch, highlight, or replay playback immediately disables the
+// proxy and re-enables the individual SkinnedMeshRenderers on the exact same frame.
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -48,7 +54,7 @@ namespace SHCompat
         }
 
         static bool s_ConfigParsed;
-        static bool s_Enabled = true;
+        static bool s_Enabled = false;
 
         static int s_SceneHandle = int.MinValue;
         static int s_CoveredCount;
@@ -70,10 +76,12 @@ namespace SHCompat
             {
                 s_ConfigParsed = true;
                 string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_ENEMY_PROXY");
-                if (env == "0")
-                    s_Enabled = false;
-                else if (env == "1")
+                if (string.IsNullOrEmpty(env))
+                    env = Environment.GetEnvironmentVariable("RADICAL_SUPERHOT_VITA_ENEMY_PROXY");
+                if (env == "1")
                     s_Enabled = true;
+                else if (env == "0")
+                    s_Enabled = false;
             }
             return s_Enabled;
         }
@@ -607,7 +615,7 @@ namespace SHCompat
 
         public static void DeactivateBody(PejAiBody body)
         {
-            if (s_CoveredCount == 0 && s_BodyStates.Count == 0)
+            if (!s_Enabled || (s_CoveredCount == 0 && s_BodyStates.Count == 0))
                 return;
             if (body == null)
                 return;
@@ -618,7 +626,7 @@ namespace SHCompat
 
         public static void DeactivateForWrapper(RendererWrapper rw)
         {
-            if (s_CoveredCount == 0 || rw == null)
+            if (!s_Enabled || s_CoveredCount == 0 || rw == null)
                 return;
             EnemyProxyState state;
             if (s_WrapperToState.TryGetValue(rw.GetInstanceID(), out state))
@@ -627,7 +635,7 @@ namespace SHCompat
 
         public static void DeactivateForWrapperPermanent(RendererWrapper rw)
         {
-            if (s_CoveredCount == 0 || rw == null)
+            if (!s_Enabled || s_CoveredCount == 0 || rw == null)
                 return;
             EnemyProxyState state;
             if (s_WrapperToState.TryGetValue(rw.GetInstanceID(), out state))
@@ -636,7 +644,7 @@ namespace SHCompat
 
         public static void DeactivateAll()
         {
-            if (s_BodyStates.Count == 0 && s_CoveredCount == 0)
+            if (!s_Enabled || (s_BodyStates.Count == 0 && s_CoveredCount == 0))
                 return;
             foreach (var kv in s_BodyStates)
             {
@@ -650,7 +658,7 @@ namespace SHCompat
 
         public static void OnWrapperMaterialDirty(RendererWrapper rw, bool requiresUpdate)
         {
-            if (!requiresUpdate || s_CoveredCount == 0 || rw == null)
+            if (!s_Enabled || !requiresUpdate || s_CoveredCount == 0 || rw == null)
                 return;
             EnemyProxyState state;
             if (s_WrapperToState.TryGetValue(rw.GetInstanceID(), out state))
@@ -659,7 +667,7 @@ namespace SHCompat
 
         public static bool IsCoveredEnabled(RendererWrapper rw)
         {
-            if (s_CoveredCount == 0 || rw == null)
+            if (!s_Enabled || s_CoveredCount == 0 || rw == null)
                 return false;
             EnemyProxyState state;
             return s_WrapperToState.TryGetValue(rw.GetInstanceID(), out state) &&
@@ -668,7 +676,7 @@ namespace SHCompat
 
         public static bool IsCoveredVisible(RendererWrapper rw)
         {
-            if (s_CoveredCount == 0 || rw == null)
+            if (!s_Enabled || s_CoveredCount == 0 || rw == null)
                 return false;
             EnemyProxyState state;
             return s_WrapperToState.TryGetValue(rw.GetInstanceID(), out state) &&
