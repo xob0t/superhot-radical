@@ -5103,7 +5103,8 @@ namespace SHCompat
             if (!VitaPostFX.Enabled())
                 return;
 
-            if (sceneHandle != s_AmbientSceneHandle)
+            bool sceneChanged = (sceneHandle != s_AmbientSceneHandle);
+            if (sceneChanged)
             {
                 s_AmbientSceneHandle = sceneHandle;
                 s_AmbientLastTickFrame = -100;
@@ -5148,14 +5149,27 @@ namespace SHCompat
                 return;
 
             int frame = Time.frameCount;
-            if (s_AmbientLastTickFrame >= 0 && (frame - s_AmbientLastTickFrame) < VitaAmbientUpdateIntervalFrames)
+            if (!sceneChanged && s_AmbientLastTickFrame >= 0 && (frame - s_AmbientLastTickFrame) < VitaAmbientUpdateIntervalFrames)
                 return;
-            s_AmbientLastTickFrame = frame;
 
+            Vector3 camPos;
             EnsureLookAtCam();
-            if (!s_LookAtHasCam)
-                return;
-            Vector3 camPos = s_LookAtCamPos;
+            if (s_LookAtHasCam)
+            {
+                camPos = s_LookAtCamPos;
+            }
+            else
+            {
+                PlayerController pc = PlayerController.Instance;
+                if (pc == null)
+                    return;
+                camPos = pc.transform.position;
+            }
+
+            // Only advance the periodic throttle once we actually have a listener position
+            // and apply the mute/cap scan, so scene load frames without a camera yet retry
+            // immediately on the next frame instead of waiting 15 frames while streams decode.
+            s_AmbientLastTickFrame = frame;
 
             for (int i = 0; i < trafoCount; i++)
             {
@@ -5169,13 +5183,13 @@ namespace SHCompat
                 if (!muted && sqr > VitaTrafoMuteDistSqr)
                 {
                     src.mute = true;
-                    src.Pause();
+                    if (src.isPlaying)
+                        src.Stop();
                     s_TrafoMuted[i] = true;
                 }
                 else if (muted && sqr <= VitaTrafoUnmuteDistSqr)
                 {
                     src.mute = false;
-                    src.UnPause();
                     if (!src.isPlaying && src.isActiveAndEnabled)
                         src.Play();
                     s_TrafoMuted[i] = false;
@@ -5217,13 +5231,13 @@ namespace SHCompat
                     if (!keep && !muted)
                     {
                         src.mute = true;
-                        src.Pause();
+                        if (src.isPlaying)
+                            src.Stop();
                         s_LampBuzzMuted[i] = true;
                     }
                     else if (keep && muted)
                     {
                         src.mute = false;
-                        src.UnPause();
                         if (!src.isPlaying && src.isActiveAndEnabled)
                             src.Play();
                         s_LampBuzzMuted[i] = false;
