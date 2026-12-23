@@ -78,8 +78,20 @@ namespace SHCompat
         static readonly List<PiotrThis> s_PendingPiotrStarts = new List<PiotrThis>();
         static readonly List<PiotrThis> s_PendingPiotrRecords = new List<PiotrThis>();
         static readonly HashSet<int> s_PendingPiotrRecordIds = new HashSet<int>();
+        static readonly List<PiotrThis> s_DeferredEnemyRecords = new List<PiotrThis>();
+        static readonly HashSet<int> s_DeferredEnemyRecordIds = new HashSet<int>();
         static readonly HashSet<int> s_SettledRecorderIds = new HashSet<int>();
         static int s_PendingPiotrRecordScene = int.MinValue;
+
+        // Zero-alloc per-flush bone Transform pose cache (256-slot open-addressed table stamped by
+        // s_BonePoseGen so shared skeleton bones across an enemy's 11 body parts read position/rotation
+        // once instead of 5-11x per EnemyMaster.Record()).
+        const int BonePoseCacheMask = 255;
+        static readonly int[] s_BonePoseIds = new int[256];
+        static readonly int[] s_BonePoseGens = new int[256];
+        static readonly Vector3[] s_BonePosePos = new Vector3[256];
+        static readonly Quaternion[] s_BonePoseRot = new Quaternion[256];
+        static int s_BonePoseGen;
 
         // --- Vita distance-adaptive bullet & trail visibility ---
         static bool s_VisConfigParsed;
@@ -511,6 +523,8 @@ namespace SHCompat
             s_PendingBodyPartCollisions.Clear();
             s_PendingBodyPartCollisionIds.Clear();
             s_DeadEnemyShatterCounts.Clear();
+            s_DeferredEnemyRecords.Clear();
+            s_DeferredEnemyRecordIds.Clear();
         }
 
         public static void RegisterPendingPiotrRecord(PiotrThis p)
@@ -524,9 +538,23 @@ namespace SHCompat
                 s_PendingPiotrRecordScene = handle;
                 s_PendingPiotrRecords.Clear();
                 s_PendingPiotrRecordIds.Clear();
+                s_DeferredEnemyRecords.Clear();
+                s_DeferredEnemyRecordIds.Clear();
             }
             int id = p.GetInstanceID();
-            if (s_SettledRecorderIds.Contains(id) || !s_PendingPiotrRecordIds.Add(id))
+            if (s_SettledRecorderIds.Contains(id))
+                return;
+            // On Vita, spread heavy EnemyMaster skeleton recordings (11 body parts / ~180 bone
+            // timelines each) across frames (including fixed==0 frames) so fixed>=1 frames never
+            // stall flushing multiple enemies simultaneously, while Camera/Weapons/Bullets/Trails
+            // always flush immediately on the exact step they are queued.
+            if (VitaPostFX.Enabled() && p.mode == PiotrThis.PiotringMode.EnemyMaster)
+            {
+                if (s_DeferredEnemyRecordIds.Add(id))
+                    s_DeferredEnemyRecords.Add(p);
+                return;
+            }
+            if (!s_PendingPiotrRecordIds.Add(id))
                 return;
             s_PendingPiotrRecords.Add(p);
         }
@@ -568,11 +596,13 @@ namespace SHCompat
         static bool s_FlushVita;
         static bool s_FlushSkipBoneScale;
         static float s_FlushCurrentTime;
+        static int s_FlushSceneHandle = int.MinValue;
 
         public static void FlushPendingPiotrRecords()
         {
             int count = s_PendingPiotrRecords.Count;
-            if (count == 0)
+            int enemyCount = s_DeferredEnemyRecords.Count;
+            if (count == 0 && enemyCount == 0)
                 return;
 
             int handle = GetActiveSceneHandleCached();
@@ -581,6 +611,8 @@ namespace SHCompat
                 s_PendingPiotrRecordScene = handle;
                 s_PendingPiotrRecords.Clear();
                 s_PendingPiotrRecordIds.Clear();
+                s_DeferredEnemyRecords.Clear();
+                s_DeferredEnemyRecordIds.Clear();
                 return;
             }
 
@@ -589,13 +621,23 @@ namespace SHCompat
             {
                 s_PendingPiotrRecords.Clear();
                 s_PendingPiotrRecordIds.Clear();
+                s_DeferredEnemyRecords.Clear();
+                s_DeferredEnemyRecordIds.Clear();
                 return;
             }
 
             s_FlushVita = VitaPostFX.Enabled();
             s_FlushCurrentTime = mgr.CurrentTime;
+            s_FlushSceneHandle = handle;
             s_FlushSkipBoneScale = s_FlushVita &&
                 (GameplayModifiers.CURRENT == null || (!GameplayModifiers.CURRENT.Chibi && !GameplayModifiers.CURRENT.BigHead));
+            s_BonePoseGen++;
+            if (s_BonePoseGen == 0)
+            {
+                Array.Clear(s_BonePoseGens, 0, s_BonePoseGens.Length);
+                s_BonePoseGen = 1;
+            }
+
             s_InFlushPendingPiotrRecords = true;
             try
             {
@@ -605,13 +647,48 @@ namespace SHCompat
                     if (p != null && p.isActiveAndEnabled)
                         p.Record();
                 }
+
+                if (enemyCount > 0)
+                {
+                    // Drain at most 1 EnemyMaster per LateUpdate frame normally (2 if backlog > 4
+                    // in dense 8-enemy rooms like CageFight) so skeleton recording cost is spread
+                    // smoothly across both fixed>=1 and fixed==0 frames.
+                    int enemyBudget = enemyCount > 4 ? 2 : 1;
+                    int flushed = 0;
+                    int consumed = 0;
+                    while (consumed < enemyCount && flushed < enemyBudget)
+                    {
+                        PiotrThis ep = s_DeferredEnemyRecords[consumed++];
+                        if (ep != null)
+                        {
+                            s_DeferredEnemyRecordIds.Remove(ep.GetInstanceID());
+                            if (ep.isActiveAndEnabled)
+                            {
+                                ep.Record();
+                                flushed++;
+                            }
+                        }
+                    }
+                    if (consumed >= enemyCount)
+                    {
+                        s_DeferredEnemyRecords.Clear();
+                        s_DeferredEnemyRecordIds.Clear();
+                    }
+                    else if (consumed > 0)
+                    {
+                        s_DeferredEnemyRecords.RemoveRange(0, consumed);
+                    }
+                }
             }
             finally
             {
                 s_InFlushPendingPiotrRecords = false;
             }
-            s_PendingPiotrRecords.Clear();
-            s_PendingPiotrRecordIds.Clear();
+            if (count > 0)
+            {
+                s_PendingPiotrRecords.Clear();
+                s_PendingPiotrRecordIds.Clear();
+            }
         }
 
         // --- Vita distance-adaptive bullet & trail visibility ---
@@ -881,6 +958,7 @@ namespace SHCompat
         static int s_AnimHdrSceneHandle = int.MinValue;
         static readonly HashSet<int> s_AnimHdrInitialized = new HashSet<int>();
         static readonly List<PejAiController> s_LodSorted = new List<PejAiController>();
+        static readonly Comparison<PejAiController> s_LodCompare = CompareControllersByPlayerDist;
         static Vector3 s_LodPlayerPos;
 
         struct DebrisEntry
@@ -1148,9 +1226,38 @@ namespace SHCompat
             return false;
         }
 
-        // Fast single-read recording path for SHTransformKeyFrame / SHBoneTransformKeyFrame timelines.
+        static void ReadBonePoseCached(Transform tf, out Vector3 pos, out Quaternion rot)
+        {
+            int gen = s_BonePoseGen;
+            int tid = tf.GetInstanceID();
+            int slot = (int)(((uint)tid * 2654435761u) >> 24) & BonePoseCacheMask;
+            if (s_BonePoseGens[slot] == gen && s_BonePoseIds[slot] == tid)
+            {
+                pos = s_BonePosePos[slot];
+                rot = s_BonePoseRot[slot];
+                return;
+            }
+            int slot2 = (slot + 1) & BonePoseCacheMask;
+            if (s_BonePoseGens[slot2] == gen && s_BonePoseIds[slot2] == tid)
+            {
+                pos = s_BonePosePos[slot2];
+                rot = s_BonePoseRot[slot2];
+                return;
+            }
+            pos = tf.position;
+            rot = tf.rotation;
+            int target = (s_BonePoseGens[slot] != gen) ? slot : slot2;
+            s_BonePoseIds[target] = tid;
+            s_BonePoseGens[target] = gen;
+            s_BonePosePos[target] = pos;
+            s_BonePoseRot[target] = rot;
+        }
+
+        // Fast single-read recording path for SHTransformKeyFrame / SHBoneTransformKeyFrame,
+        // SHRendererVisibilityKeyFrame, and default-material SHFloatMaterialPropertyKeyFrame timelines.
         // On PC: 100% exact equality semantics while eliminating duplicate get_position/get_rotation/get_lossyScale icalls.
-        // On Vita: also skips get_lossyScale() on enemy bones when Chibi/BigHead are off and filters sub-2mm bone jitter.
+        // On Vita: caches shared skeleton bone poses per flush, skips get_lossyScale() on enemy bones
+        // when Chibi/BigHead are off, and filters sub-4mm bone micro-jitter to slash GC allocations.
         public static bool TryFastRecordTransformTimeline(
             SHTimeline timeline,
             PiotrThis recorder,
@@ -1159,8 +1266,64 @@ namespace SHCompat
             if (timeline == null || recorder == null || timeline.Timeline == null || timeline.Timeline.Count == 0)
                 return false;
 
-            SHTransformKeyFrame lastTf = timeline.Timeline.Last.Value as SHTransformKeyFrame;
-            if (lastTf == null || lastTf.CameraRelative)
+            SHKeyFrame lastVal = timeline.Timeline.Last.Value;
+            SHTransformKeyFrame lastTf = lastVal as SHTransformKeyFrame;
+            if (lastTf == null)
+            {
+                // Fast-path unchanged visibility keyframes (avoids virtual GetLastKeyFrame/IsEqual + CurrentTime lookup).
+                SHRendererVisibilityKeyFrame visKf = lastVal as SHRendererVisibilityKeyFrame;
+                if (visKf != null)
+                {
+                    RendererWrapper rw = recorder.RendererWrapper;
+                    if (rw != null && rw.enabled == visKf.RendererVisibility)
+                    {
+                        prevTime = s_InFlushPendingPiotrRecords ? s_FlushCurrentTime : SHReplaysManager.Instance.CurrentTime;
+                        return true;
+                    }
+                    return false;
+                }
+
+                // Fast-path unchanged default-material float keyframes when MaterialInstance is still null
+                // (avoids native Material.GetFloat icall on un-cloned enemy/prop materials).
+                SHFloatMaterialPropertyKeyFrame fltKf = lastVal as SHFloatMaterialPropertyKeyFrame;
+                if (fltKf != null)
+                {
+                    RendererWrapper rw = recorder.RendererWrapper;
+                    MaterialWrapper[] mats = rw != null ? rw.materials : null;
+                    int mi = recorder.CurrentMaterialIndex;
+                    if (mats != null && mi >= 0 && mi < mats.Length)
+                    {
+                        MaterialWrapper mw = mats[mi];
+                        if (mw != null && mw.MaterialInstance == null &&
+                            mw.MaterialDefinition != null && mw.MaterialDefinition.Material != null)
+                        {
+                            int sh = s_InFlushPendingPiotrRecords ? s_FlushSceneHandle : GetActiveSceneHandleCached();
+                            if (sh != s_MatDefScene)
+                            {
+                                s_MatDefScene = sh;
+                                s_MatDefFloats.Clear();
+                            }
+                            Material defMat = mw.MaterialDefinition.Material;
+                            int propId = recorder.CurrentMaterialPropertyID;
+                            long key = ((long)defMat.GetInstanceID() << 32) | (uint)propId;
+                            DefaultMatFloatEntry entry;
+                            if (!s_MatDefFloats.TryGetValue(key, out entry))
+                            {
+                                entry.HasProp = defMat.HasProperty(propId);
+                                entry.Value = entry.HasProp ? defMat.GetFloat(propId) : 0f;
+                                s_MatDefFloats[key] = entry;
+                            }
+                            if (entry.HasProp && Math.Abs(fltKf.Value - entry.Value) < 0.001f)
+                            {
+                                prevTime = s_InFlushPendingPiotrRecords ? s_FlushCurrentTime : SHReplaysManager.Instance.CurrentTime;
+                                return true;
+                            }
+                        }
+                    }
+                }
+                return false;
+            }
+            if (lastTf.CameraRelative)
                 return false;
 
             bool isBone = lastTf is SHBoneTransformKeyFrame;
@@ -1168,8 +1331,18 @@ namespace SHCompat
             if (tf == null)
                 return false;
 
-            Vector3 pos = tf.position;
-            Quaternion rot = tf.rotation;
+            Vector3 pos;
+            Quaternion rot;
+            if (isBone && s_InFlushPendingPiotrRecords)
+            {
+                ReadBonePoseCached(tf, out pos, out rot);
+            }
+            else
+            {
+                pos = tf.position;
+                rot = tf.rotation;
+            }
+
             bool vita = s_InFlushPendingPiotrRecords ? s_FlushVita : VitaPostFX.Enabled();
             bool skipBoneScale = isBone && (s_InFlushPendingPiotrRecords
                 ? s_FlushSkipBoneScale
@@ -1742,7 +1915,7 @@ namespace SHCompat
             s_LodSorted.Clear();
             for (int i = 0; i < count; i++)
                 s_LodSorted.Add(controllers[i]);
-            s_LodSorted.Sort(CompareControllersByPlayerDist);
+            s_LodSorted.Sort(s_LodCompare);
             int highCount = count < 12 ? count : 12;
             for (int i = 0; i < highCount; i++)
             {
@@ -3275,6 +3448,85 @@ namespace SHCompat
                 s_EnableEnemyAnimLod = true;
         }
 
+        // --- 1b. Disable unused DebugText draws & Update loops once per scene on Vita ---
+        static int s_DebugTextPruneScene = int.MinValue;
+
+        static void DisableDebugTextObject(GameObject go)
+        {
+            if (go == null)
+                return;
+            Renderer r = go.GetComponent<Renderer>();
+            if (r != null && r.enabled)
+                r.enabled = false;
+            if (go.activeSelf)
+                go.SetActive(false);
+        }
+
+        static void DisableEnemyDebugText(PejAiController ctrl, Transform enemyRoot)
+        {
+            if (ctrl != null)
+            {
+                ctrl.useDebugText = false;
+                Transform cdt = ctrl.transform != null ? ctrl.transform.Find("DebugText") : null;
+                if (cdt != null)
+                    DisableDebugTextObject(cdt.gameObject);
+            }
+            if (enemyRoot != null)
+            {
+                Transform dt = enemyRoot.Find("DebugText");
+                if (dt != null)
+                    DisableDebugTextObject(dt.gameObject);
+            }
+        }
+
+        public static void DisableUnusedDebugText(int sceneHandle)
+        {
+            if (!VitaPostFX.Enabled() || sceneHandle == s_DebugTextPruneScene)
+                return;
+            s_DebugTextPruneScene = sceneHandle;
+
+#pragma warning disable 612
+            DebugText[] dts = UnityEngine.Object.FindObjectsOfType<DebugText>();
+            if (dts != null)
+            {
+                for (int i = 0; i < dts.Length; i++)
+                {
+                    if (dts[i] != null && dts[i].enabled)
+                        dts[i].enabled = false;
+                }
+            }
+#pragma warning restore 612
+
+            DebugTextBillboard[] bbs = UnityEngine.Object.FindObjectsOfType<DebugTextBillboard>();
+            if (bbs != null)
+            {
+                for (int i = 0; i < bbs.Length; i++)
+                {
+                    if (bbs[i] != null && bbs[i].enabled)
+                        bbs[i].enabled = false;
+                }
+            }
+
+            PejAiController[] ctrls = UnityEngine.Object.FindObjectsOfType<PejAiController>();
+            if (ctrls != null)
+            {
+                for (int i = 0; i < ctrls.Length; i++)
+                    DisableEnemyDebugText(ctrls[i], null);
+            }
+
+            MeshRenderer[] mrs = UnityEngine.Object.FindObjectsOfType<MeshRenderer>();
+            if (mrs != null)
+            {
+                for (int i = 0; i < mrs.Length; i++)
+                {
+                    MeshRenderer mr = mrs[i];
+                    if (mr != null && mr.gameObject != null &&
+                        string.Equals(mr.gameObject.name, "DebugText", StringComparison.Ordinal))
+                        DisableDebugTextObject(mr.gameObject);
+                }
+            }
+        }
+
         public static void DisableNoControllerAnimators(int sceneHandle)
         {
             if (!VitaPostFX.Enabled() || sceneHandle == s_AnimPruneScene)
@@ -3775,7 +4027,11 @@ namespace SHCompat
 
         public static void AttachEnemyContactShadow(PejAiAnimator pa)
         {
-            if (pa == null || !EnsureContactShadowConfig())
+            if (pa == null)
+                return;
+            if (VitaPostFX.Enabled())
+                DisableEnemyDebugText(pa.GetComponentInParent<PejAiController>(), pa.transform);
+            if (!EnsureContactShadowConfig())
                 return;
             if (!EnsureContactShadowAssets())
                 return;
@@ -4465,6 +4721,13 @@ namespace SHCompat
                 s_PendingBodyPartCollisions.Add(bp);
         }
 
+        const int VitaMaxBodyPartCollisionsPerStep = 2;
+
+        public static int GetBodyPartCollisionStepBudget()
+        {
+            return VitaPostFX.Enabled() ? VitaMaxBodyPartCollisionsPerStep : int.MaxValue;
+        }
+
         public static PejAiBodyPart PopPendingBodyPartCollision()
         {
             int count = s_PendingBodyPartCollisions.Count;
@@ -4478,9 +4741,10 @@ namespace SHCompat
                 s_PendingBodyPartCollisionIds.Clear();
                 return null;
             }
-            int last = count - 1;
-            PejAiBodyPart bp = s_PendingBodyPartCollisions[last];
-            s_PendingBodyPartCollisions.RemoveAt(last);
+            // FIFO pop so the initial lethal impact runs immediately on step N while
+            // excess multi-pellet limb shatters spread cleanly onto step N+1 (33 ms later).
+            PejAiBodyPart bp = s_PendingBodyPartCollisions[0];
+            s_PendingBodyPartCollisions.RemoveAt(0);
             if (bp != null)
                 s_PendingBodyPartCollisionIds.Remove(bp.GetInstanceID());
             return bp;
@@ -4688,6 +4952,27 @@ namespace SHCompat
             }
             s_CentralRotatorIndex[id] = s_CentralRotators.Count;
             s_CentralRotators.Add(entry);
+        }
+
+        public static void UnregisterObjectRotator(ObjectRotator comp)
+        {
+            if (comp == null || s_CentralRotators.Count == 0)
+                return;
+            int id = comp.GetInstanceID();
+            int idx;
+            if (!s_CentralRotatorIndex.TryGetValue(id, out idx))
+                return;
+            s_CentralRotatorIndex.Remove(id);
+            int last = s_CentralRotators.Count - 1;
+            if (idx >= 0 && idx < last)
+            {
+                CentralizedRotator moved = s_CentralRotators[last];
+                s_CentralRotators[idx] = moved;
+                if (moved.Comp != null)
+                    s_CentralRotatorIndex[moved.Comp.GetInstanceID()] = idx;
+            }
+            if (last >= 0 && idx >= 0 && idx <= last)
+                s_CentralRotators.RemoveAt(last);
         }
 
         public static void TickObjectRotators(int sceneHandle)

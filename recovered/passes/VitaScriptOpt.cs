@@ -5901,6 +5901,7 @@ static class VitaScriptOpt
                     var regBpRef = new MethodReference("RegisterPendingBodyPartCollision", module.TypeSystem.Void, scriptOptType) { HasThis = false };
                     regBpRef.Parameters.Add(new ParameterDefinition(bpType));
                     var popBpRef = new MethodReference("PopPendingBodyPartCollision", bpType, scriptOptType) { HasThis = false };
+                    var budgetBpRef = new MethodReference("GetBodyPartCollisionStepBudget", module.TypeSystem.Int32, scriptOptType) { HasThis = false };
 
                     Repairs.Cleanup.LongBranches(bpOnCol.Body);
                     ILProcessor oil = bpOnCol.Body.GetILProcessor();
@@ -5913,21 +5914,32 @@ static class VitaScriptOpt
                     bpFixed.Name = "__VitaRemovedFixedUpdate";
 
                     // Add public static void PejAiBodyPart.__VitaFlushPendingCollisions()
+                    // On Vita, caps handled collisions to 2 per FixedUpdate step (remaining collisions
+                    // stay queued in FIFO order for the next step 33 ms later, eliminating 24 ms multi-part
+                    // shatter spikes). On PC, budget is int.MaxValue (unlimited).
                     var flushMethod = new MethodDefinition(
                         "__VitaFlushPendingCollisions",
                         MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
                         module.TypeSystem.Void);
                     var vBp = new VariableDefinition(bpType);
                     var vCol = new VariableDefinition(fCol.FieldType);
+                    var vBudget = new VariableDefinition(module.TypeSystem.Int32);
                     flushMethod.Body.Variables.Add(vBp);
                     flushMethod.Body.Variables.Add(vCol);
+                    flushMethod.Body.Variables.Add(vBudget);
                     flushMethod.Body.InitLocals = true;
                     {
                         ILProcessor fil = flushMethod.Body.GetILProcessor();
-                        Instruction loopStart = fil.Create(OpCodes.Call, popBpRef);
+                        Instruction loopStart = fil.Create(OpCodes.Ldloc, vBudget);
                         Instruction done = fil.Create(OpCodes.Ret);
 
+                        fil.Emit(OpCodes.Call, budgetBpRef);
+                        fil.Emit(OpCodes.Stloc, vBudget);
+
                         fil.Append(loopStart);
+                        fil.Emit(OpCodes.Ldc_I4_0);
+                        fil.Emit(OpCodes.Ble, done);
+                        fil.Emit(OpCodes.Call, popBpRef);
                         fil.Emit(OpCodes.Stloc, vBp);
                         fil.Emit(OpCodes.Ldloc, vBp);
                         fil.Emit(OpCodes.Brfalse, done);
@@ -5945,6 +5957,10 @@ static class VitaScriptOpt
                         fil.Emit(OpCodes.Ldloc, vBp);
                         fil.Emit(OpCodes.Ldloc, vCol);
                         fil.Emit(OpCodes.Call, bpHandle);
+                        fil.Emit(OpCodes.Ldloc, vBudget);
+                        fil.Emit(OpCodes.Ldc_I4_1);
+                        fil.Emit(OpCodes.Sub);
+                        fil.Emit(OpCodes.Stloc, vBudget);
                         fil.Emit(OpCodes.Br, loopStart);
                         fil.Append(done);
                     }
@@ -6186,6 +6202,58 @@ static class VitaScriptOpt
                 changed.Add(rotStart);
                 sites++;
                 log.Add("VitaScriptOpt: centralized ObjectRotator into VitaPostFX.OnLateUpdate() via RegisterObjectRotator()");
+            }
+        }
+
+        // 18w4. DelayedInvokeMarshal.Update(): skip lock + 2 List<KeyValuePair<Guid, InvocationEntry>>
+        //       allocations + 2 Dictionary enumerations every frame when _invocationQueue is empty.
+        TypeDefinition dimType = module.GetType("Assets.Scripts.Utilities.DelayedInvokeMarshal");
+        MethodDefinition dimUpdate = dimType != null
+            ? dimType.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        FieldDefinition fInvQueue = dimType != null
+            ? dimType.Fields.SingleOrDefault(f => f.Name == "_invocationQueue")
+            : null;
+        if (dimUpdate != null && fInvQueue != null)
+        {
+            Instruction stIngameTime = null;
+            foreach (Instruction ins in dimUpdate.Body.Instructions)
+            {
+                var fr = ins.Operand as FieldReference;
+                if (ins.OpCode == OpCodes.Stsfld && fr != null && fr.Name == "ingameTimeSinceStartup")
+                {
+                    stIngameTime = ins;
+                    break;
+                }
+            }
+            var dictInst = fInvQueue.FieldType as GenericInstanceType;
+            if (stIngameTime != null && dictInst != null)
+            {
+                var getCountRef = new MethodReference("get_Count", module.TypeSystem.Int32, dictInst) { HasThis = true };
+                bool alreadyPatched = dimUpdate.Body.Instructions.Any(ins =>
+                    ins.Operand is MethodReference && ((MethodReference)ins.Operand).Name == "get_Count" &&
+                    ins.Previous != null && ins.Previous.Operand is FieldReference &&
+                    ((FieldReference)ins.Previous.Operand).Name == "_invocationQueue");
+                if (!alreadyPatched)
+                {
+                    Repairs.Cleanup.LongBranches(dimUpdate.Body);
+                    ILProcessor dil = dimUpdate.Body.GetILProcessor();
+                    Instruction afterTime = stIngameTime.Next;
+                    Instruction earlyRet = dil.Create(OpCodes.Ret);
+
+                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Ldarg_0));
+                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Ldfld, fInvQueue));
+                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Brfalse, earlyRet));
+                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Ldarg_0));
+                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Ldfld, fInvQueue));
+                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Callvirt, getCountRef));
+                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Brtrue, afterTime));
+                    dil.InsertBefore(afterTime, earlyRet);
+
+                    changed.Add(dimUpdate);
+                    sites++;
+                    log.Add("VitaScriptOpt: added empty-queue early-out in DelayedInvokeMarshal.Update() (eliminates 2 List allocs/frame)");
+                }
             }
         }
 
