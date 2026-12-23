@@ -930,22 +930,25 @@ namespace SHCompat
 
         // --- Vita combat shatter / debris / ragdoll physics & visual budget ---
         static bool s_PhysConfigParsed;
-        static int s_MaxActiveDebris = 14;
-        static int s_HardMaxActiveDebris = 20;
+        static int s_MaxActiveDebris = 12;
+        static int s_HardMaxActiveDebris = 16;
         static int s_MaxActiveRagdolls = 1;
-        static int s_SoftVisibleFrozenDebris = 16;
-        static int s_MaxVisibleFrozenDebris = 24;
+        static int s_SoftVisibleFrozenDebris = 10;
+        static int s_MaxVisibleFrozenDebris = 16;
         static int s_MaxVisibleFrozenRagdolls = 2;
+        static int s_MaxGlassShards = 8;
+        static int s_MaxGunShards = 8;
+        static int s_MaxShatterableShards = 8;
         static bool s_KeepDebrisCCD;
         static bool s_RecordDebrisShards = true;
         static float s_MaxShardConstantForceTime = 0.25f;
         static float s_DebrisGraceTime = 0.30f;
-        static float s_DebrisUnscaledGraceTime = 1.8f;
-        static float s_DebrisAutoFreezeTime = 0.85f;
+        static float s_DebrisUnscaledGraceTime = 1.5f;
+        static float s_DebrisAutoFreezeTime = 0.70f;
         static float s_RagdollGraceTime = 0.25f;
         static float s_RagdollUnscaledGraceTime = 1.5f;
         static float s_RagdollAutoFreezeTime = 1.0f;
-        static float s_VisibleDebrisGraceTime = 1.5f;
+        static float s_VisibleDebrisGraceTime = 1.2f;
 
         // --- Vita combat update / replay / burst-particle budgets ---
         static bool s_CombatConfigParsed;
@@ -1023,6 +1026,18 @@ namespace SHCompat
             float parsedFloat;
             if (!string.IsNullOrEmpty(cfEnv) && float.TryParse(cfEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedFloat) && parsedFloat > 0f)
                 s_MaxShardConstantForceTime = parsedFloat;
+
+            string glassEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_GLASS_SHARDS");
+            if (!string.IsNullOrEmpty(glassEnv) && int.TryParse(glassEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt) && parsedInt >= 2)
+                s_MaxGlassShards = parsedInt;
+
+            string gunShardEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_GUN_SHARDS");
+            if (!string.IsNullOrEmpty(gunShardEnv) && int.TryParse(gunShardEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt) && parsedInt >= 2)
+                s_MaxGunShards = parsedInt;
+
+            string shatEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_SHATTERABLE_SHARDS");
+            if (!string.IsNullOrEmpty(shatEnv) && int.TryParse(shatEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt) && parsedInt >= 2)
+                s_MaxShatterableShards = parsedInt;
         }
 
         static void EnsureCombatConfig()
@@ -2113,21 +2128,27 @@ namespace SHCompat
                 // Never call e.Go.SetActive(false) on frozen shards: that triggers PiotrThis.OnDisable()
                 // -> ReleaseMimic() and pops shards out of replays mid-flight. Only hide renderers
                 // while keeping their GameObject/replay intact:
-                //   - Tier 1 (>16): hide off-screen or far (>10 m) settled shards.
-                //   - Tier 2 (>24): unconditionally hide oldest settled shards (age >= 1.2s or uAge >= 2.5s)
-                //     to prevent hundreds of visible shard draw calls accumulating in front of the player.
+                //   - Tier 1 (>softLimit): hide off-screen or far (>8 m) settled shards.
+                //   - Tier 2 (>s_MaxVisibleFrozenDebris or total visible active+frozen > cap+6):
+                //     unconditionally hide oldest settled shards to keep debris draw calls bounded.
                 int count = s_FrozenDebris.Count;
+                int totalVisible = count + s_ActiveDebris.Count;
                 float age = now - e.SpawnTime;
                 float uAge = unscaledNow - e.SpawnUnscaledTime;
-                bool settledAge = age >= 1.2f || uAge >= 2.5f;
-                bool overHard = count > s_MaxVisibleFrozenDebris && settledAge;
+                bool settledAge = age >= 0.8f || uAge >= 1.8f;
+                bool pressureAge = age >= 0.5f || uAge >= 1.1f;
+                bool overTotal = totalVisible > (s_MaxVisibleFrozenDebris + 6) && pressureAge;
+                bool overHard = (count > s_MaxVisibleFrozenDebris && settledAge) || overTotal;
                 bool overSoft = !overHard && count > softLimit && settledAge &&
-                    IsFarOrBehindCamera(e.Go.transform, 100f);
+                    IsFarOrBehindCamera(e.Go.transform, 64f);
                 if (overHard || overSoft)
                 {
                     MeshRenderer mr = e.Go.GetComponent<MeshRenderer>();
                     if (mr != null && mr.enabled)
                         mr.enabled = false;
+                    AnimHDRPhase hdr = e.Go.GetComponent<AnimHDRPhase>();
+                    if (hdr != null && hdr.enabled)
+                        hdr.enabled = false;
                     s_FrozenDebris.RemoveAt(idx);
                     continue;
                 }
@@ -2242,6 +2263,8 @@ namespace SHCompat
                 return;
             if (bodyFragment)
                 ReplaceBodyFragmentMeshColliderWithBox(go);
+            else
+                ReplaceBodyFragmentMeshColliderWithBox(go);
             if (!s_KeepDebrisCCD && rb.collisionDetectionMode != CollisionDetectionMode.Discrete)
                 rb.collisionDetectionMode = CollisionDetectionMode.Discrete;
             rb.solverIterations = 1;
@@ -2284,8 +2307,8 @@ namespace SHCompat
                 bool settled = (age >= 0.30f && sleeping) ||
                     (age >= s_DebrisAutoFreezeTime && (slow || age >= s_DebrisAutoFreezeTime * 1.4f));
                 // Never freeze airborne debris/limbs with 0 grace time during a normal shatter;
-                // require minimum flight time or low velocity unless queue hits emergency cap (28).
-                int emergencyCap = s_HardMaxActiveDebris + 8;
+                // require minimum flight time or low velocity unless queue hits emergency cap (22).
+                int emergencyCap = s_HardMaxActiveDebris + 6;
                 bool overHard = count > s_HardMaxActiveDebris &&
                     (minAirDone || (age >= 0.25f && slow) || count > emergencyCap);
                 bool overSoft = enforceSoftCap && count > s_MaxActiveDebris &&
@@ -2400,6 +2423,183 @@ namespace SHCompat
             }
             PruneDebrisQueue(now, unscaledNow, true);
             PruneVisibleFrozenQueues(now, unscaledNow);
+        }
+
+        public static void RegisterVitaDebrisRigidbodies(Rigidbody[] rbs)
+        {
+            if (!VitaPostFX.Enabled() || rbs == null || rbs.Length == 0)
+                return;
+            EnsurePhysConfig();
+            ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
+            float now = Time.time;
+            float unscaledNow = Time.unscaledTime;
+            for (int i = 0; i < rbs.Length; i++)
+            {
+                Rigidbody rb = rbs[i];
+                if (rb == null)
+                    continue;
+                AddDebrisBody(rb, rb.gameObject, now, unscaledNow);
+            }
+            PruneDebrisQueue(now, unscaledNow, true);
+            PruneVisibleFrozenQueues(now, unscaledNow);
+        }
+
+        static float MeasureShardVisualArea(Transform tf)
+        {
+            if (tf == null)
+                return 0f;
+            MeshFilter mf = tf.GetComponent<MeshFilter>();
+            if (mf == null || mf.sharedMesh == null)
+                return 0f;
+            Vector3 sz = mf.sharedMesh.bounds.size;
+            Vector3 sc = tf.localScale;
+            float ax = Math.Abs(sz.x * sc.x);
+            float ay = Math.Abs(sz.y * sc.y);
+            float az = Math.Abs(sz.z * sc.z);
+            return ax * ay + ay * az + az * ax;
+        }
+
+        static readonly List<Transform> s_PruneShardBuf = new List<Transform>(32);
+        static readonly List<float> s_PruneAreaBuf = new List<float>(32);
+
+        // Keeps the maxShards largest visual shards (plus any ShardsChunk/GunPickup) under an
+        // inactive shatter root on Vita. When detachAndDestroy is true (BreakGlass Awake setup),
+        // excess shards are detached, deactivated, and destroyed before SetupShard runs so they
+        // never create Rigidbodies, Colliders, PiotrThis, or Material clones. When false
+        // (GunPickup / Shatterable right before SetActive(true)), excess shards are deactivated
+        // and stripped of live components before activation so PiotrThis never initializes or
+        // acquires replay mimics for them.
+        static void PruneShatterChildren(GameObject root, int maxShards, bool detachAndDestroy)
+        {
+            if (!VitaPostFX.Enabled() || root == null || maxShards <= 0)
+                return;
+            Transform rootTf = root.transform;
+            int childCount = rootTf.childCount;
+            if (childCount <= maxShards)
+                return;
+
+            s_PruneShardBuf.Clear();
+            s_PruneAreaBuf.Clear();
+            for (int i = 0; i < childCount; i++)
+            {
+                Transform ch = rootTf.GetChild(i);
+                if (ch == null || !ch.gameObject.activeSelf)
+                    continue;
+                if (ch.GetComponent<ShardsChunk>() != null || ch.GetComponent<GunPickup>() != null)
+                    continue;
+                s_PruneShardBuf.Add(ch);
+                s_PruneAreaBuf.Add(MeasureShardVisualArea(ch));
+            }
+
+            int n = s_PruneShardBuf.Count;
+            if (n <= maxShards)
+                return;
+
+            // Partial selection: bubble the maxShards largest shards into [0..maxShards-1].
+            for (int i = 0; i < maxShards; i++)
+            {
+                int best = i;
+                float bestArea = s_PruneAreaBuf[i];
+                for (int j = i + 1; j < n; j++)
+                {
+                    if (s_PruneAreaBuf[j] > bestArea)
+                    {
+                        bestArea = s_PruneAreaBuf[j];
+                        best = j;
+                    }
+                }
+                if (best != i)
+                {
+                    Transform tmpTf = s_PruneShardBuf[i];
+                    s_PruneShardBuf[i] = s_PruneShardBuf[best];
+                    s_PruneShardBuf[best] = tmpTf;
+                    float tmpA = s_PruneAreaBuf[i];
+                    s_PruneAreaBuf[i] = s_PruneAreaBuf[best];
+                    s_PruneAreaBuf[best] = tmpA;
+                }
+            }
+
+            for (int i = maxShards; i < n; i++)
+            {
+                Transform drop = s_PruneShardBuf[i];
+                if (drop == null)
+                    continue;
+                GameObject dgo = drop.gameObject;
+                MeshRenderer mr = dgo.GetComponent<MeshRenderer>();
+                if (mr != null)
+                    mr.enabled = false;
+                Collider col = dgo.GetComponent<Collider>();
+                if (col != null)
+                    col.enabled = false;
+                Rigidbody rb = dgo.GetComponent<Rigidbody>();
+                if (rb != null)
+                    rb.isKinematic = true;
+                PiotrThis piotr = dgo.GetComponent<PiotrThis>();
+                if (piotr != null)
+                    piotr.enabled = false;
+                dgo.SetActive(false);
+                if (detachAndDestroy)
+                {
+                    drop.SetParent(null, false);
+                    UnityEngine.Object.Destroy(dgo);
+                }
+            }
+            s_PruneShardBuf.Clear();
+            s_PruneAreaBuf.Clear();
+        }
+
+        public static void PruneGlassShatterHierarchy(GameObject brokenGlassInstance)
+        {
+            if (!VitaPostFX.Enabled() || brokenGlassInstance == null)
+                return;
+            EnsurePhysConfig();
+            PruneShatterChildren(brokenGlassInstance, s_MaxGlassShards, detachAndDestroy: true);
+        }
+
+        public static void PruneGunShatterHierarchy(GameObject shatteredInstance)
+        {
+            if (!VitaPostFX.Enabled() || shatteredInstance == null)
+                return;
+            EnsurePhysConfig();
+            PruneShatterChildren(shatteredInstance, s_MaxGunShards, detachAndDestroy: false);
+        }
+
+        public static void PrepareShatterableBeforeActivate(GameObject cachedFragments)
+        {
+            if (!VitaPostFX.Enabled() || cachedFragments == null)
+                return;
+            EnsurePhysConfig();
+            PruneShatterChildren(cachedFragments, s_MaxShatterableShards, detachAndDestroy: true);
+        }
+
+        static int s_GlassColSoundOwnerId = int.MinValue;
+        static int s_GlassColSoundCount;
+        const int VitaMaxGlassCollisionSoundShards = 4;
+
+        public static void MaybeAttachGlassCollisionSound(BreakGlassAfter owner, Transform shard)
+        {
+            if (shard == null)
+                return;
+            if (VitaPostFX.Enabled() && owner != null)
+            {
+                int ownerId = owner.GetInstanceID();
+                if (ownerId != s_GlassColSoundOwnerId)
+                {
+                    s_GlassColSoundOwnerId = ownerId;
+                    s_GlassColSoundCount = 0;
+                }
+                if (s_GlassColSoundCount >= VitaMaxGlassCollisionSoundShards)
+                    return;
+                s_GlassColSoundCount++;
+            }
+            PlaySoundOnCollision ps = shard.gameObject.AddComponent<PlaySoundOnCollision>();
+            ps.minimumVelocity = 3f;
+            GameObject hitSound;
+            if (AudioManager.AudioClipsGameObjects != null &&
+                AudioManager.AudioClipsGameObjects.TryGetValue("Sounds/glass_piece", out hitSound))
+            {
+                ps.hitSound = hitSound;
+            }
         }
 
         public static void RegisterVitaRagdoll(Component root)
@@ -4466,14 +4666,15 @@ namespace SHCompat
             return mgr.GetMimic<SHMeshMimic>(p);
         }
 
-        // Disables PiotrThis on inactive gun shatter shards BEFORE SetActive(true) on Vita when
-        // debris shard recording is off, eliminating 15-20 wasted OnEnable->Initialize->AcquireMimic
-        // ->OnDisable->ReleaseMimic pairs on shatter frames (e.g. f273 4.0ms PiotrThis.OnEnable spike).
+        // Prunes excess pure debris shards and (when shard recording is off) disables PiotrThis
+        // on inactive gun shatter shards BEFORE SetActive(true) on Vita, bounding per-gun draws
+        // to s_MaxGunShards (8) and eliminating wasted OnEnable->Initialize->AcquireMimic bursts.
         public static void PrepareGunShatterBeforeActivate(GameObject shatteredInstance)
         {
             if (!VitaPostFX.Enabled() || shatteredInstance == null)
                 return;
             EnsurePhysConfig();
+            PruneShatterChildren(shatteredInstance, s_MaxGunShards, detachAndDestroy: false);
             if (s_RecordDebrisShards)
                 return;
             PiotrThis[] piotrs = shatteredInstance.GetComponentsInChildren<PiotrThis>(true);
@@ -4651,12 +4852,142 @@ namespace SHCompat
             return go.AddComponent<GlassBreaker>();
         }
 
-        // --- 10. Per-frame collision sound burst throttle + duplicate Play() skip ---
-        // Simultaneous glass shard and ragdoll bone impacts fire 15-20 AudioManager.PlaySound()
-        // calls in a single frame, saturating the Vita audio worker thread. Cap collision-handler
-        // sounds to 2 per frame on Vita (leaving BodyPartMeshCutter.RemoveBodyPart untouched so
-        // deterministic shatter RNG stays identical). Also skip the redundant second AudioSource.Play()
-        // in AudioManager.PlaySound() when SoundClipRandomizer.OnEnable() already started the voice.
+        // --- 10. Pooled AudioSource race fix, collision sound throttle, & bullet hum priority ---
+        // AudioManager.CreateAudioSourceGameObject(GameObject) activates pooled AudioSource GOs
+        // at (0,0,0) with stale volume=0 BEFORE AudioCachedInstance.ReInit() and positioning in
+        // AudioManager.PlaySound(). Suppress playOnAwake and SoundClipRandomizer.OnEnable()'s
+        // premature Play() during pool creation so AudioManager.PlaySound()'s post-ReInit,
+        // post-position, post-pitch Play() always runs cleanly once.
+        static int s_AudioPoolCreateDepth;
+
+        public static void ActivatePooledAudioObject(GameObject go, bool active)
+        {
+            if (go == null)
+                return;
+            if (active)
+            {
+                AudioSource src = go.GetComponent<AudioSource>();
+                if (src != null)
+                    src.playOnAwake = false;
+                s_AudioPoolCreateDepth++;
+                try
+                {
+                    go.SetActive(true);
+                }
+                finally
+                {
+                    s_AudioPoolCreateDepth--;
+                }
+            }
+            else
+            {
+                go.SetActive(false);
+            }
+        }
+
+        public static GameObject InstantiatePooledAudioPrefab(GameObject prefab)
+        {
+            if (prefab == null)
+                return null;
+            s_AudioPoolCreateDepth++;
+            try
+            {
+                return UnityEngine.Object.Instantiate<GameObject>(prefab);
+            }
+            finally
+            {
+                s_AudioPoolCreateDepth--;
+            }
+        }
+
+        public static void PlayRandomizedClip(AudioSource src)
+        {
+            if (src == null)
+                return;
+            if (s_AudioPoolCreateDepth > 0)
+                return;
+            src.Play();
+        }
+
+        public static void PlayAudioSourceIfNotPlaying(AudioSource src)
+        {
+            if (src == null)
+                return;
+            // Always play after ReInit(), transform.position, spatialBlend, and pitch setup.
+            src.Play();
+        }
+
+        // Lower Bullet / ShotGunPellet looping "bullet bziu" priority below combat SFX (128)
+        // and player_death (10), and on Vita cap simultaneous looping pellet hum voices spawned
+        // within the same shotgun burst frame to 2 so 10 flying pellets cannot starve real voices.
+        const int BulletHumPriority = 176;
+        const int ShotgunPelletHumPriority = 200;
+        const int VitaMaxBulletHumVoicesPerFrame = 2;
+        static int s_BulletHumFrame = -1;
+        static int s_BulletHumCount;
+        static int s_BulletHumId0;
+        static int s_BulletHumId1;
+
+        public static void ConfigureBulletAudio(Bullet bullet)
+        {
+            if (bullet == null)
+                return;
+            AudioSource src = bullet.AudioSource;
+            if (src == null)
+                return;
+
+            int frame = Time.frameCount;
+            if (frame != s_BulletHumFrame)
+            {
+                s_BulletHumFrame = frame;
+                s_BulletHumCount = 0;
+                s_BulletHumId0 = 0;
+                s_BulletHumId1 = 0;
+            }
+
+            int id = bullet.GetInstanceID();
+            bool alreadyKept = (s_BulletHumCount >= 1 && id == s_BulletHumId0) ||
+                               (s_BulletHumCount >= 2 && id == s_BulletHumId1);
+
+            string name = bullet.gameObject.name;
+            bool isPellet = (s_BulletHumCount >= 1 && !alreadyKept) ||
+                            (name != null && (name.IndexOf("Pellet", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                              name.IndexOf("Shotgun", StringComparison.OrdinalIgnoreCase) >= 0));
+            int targetPriority = isPellet ? ShotgunPelletHumPriority : BulletHumPriority;
+            if (src.priority < targetPriority)
+                src.priority = targetPriority;
+
+            if (!VitaPostFX.Enabled())
+                return;
+
+            if (alreadyKept)
+                return;
+
+            if (s_BulletHumCount < VitaMaxBulletHumVoicesPerFrame)
+            {
+                if (s_BulletHumCount == 0)
+                    s_BulletHumId0 = id;
+                else
+                    s_BulletHumId1 = id;
+                s_BulletHumCount++;
+                if (!src.enabled)
+                {
+                    src.playOnAwake = false;
+                    src.enabled = true;
+                    if (!src.isPlaying && bullet.gameObject.activeInHierarchy)
+                        src.Play();
+                }
+            }
+            else
+            {
+                src.playOnAwake = false;
+                if (src.isPlaying)
+                    src.Stop();
+                if (src.enabled)
+                    src.enabled = false;
+            }
+        }
+
         static int s_ColSndFrame = -1;
         static int s_ColSndCount;
 
@@ -4682,15 +5013,6 @@ namespace SHCompat
                 s_ColSndCount++;
             }
             return mgr.PlaySound(soundPrefab, pos, delay, priority);
-        }
-
-        public static void PlayAudioSourceIfNotPlaying(AudioSource src)
-        {
-            if (src == null)
-                return;
-            if (VitaPostFX.Enabled() && src.isPlaying)
-                return;
-            src.Play();
         }
 
         // =========================================================================

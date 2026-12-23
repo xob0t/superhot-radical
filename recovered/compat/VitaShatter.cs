@@ -20,6 +20,14 @@ namespace SHCompat
             root.SetActive(active);
             if (active || !VitaPostFX.Enabled())
                 return;
+            VitaScriptOpt.PruneGunShatterHierarchy(root);
+            QueueInactiveWrappers(root);
+        }
+
+        public static void QueueInactiveWrappers(GameObject root)
+        {
+            if (root == null || !VitaPostFX.Enabled())
+                return;
             int handle = SceneManager.GetActiveScene().handle;
             if (handle != scene)
             {
@@ -27,7 +35,7 @@ namespace SHCompat
                 scene = handle;
             }
             foreach (var recorder in root.GetComponentsInChildren<PiotrThis>(true))
-                if (recorder != null && recorder.enabled && !recorder.Initialized &&
+                if (recorder != null && recorder.enabled && recorder.gameObject.activeSelf && !recorder.Initialized &&
                     recorder.GetComponent<ShardsChunk>() == null &&
                     (recorder.mode == PiotrThis.PiotringMode.Simple || recorder.mode == PiotrThis.PiotringMode.Weapon))
                     Pending.Enqueue(recorder);
