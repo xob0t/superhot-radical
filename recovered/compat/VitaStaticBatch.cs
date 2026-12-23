@@ -3,8 +3,11 @@
 // Pairs with tools/consolidate_vita_static_batches.py (which consolidates Unity's non-readable
 // Combined Mesh (root: scene) static batches in-place for zero extra RAM / zero load stall).
 // At runtime, VitaStaticBatch handles any remaining unbatched readable static opaque MeshRenderers
-// when a 3D gameplay scene has >= threshold eligible renderers (default 100, overridable via
+// when a 3D gameplay scene has >= threshold eligible renderers (default 16, overridable via
 // SUPERHOT_VITA_STATIC_COMBINE=0|1 and SUPERHOT_VITA_STATIC_COMBINE_MIN=<N>).
+// Also consolidates decorative HideInDisconnect+ObjectRotator background props (e.g. hallOfFame's
+// 44 server tape-reel Cylinders) into their own HideInDisconnect batch so Disconnect hiding stays
+// intact while saving 43 draws + 44 HideInDisconnect/ObjectRotator updates per frame.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -16,7 +19,9 @@ namespace SHCompat
     public static class VitaStaticBatch
     {
         const int MaxChunkVertices = 60000;
-        const int DefaultMinRenderers = 100;
+        const int DefaultMinRenderers = 16;
+
+        static readonly List<Component> s_TempHierarchyComps = new List<Component>(16);
 
         static bool s_ConfigParsed;
         static bool s_Enabled = true;
@@ -70,7 +75,6 @@ namespace SHCompat
             "SimpleHDRAnim",
             "AnimHDRPhase",
             "MaterialSwitchEffect",
-            "HideInDisconnect",
             "HideInPhotoMode",
             "GlassBreaker",
         };
@@ -115,12 +119,14 @@ namespace SHCompat
             public Material Mat;
             public int LightmapIndex;
             public int Layer;
+            public bool HideInDisconnect;
 
             public bool Equals(BatchKey other)
             {
                 return object.ReferenceEquals(Mat, other.Mat) &&
                        LightmapIndex == other.LightmapIndex &&
-                       Layer == other.Layer;
+                       Layer == other.Layer &&
+                       HideInDisconnect == other.HideInDisconnect;
             }
 
             public override bool Equals(object obj)
@@ -133,6 +139,7 @@ namespace SHCompat
                 int h = Mat != null ? Mat.GetInstanceID() : 0;
                 h = (h * 397) ^ LightmapIndex;
                 h = (h * 397) ^ Layer;
+                h = (h * 397) ^ (HideInDisconnect ? 1 : 0);
                 return h;
             }
         }
@@ -184,18 +191,39 @@ namespace SHCompat
             return false;
         }
 
-        static bool HasExcludedComponentInHierarchy(Transform leaf)
+        static bool HasExcludedComponentInHierarchy(
+            Transform leaf,
+            out bool hasHideInDisconnect,
+            out bool hasObjectRotator)
         {
+            hasHideInDisconnect = false;
+            hasObjectRotator = false;
+            bool leafHasCollider = false;
             for (Transform cur = leaf; cur != null; cur = cur.parent)
             {
-                Component[] comps = cur.GetComponents<Component>();
-                if (comps == null)
-                    continue;
-                for (int i = 0; i < comps.Length; i++)
+                s_TempHierarchyComps.Clear();
+                cur.GetComponents<Component>(s_TempHierarchyComps);
+                int count = s_TempHierarchyComps.Count;
+                for (int i = 0; i < count; i++)
                 {
-                    Component c = comps[i];
+                    Component c = s_TempHierarchyComps[i];
                     if (c == null)
                         continue;
+                    if (c is HideInDisconnect)
+                    {
+                        hasHideInDisconnect = true;
+                        continue;
+                    }
+                    if (c is ObjectRotator)
+                    {
+                        hasObjectRotator = true;
+                        continue;
+                    }
+                    if (cur == leaf && c is Collider)
+                    {
+                        leafHasCollider = true;
+                        continue;
+                    }
                     Animator anim = c as Animator;
                     if (anim != null)
                     {
@@ -208,6 +236,10 @@ namespace SHCompat
                         return true;
                 }
             }
+            // Keep hero/clock/carousel/gameplay ObjectRotators dynamic; only allow combining
+            // non-colliding decorative ObjectRotators tagged HideInDisconnect (e.g. server tape reels).
+            if (hasObjectRotator && (!hasHideInDisconnect || leafHasCollider))
+                return true;
             return false;
         }
 
@@ -227,6 +259,7 @@ namespace SHCompat
 
             var groups = new Dictionary<BatchKey, List<EligibleSubmesh>>();
             var eligibleRenderers = new List<MeshRenderer>();
+            var hideInDisconnectIds = new HashSet<int>();
 
             for (int i = 0; i < all.Length; i++)
             {
@@ -269,7 +302,9 @@ namespace SHCompat
                 if (!allShadersOk)
                     continue;
 
-                if (HasExcludedComponentInHierarchy(go.transform))
+                bool hasHideInDisconnect;
+                bool hasObjectRotator;
+                if (HasExcludedComponentInHierarchy(go.transform, out hasHideInDisconnect, out hasObjectRotator))
                     continue;
 
                 int lmIndex = mr.lightmapIndex;
@@ -280,10 +315,18 @@ namespace SHCompat
                 Vector4 lmSt = lmIndex >= 0 ? mr.lightmapScaleOffset : new Vector4(1f, 1f, 0f, 0f);
 
                 eligibleRenderers.Add(mr);
+                if (hasHideInDisconnect)
+                    hideInDisconnectIds.Add(mr.GetInstanceID());
                 for (int s = 0; s < subCount; s++)
                 {
                     Material mat = s < mats.Length ? mats[s] : mats[0];
-                    BatchKey key = new BatchKey { Mat = mat, LightmapIndex = lmIndex, Layer = layer };
+                    BatchKey key = new BatchKey
+                    {
+                        Mat = mat,
+                        LightmapIndex = lmIndex,
+                        Layer = layer,
+                        HideInDisconnect = hasHideInDisconnect,
+                    };
                     List<EligibleSubmesh> list;
                     if (!groups.TryGetValue(key, out list))
                     {
@@ -488,6 +531,8 @@ namespace SHCompat
 
                     GameObject batchGo = new GameObject("VitaStaticBatch_" + batchesCreated);
                     batchGo.layer = key.Layer;
+                    if (key.HideInDisconnect)
+                        batchGo.AddComponent<HideInDisconnect>();
                     MeshFilter bmf = batchGo.AddComponent<MeshFilter>();
                     bmf.sharedMesh = combined;
                     MeshRenderer bmr = batchGo.AddComponent<MeshRenderer>();
@@ -507,8 +552,26 @@ namespace SHCompat
 
             foreach (MeshRenderer mr in disabledRenderers)
             {
-                if (mr != null)
-                    mr.enabled = false;
+                if (mr == null)
+                    continue;
+                mr.enabled = false;
+                if (hideInDisconnectIds.Contains(mr.GetInstanceID()))
+                {
+                    GameObject rgo = mr.gameObject;
+                    if (rgo != null)
+                    {
+                        HideInDisconnect hid = rgo.GetComponent<HideInDisconnect>();
+                        if (hid != null && hid.enabled)
+                            hid.enabled = false;
+                        ObjectRotator rot = rgo.GetComponent<ObjectRotator>();
+                        if (rot != null)
+                        {
+                            if (rot.enabled)
+                                rot.enabled = false;
+                            VitaScriptOpt.UnregisterObjectRotator(rot);
+                        }
+                    }
+                }
             }
 
             int saved = disabledRenderers.Count - batchesCreated;

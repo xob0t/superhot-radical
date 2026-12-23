@@ -29,6 +29,7 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
         for token in (
             "SUPERHOT_VITA_STATIC_COMBINE",
             "MaxChunkVertices = 60000",
+            "DefaultMinRenderers = 16",
             "IsOpaqueWorldShaderName",
             "isPartOfStaticBatch",
             "lightmapScaleOffset",
@@ -37,6 +38,8 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
             "ShadowCastingMode.Off",
             "UploadMeshData(true)",
             "VitaStaticBatch: combined ",
+            "HideInDisconnect",
+            "UnregisterObjectRotator",
             "GunPickup",
             "Shatterable",
             "ObjectRotator",
@@ -48,8 +51,11 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
 
     def test_blit_render_texture_bypass_and_wiring_in_vita_postfx(self):
         src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
+        self.assertIn("RADICAL_SUPERHOT_VITA_BLOOM", src)
+        self.assertIn("VitaScriptOpt.DisableUnusedDebugText", src)
         self.assertIn("VitaStaticBatch.CombineSceneIfNeeded", src)
         self.assertIn("VitaScriptOpt.TickObjectRotators", src)
+        self.assertIn("s_TempMonoBehaviours", src)
         self.assertIn("BlitRenderTexture m_BlitRenderTexture;", src)
         self.assertIn("m_BlitRenderTexture.SrcTexture != null", src)
         self.assertIn("m_SuppressedBlitRenderTexture = true;", src)
@@ -61,6 +67,8 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
         for token in (
             "RegisterPendingBodyPartCollision",
             "PopPendingBodyPartCollision",
+            "GetBodyPartCollisionStepBudget",
+            "VitaMaxBodyPartCollisionsPerStep = 2",
             "ShouldSkipExtraShatterOnDeadEnemy",
             "TryGetOrAddConstantForce",
             "CanConsumeNavPathBudget",
@@ -68,7 +76,14 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
             "ShouldSkipGoToPlayerRepath",
             "FastGetClosestCampingPoint",
             "RegisterObjectRotator",
+            "UnregisterObjectRotator",
             "TickObjectRotators",
+            "DisableUnusedDebugText",
+            "s_DeferredEnemyRecords",
+            "ReadBonePoseCached",
+            "SHRendererVisibilityKeyFrame",
+            "SHFloatMaterialPropertyKeyFrame",
+            "s_LodCompare",
         ):
             self.assertIn(token, compat)
 
@@ -76,11 +91,13 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
             "PatchWave6CombatSpikes",
             "__VitaFlushPendingCollisions",
             "RegisterPendingBodyPartCollision",
+            "GetBodyPartCollisionStepBudget",
             "ShouldSkipExtraShatterOnDeadEnemy",
             "TryGetOrAddConstantForce",
             "ShouldSkipGoToPlayerRepath",
             "FastGetClosestCampingPoint",
             "RegisterObjectRotator",
+            "DelayedInvokeMarshal",
         ):
             self.assertIn(token, pass_src)
 

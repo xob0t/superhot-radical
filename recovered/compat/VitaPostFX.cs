@@ -320,6 +320,8 @@ namespace SHCompat
                     s_DirectBBEnabled = true;
 
                 string bloomEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_BLOOM");
+                if (string.IsNullOrEmpty(bloomEnv))
+                    bloomEnv = Environment.GetEnvironmentVariable("RADICAL_SUPERHOT_VITA_BLOOM");
                 if (bloomEnv == "0")
                     s_BloomEnabled = false;
                 else if (bloomEnv == "1")
@@ -1705,6 +1707,7 @@ namespace SHCompat
             int sceneHandle = s_CachedSceneHandle;
             ApplyVitaVSync(sceneHandle, s_CachedSceneName, s_CachedSceneIsMenu);
             VitaScriptOpt.DisableNoControllerAnimators(sceneHandle);
+            VitaScriptOpt.DisableUnusedDebugText(sceneHandle);
             VitaStaticBatch.CombineSceneIfNeeded(sceneHandle, s_CachedSceneName, s_CachedSceneIsMenu);
             VitaScriptOpt.TickVitaPhysicsBudgets(sceneHandle);
             VitaScriptOpt.TickObjectSinners(sceneHandle);
@@ -2871,6 +2874,8 @@ namespace SHCompat
     public sealed class VitaDirectOverlay : MonoBehaviour
     {
         static readonly Dictionary<Type, bool> s_HasOnRenderImageCache = new Dictionary<Type, bool>();
+        static readonly List<MonoBehaviour> s_TempMonoBehaviours = new List<MonoBehaviour>(32);
+        static readonly List<Behaviour> s_TempOthers = new List<Behaviour>(16);
 
         static Texture2D s_VignetteTex;
         static Texture2D s_SubtitleTex;
@@ -3595,16 +3600,16 @@ namespace SHCompat
                 return;
             int regVer = VitaPostFX.DirectBBRegistryVersion();
             if (m_OtherEffects != null && regVer == m_LastRegistryVersion &&
-                (frame - m_LastRefreshFrame) < 60 && frame >= m_LastRefreshFrame)
+                (frame - m_LastRefreshFrame) < 180 && frame >= m_LastRefreshFrame)
                 return;
 
             m_LastRefreshFrame = frame;
-            MonoBehaviour[] all = m_Camera.GetComponents<MonoBehaviour>();
-            if (all == null)
+            s_TempMonoBehaviours.Clear();
+            m_Camera.GetComponents<MonoBehaviour>(s_TempMonoBehaviours);
+            int allCount = s_TempMonoBehaviours.Count;
+            if (m_OtherEffects != null && allCount == m_LastComponentCount && regVer == m_LastRegistryVersion)
                 return;
-            if (m_OtherEffects != null && all.Length == m_LastComponentCount && regVer == m_LastRegistryVersion)
-                return;
-            m_LastComponentCount = all.Length;
+            m_LastComponentCount = allCount;
             m_LastRegistryVersion = regVer;
 
             Behaviour primaryVig = null;
@@ -3615,9 +3620,9 @@ namespace SHCompat
             Behaviour primaryBlit = null;
             int blitIndex = -1;
 
-            for (int i = 0; i < all.Length; i++)
+            for (int i = 0; i < allCount; i++)
             {
-                MonoBehaviour mb = all[i];
+                MonoBehaviour mb = s_TempMonoBehaviours[i];
                 if (mb == null)
                     continue;
                 if (primaryBlit == null && VitaPostFX.IsRegisteredBlitSHGUI(mb))
@@ -3627,9 +3632,9 @@ namespace SHCompat
                 }
             }
 
-            for (int i = 0; i < all.Length; i++)
+            for (int i = 0; i < allCount; i++)
             {
-                MonoBehaviour mb = all[i];
+                MonoBehaviour mb = s_TempMonoBehaviours[i];
                 if (mb == null || mb == primaryBlit)
                     continue;
                 if (primaryVig == null && VitaPostFX.IsStandardVignette(mb))
@@ -3661,10 +3666,10 @@ namespace SHCompat
             m_Dof = null;
             m_BlitRenderTexture = null;
 
-            var others = new List<Behaviour>(all.Length);
-            for (int i = 0; i < all.Length; i++)
+            s_TempOthers.Clear();
+            for (int i = 0; i < allCount; i++)
             {
-                MonoBehaviour mb = all[i];
+                MonoBehaviour mb = s_TempMonoBehaviours[i];
                 if (mb == null)
                     continue;
                 if (m_BlitRenderTexture == null && mb is BlitRenderTexture)
@@ -3710,9 +3715,11 @@ namespace SHCompat
                     mb == primaryGrad || mb == preGuiFade || mb == postGuiFade || mb == primaryBlit)
                     continue;
                 if (HasOnRenderImageMethod(mb.GetType()))
-                    others.Add(mb);
+                    s_TempOthers.Add(mb);
             }
-            m_OtherEffects = others.ToArray();
+            m_OtherEffects = s_TempOthers.ToArray();
+            s_TempMonoBehaviours.Clear();
+            s_TempOthers.Clear();
             if (m_BloomEffect != null)
                 m_BloomEffect.BindSources(m_MainBloom, m_PunchBloom, m_TerminalBloom, m_TerminalRedBloom, m_HotswitchBloom, m_Dof);
         }
