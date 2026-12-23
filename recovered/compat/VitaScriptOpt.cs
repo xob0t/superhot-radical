@@ -61,10 +61,12 @@ namespace SHCompat
 
         // --- Vita FinalIK budget ---
         static bool s_IKConfigParsed;
-        // Full 4 iterations (original Unity value) so 6-bone rifle/shotgun AimIK chains and
-        // two-handed LeftHandIK grips converge cleanly; steady-state enemies early-out on iter 1
-        // via tolerance (IKSolverAim MinTol = 0.15 deg, IKSolverCCD MinTol = 0.01).
+        // Full 4 iterations (original Unity value) for close/firing enemies so 6-bone rifle/shotgun
+        // AimIK chains and two-handed LeftHandIK grips converge cleanly; mid/far visible enemies
+        // dynamically narrow s_ScopedIKMaxIter (2 at 12-18 m, 1 past 18 m) and steady-state enemies
+        // early-out faster via tolerance (IKSolverAim MinTol = 0.25 deg, IKSolverCCD MinTol = 0.01).
         static int s_IKMaxIter = 4;
+        static int s_ScopedIKMaxIter;
 
         // --- EasyLookAtPlayer per-frame shared cache ---
         static int s_LookAtFrame = -1;
@@ -331,7 +333,10 @@ namespace SHCompat
             if (!VitaPostFX.Enabled())
                 return original;
             EnsureIKConfigParsed();
-            return original > s_IKMaxIter ? s_IKMaxIter : original;
+            int cap = (s_ScopedIKMaxIter > 0 && s_ScopedIKMaxIter < s_IKMaxIter)
+                ? s_ScopedIKMaxIter
+                : s_IKMaxIter;
+            return original > cap ? cap : original;
         }
 
         public static float EffectiveIKTolerance(float original, float minVitaTolerance)
@@ -843,17 +848,18 @@ namespace SHCompat
 
         // --- Vita combat shatter / debris / ragdoll physics & visual budget ---
         static bool s_PhysConfigParsed;
-        static int s_MaxActiveDebris = 24;
-        static int s_HardMaxActiveDebris = 32;
+        static int s_MaxActiveDebris = 14;
+        static int s_HardMaxActiveDebris = 20;
         static int s_MaxActiveRagdolls = 1;
-        static int s_MaxVisibleFrozenDebris = 36;
+        static int s_SoftVisibleFrozenDebris = 16;
+        static int s_MaxVisibleFrozenDebris = 24;
         static int s_MaxVisibleFrozenRagdolls = 2;
         static bool s_KeepDebrisCCD;
         static bool s_RecordDebrisShards = true;
         static float s_MaxShardConstantForceTime = 0.25f;
-        static float s_DebrisGraceTime = 0.45f;
+        static float s_DebrisGraceTime = 0.30f;
         static float s_DebrisUnscaledGraceTime = 1.8f;
-        static float s_DebrisAutoFreezeTime = 1.15f;
+        static float s_DebrisAutoFreezeTime = 0.85f;
         static float s_RagdollGraceTime = 0.25f;
         static float s_RagdollUnscaledGraceTime = 1.5f;
         static float s_RagdollAutoFreezeTime = 1.0f;
@@ -909,7 +915,7 @@ namespace SHCompat
             if (!string.IsNullOrEmpty(debrisEnv) && int.TryParse(debrisEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
             {
                 s_MaxActiveDebris = parsedInt < 0 ? 0 : parsedInt;
-                s_HardMaxActiveDebris = s_MaxActiveDebris + 16;
+                s_HardMaxActiveDebris = s_MaxActiveDebris + 6;
             }
             string ragdollEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_RAGDOLL_BUDGET");
             if (!string.IsNullOrEmpty(ragdollEnv) && int.TryParse(ragdollEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
@@ -1090,7 +1096,10 @@ namespace SHCompat
             }
 
             // Vita fixedDeltaTime is already 0.0333s (30 Hz = 4x slower than stock 120 Hz):
-            // stride 2 = 15 Hz for close/active actors & shatter shards; stride 3 = 10 Hz for far/behind enemies & lights.
+            //   - EnemyMaster close: stride 3 (10 Hz interpolated)
+            //   - EnemyMaster far/behind: stride 5 (6 Hz)
+            //   - Debris/shards/other Simple: stride 4 (7.5 Hz, auto-settled on FreezeDebrisEntry)
+            //   - Lights (originalStride >= 6): stride 3 (10 Hz)
             int stride;
             if (step30Hz)
             {
@@ -1098,14 +1107,13 @@ namespace SHCompat
                 {
                     stride = 3;
                 }
-                else if (recorder != null && recorder.mode == PiotrThis.PiotringMode.EnemyMaster &&
-                         IsFarOrBehindCamera(recorder.Transform, 49f))
+                else if (recorder != null && recorder.mode == PiotrThis.PiotringMode.EnemyMaster)
                 {
-                    stride = 3;
+                    stride = IsFarOrBehindCamera(recorder.Transform, 49f) ? 5 : 3;
                 }
                 else
                 {
-                    stride = 2;
+                    stride = 4;
                 }
             }
             else
@@ -1168,7 +1176,7 @@ namespace SHCompat
             {
                 Vector3 dp = pos - lastTf.Position;
                 bool posEq = (dp.x * dp.x + dp.y * dp.y + dp.z * dp.z) < 4e-6f;
-                bool rotEq = posEq && Math.Abs(Quaternion.Dot(rot, lastTf.Rotation)) > 0.99998f;
+                bool rotEq = posEq && Math.Abs(Quaternion.Dot(rot, lastTf.Rotation)) > 0.99985f;
                 scale = skipBoneScale ? lastTf.Scale : tf.lossyScale;
                 equal = rotEq && (skipBoneScale || lastTf.Scale == scale);
             }
@@ -1874,6 +1882,9 @@ namespace SHCompat
 
         static void PruneVisibleFrozenQueues(float now, float unscaledNow)
         {
+            int softLimit = s_MaxVisibleFrozenDebris < s_SoftVisibleFrozenDebris
+                ? s_MaxVisibleFrozenDebris
+                : s_SoftVisibleFrozenDebris;
             int idx = 0;
             while (idx < s_FrozenDebris.Count)
             {
@@ -1884,11 +1895,19 @@ namespace SHCompat
                     continue;
                 }
                 // Never call e.Go.SetActive(false) on frozen shards: that triggers PiotrThis.OnDisable()
-                // -> ReleaseMimic() and pops shards out of replays mid-flight. Only hide renderers of
-                // old off-screen shards well past the limit while keeping their GameObject/replay intact.
-                if (s_FrozenDebris.Count > s_MaxVisibleFrozenDebris &&
-                    ((now - e.SpawnTime) >= 2.0f || (unscaledNow - e.SpawnUnscaledTime) >= 4.0f) &&
-                    IsFarOrBehindCamera(e.Go.transform, 100f))
+                // -> ReleaseMimic() and pops shards out of replays mid-flight. Only hide renderers
+                // while keeping their GameObject/replay intact:
+                //   - Tier 1 (>16): hide off-screen or far (>10 m) settled shards.
+                //   - Tier 2 (>24): unconditionally hide oldest settled shards (age >= 1.2s or uAge >= 2.5s)
+                //     to prevent hundreds of visible shard draw calls accumulating in front of the player.
+                int count = s_FrozenDebris.Count;
+                float age = now - e.SpawnTime;
+                float uAge = unscaledNow - e.SpawnUnscaledTime;
+                bool settledAge = age >= 1.2f || uAge >= 2.5f;
+                bool overHard = count > s_MaxVisibleFrozenDebris && settledAge;
+                bool overSoft = !overHard && count > softLimit && settledAge &&
+                    IsFarOrBehindCamera(e.Go.transform, 100f);
+                if (overHard || overSoft)
                 {
                     MeshRenderer mr = e.Go.GetComponent<MeshRenderer>();
                     if (mr != null && mr.enabled)
@@ -2047,11 +2066,12 @@ namespace SHCompat
                 bool slow = sleeping || e.Body.velocity.sqrMagnitude < 0.25f;
                 bool minAirDone = age >= s_DebrisGraceTime;
                 bool settled = (age >= 0.30f && sleeping) ||
-                    (age >= s_DebrisAutoFreezeTime && (slow || age >= s_DebrisAutoFreezeTime * 1.75f));
+                    (age >= s_DebrisAutoFreezeTime && (slow || age >= s_DebrisAutoFreezeTime * 1.4f));
                 // Never freeze airborne debris/limbs with 0 grace time during a normal shatter;
-                // require minimum flight time or low velocity unless queue hits extreme emergency cap.
+                // require minimum flight time or low velocity unless queue hits emergency cap (28).
+                int emergencyCap = s_HardMaxActiveDebris + 8;
                 bool overHard = count > s_HardMaxActiveDebris &&
-                    (minAirDone || (age >= 0.25f && slow) || count > s_HardMaxActiveDebris * 2);
+                    (minAirDone || (age >= 0.25f && slow) || count > emergencyCap);
                 bool overSoft = enforceSoftCap && count > s_MaxActiveDebris &&
                     minAirDone && (slow || uAge >= s_DebrisUnscaledGraceTime);
                 if (settled || overHard || overSoft)
@@ -2218,9 +2238,12 @@ namespace SHCompat
             if (!VitaPostFX.Enabled())
                 return;
             ResetPhysQueuesIfSceneChanged(sceneHandle);
+            int softLimit = s_MaxVisibleFrozenDebris < s_SoftVisibleFrozenDebris
+                ? s_MaxVisibleFrozenDebris
+                : s_SoftVisibleFrozenDebris;
             if (s_ActiveDebris.Count == 0 &&
                 s_ActiveRagdolls.Count == 0 &&
-                s_FrozenDebris.Count <= s_MaxVisibleFrozenDebris &&
+                s_FrozenDebris.Count <= softLimit &&
                 s_FrozenRagdolls.Count <= s_MaxVisibleFrozenRagdolls)
                 return;
             float now = Time.time;
@@ -2229,7 +2252,7 @@ namespace SHCompat
                 PruneDebrisQueue(now, unscaledNow, true);
             if (s_ActiveRagdolls.Count > 0)
                 PruneRagdollQueue(now, unscaledNow);
-            if (s_FrozenDebris.Count > s_MaxVisibleFrozenDebris ||
+            if (s_FrozenDebris.Count > softLimit ||
                 s_FrozenRagdolls.Count > s_MaxVisibleFrozenRagdolls)
                 PruneVisibleFrozenQueues(now, unscaledNow);
         }
@@ -2930,12 +2953,35 @@ namespace SHCompat
             if (solver == null || solver.IKPositionWeight <= 0.001f)
                 return;
 
-            if (VitaPostFX.Enabled() && ShouldSkipLookAtIK(ownerTf))
-                return;
+            int iterCap = 0;
+            if (VitaPostFX.Enabled())
+            {
+                if (ShouldSkipLookAtIK(ownerTf))
+                    return;
+                if (ownerTf != null && s_LookAtHasCam)
+                {
+                    Vector3 d = ownerTf.position - s_LookAtCamPos;
+                    float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
+                    if (sqrDist > 324f)
+                        iterCap = 1;
+                    else if (sqrDist > 144f)
+                        iterCap = 2;
+                }
+            }
 
-            solver.DoUpdate = true;
-            solver.Update();
-            solver.DoUpdate = false;
+            int prevCap = s_ScopedIKMaxIter;
+            if (iterCap > 0)
+                s_ScopedIKMaxIter = iterCap;
+            try
+            {
+                solver.DoUpdate = true;
+                solver.Update();
+                solver.DoUpdate = false;
+            }
+            finally
+            {
+                s_ScopedIKMaxIter = prevCap;
+            }
         }
 
         // Per-WeaponSocket post-shot grace window (frames) so a weapon never snaps back to raw
@@ -2957,13 +3003,14 @@ namespace SHCompat
             if (aimZero && leftZero)
                 return;
 
+            int iterCap = 0;
             if (VitaPostFX.Enabled())
             {
                 int frame = Time.frameCount;
                 int wsId = ws.GetInstanceID();
                 if (mustSolveNow)
                 {
-                    s_WeaponShotGraceUntil[wsId] = frame + 30;
+                    s_WeaponShotGraceUntil[wsId] = frame + 10;
                 }
                 else if (ownerTf != null)
                 {
@@ -2976,19 +3023,36 @@ namespace SHCompat
                         {
                             Vector3 d = ownerTf.position - s_LookAtCamPos;
                             float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
-                            // Never skip WeaponSocket IK for visible enemies (at any distance) or
-                            // close off-camera enemies (<= 10 m) so rifles/shotguns/pistols stay
-                            // aimed with their bullets and two-handed LeftHandIK grips never detach.
-                            if (sqrDist > 100f && IsStrictlyBehindCam(d, sqrDist))
+                            // Skip WeaponSocket IK for non-grace enemies strictly behind the camera past 5 m.
+                            if (sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist))
                                 return;
+                            // Distance-adaptive iteration budget for visible non-grace enemies:
+                            //   <= 12 m (sqrDist <= 144): full 4 iterations
+                            //   12-18 m (sqrDist <= 324): 2 iterations
+                            //   >  18 m (sqrDist >  324): 1 iteration (never hard-skip visible enemies,
+                            //     so distant guns never snap back to raw Animator pose)
+                            if (sqrDist > 324f)
+                                iterCap = 1;
+                            else if (sqrDist > 144f)
+                                iterCap = 2;
                         }
                     }
                 }
             }
 
-            aimSolver.DoUpdate = true;
-            aimSolver.Update();
-            aimSolver.DoUpdate = false;
+            int prevCap = s_ScopedIKMaxIter;
+            if (iterCap > 0)
+                s_ScopedIKMaxIter = iterCap;
+            try
+            {
+                aimSolver.DoUpdate = true;
+                aimSolver.Update();
+                aimSolver.DoUpdate = false;
+            }
+            finally
+            {
+                s_ScopedIKMaxIter = prevCap;
+            }
         }
 
         // Exact cross-platform Animator.SetLayerWeight / SetBool deduplication.
@@ -3770,7 +3834,7 @@ namespace SHCompat
             }
 
             if (deferredBulletSpawn)
-                st.ShotGraceUntil = frame + 30;
+                st.ShotGraceUntil = frame + 10;
 
             bool critical = deferredBulletSpawn || frame <= st.ShotGraceUntil ||
                             grabIKWeight > 0.01f || useBodyRotation || animAimIKWeight;
@@ -3786,10 +3850,13 @@ namespace SHCompat
                     bool closeMelee = (meleeWeight > 0.25f || meleeWeaponWeight > 0.25f) && sqrDist < 25f;
                     if (!closeMelee)
                     {
-                        // Only stagger enemies strictly behind the camera (>123 deg) and >10 m away.
-                        // Visible enemies at any distance always animate at full 30 Hz so distant
-                        // corridor enemies (e.g. hallOfFame, TirAlley) never desync poses or IK.
-                        wantStagger = sqrDist > 100f && IsStrictlyBehindCam(d, sqrDist);
+                        // Stagger non-grace enemies at 15 Hz when strictly behind the camera (>123 deg)
+                        // past 5 m, or when distant (>18 m). On skipped frames anim.enabled==false and
+                        // PejAiAnimator.LateUpdate returns before Poser/IK, holding the previous post-IK pose
+                        // with zero snap; firing immediately exits ManualMode for full 30 Hz + 4-iter IK.
+                        bool behindCam = sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist);
+                        bool farVisible = sqrDist > 324f;
+                        wantStagger = behindCam || farVisible;
                     }
                 }
             }
