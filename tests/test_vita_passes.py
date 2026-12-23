@@ -73,6 +73,9 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("BloomEnabled", compat_src)
         self.assertIn("IsBloomActive", compat_src)
         self.assertIn("OnCameraEffectSetActive", compat_src)
+        self.assertIn("ForceClearKaszeta", compat_src)
+        self.assertIn("CheckStuckKaszetaFailsafe", compat_src)
+        self.assertIn("cleared stuck CRT kaszeta bezel in", compat_src)
         self.assertIn("class VitaBloomEffect", compat_src)
         self.assertIn("VitaBloomS", compat_src)
         self.assertIn("sw / 16", compat_src)
@@ -148,6 +151,9 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("OnAsciiMaterialInit", pass_src)
         self.assertIn("PatchCameraEffectsBloomTracking", pass_src)
         self.assertIn("OnCameraEffectSetActive", pass_src)
+        self.assertIn("PatchStandarizedFadeInKaszeta", pass_src)
+        self.assertIn("<StandarizedFadeIn>b__37_1", pass_src)
+        self.assertIn("ForceClearKaszeta", pass_src)
         self.assertIn("GetMenuRTQuality", pass_src)
         self.assertIn("get_ScaleFactor", pass_src)
         self.assertIn("Utilities.Replays.ReplayRecorder", pass_src)
@@ -511,6 +517,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("VitaPostFX: hooked AsciiText.MaterialInit() font filter mode sync", acs_log)
         self.assertIn("VitaPostFX: hooked GlobalShaderValueControl.InitMenuTexture() font filter mode sync", acs_log)
         self.assertIn("VitaPostFX: hooked CameraEffectsManager.SetActive() for Vita bloom boost tracking", acs_log)
+        self.assertIn("VitaPostFX: hooked LevelFlowControl.<StandarizedFadeIn>b__37_1() to sync GlobalKaszetaX/Y", acs_log)
         for line in (
             "VitaScriptOpt: Assembly-CSharp: cached",
             "unique animator param hashes across",
