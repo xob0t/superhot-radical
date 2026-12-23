@@ -1705,8 +1705,10 @@ namespace SHCompat
             int sceneHandle = s_CachedSceneHandle;
             ApplyVitaVSync(sceneHandle, s_CachedSceneName, s_CachedSceneIsMenu);
             VitaScriptOpt.DisableNoControllerAnimators(sceneHandle);
+            VitaStaticBatch.CombineSceneIfNeeded(sceneHandle, s_CachedSceneName, s_CachedSceneIsMenu);
             VitaScriptOpt.TickVitaPhysicsBudgets(sceneHandle);
             VitaScriptOpt.TickObjectSinners(sceneHandle);
+            VitaScriptOpt.TickObjectRotators(sceneHandle);
 
             if (!s_SkipEmptyUI)
                 return;
@@ -2925,6 +2927,8 @@ namespace SHCompat
         int m_LastRefreshFrame = -1000;
         int m_LastEvaluatedFrame = -1000;
         Behaviour[] m_OtherEffects;
+        BlitRenderTexture m_BlitRenderTexture;
+        bool m_SuppressedBlitRenderTexture;
         VitaBloomEffect m_BloomEffect;
         Bloom m_MainBloom;
         Bloom m_PunchBloom;
@@ -2951,6 +2955,8 @@ namespace SHCompat
                 m_LastRefreshFrame = -1000;
                 m_LastEvaluatedFrame = -1000;
                 m_OtherEffects = null;
+                m_BlitRenderTexture = null;
+                m_SuppressedBlitRenderTexture = false;
                 m_BloomEffect = null;
                 m_MainBloom = null;
                 m_PunchBloom = null;
@@ -3085,6 +3091,34 @@ namespace SHCompat
                 return;
             }
 
+            // Bypass no-op BlitRenderTexture when SrcTexture == null (pure pass-through Graphics.Blit
+            // pre-enabled by LevelTimeline.ShowNextScreenshot in hallOfFame); immediately restore and
+            // fall back whenever SrcTexture != null (screenshot flash).
+            if (m_BlitRenderTexture != null)
+            {
+                if (m_BlitRenderTexture.SrcTexture != null)
+                {
+                    if (m_SuppressedBlitRenderTexture)
+                    {
+                        m_SuppressedBlitRenderTexture = false;
+                        if (!m_BlitRenderTexture.enabled)
+                            m_BlitRenderTexture.enabled = true;
+                    }
+                    if (m_BlitRenderTexture.enabled)
+                    {
+                        if (VitaPostFX.s_DiagEnabled && updateOverlayWidgets)
+                            VitaPostFX.DiagRecordDirectBBFrame(false, "otherEffect=BlitRenderTexture(SrcTexture!=null)");
+                        ExitDirectBB();
+                        return;
+                    }
+                }
+                else if (m_BlitRenderTexture.enabled)
+                {
+                    m_BlitRenderTexture.enabled = false;
+                    m_SuppressedBlitRenderTexture = true;
+                }
+            }
+
             // Fall back to the full OnRenderImage chain whenever ANY non-replaced image effect
             // (Gamma != 1, non-standard Gradient Color Correction, redPunchEffect, replay/killcam,
             // redEnding, mosaic, Static, MonitorCapture, VideoPlayer, etc.) is enabled.
@@ -3096,6 +3130,9 @@ namespace SHCompat
                     Behaviour b = others[i];
                     if (b != null && b.enabled)
                     {
+                        BlitRenderTexture extraBlit = b as BlitRenderTexture;
+                        if (extraBlit != null && extraBlit.SrcTexture == null)
+                            continue;
                         if (VitaPostFX.s_DiagEnabled && updateOverlayWidgets)
                         {
                             string extra = "";
@@ -3544,6 +3581,12 @@ namespace SHCompat
                 if (blit.enabled != want)
                     blit.enabled = want;
             }
+            if (m_SuppressedBlitRenderTexture && m_BlitRenderTexture != null)
+            {
+                m_SuppressedBlitRenderTexture = false;
+                if (m_BlitRenderTexture.SrcTexture != null && !m_BlitRenderTexture.enabled)
+                    m_BlitRenderTexture.enabled = true;
+            }
         }
 
         void RefreshEffectListIfNeeded(int frame)
@@ -3616,6 +3659,7 @@ namespace SHCompat
             m_TerminalRedBloom = null;
             m_HotswitchBloom = null;
             m_Dof = null;
+            m_BlitRenderTexture = null;
 
             var others = new List<Behaviour>(all.Length);
             for (int i = 0; i < all.Length; i++)
@@ -3623,6 +3667,11 @@ namespace SHCompat
                 MonoBehaviour mb = all[i];
                 if (mb == null)
                     continue;
+                if (m_BlitRenderTexture == null && mb is BlitRenderTexture)
+                {
+                    m_BlitRenderTexture = (BlitRenderTexture)mb;
+                    continue;
+                }
                 Bloom bl = mb as Bloom;
                 if (bl != null)
                 {

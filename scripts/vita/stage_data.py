@@ -491,6 +491,44 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
         else:
             sys.exit(f"staging.json decimated entry {name} has invalid base {base!r}: run decimate_vita_meshes.py")
 
+    # Apply static-batch consolidated level overlays (on original, compacted, or decimated bases).
+    consolidated_seen = set()
+    for entry in staging.get("consolidated", ()):
+        name = entry.get("name")
+        if not _plain_name(name):
+            sys.exit(f"staging.json consolidated has an invalid file name: {name!r}")
+        key = name.lower()
+        if key in consolidated_seen:
+            sys.exit(f"{name}: listed more than once in staging.json consolidated: run consolidate_vita_static_batches.py")
+        consolidated_seen.add(key)
+        if key in leave:
+            sys.exit(f"{name}: listed in both consolidated and streams in staging.json: build the pack again")
+        base = entry.get("base", "original")
+        if base == "decimated":
+            existing = replacements.get(key)
+            if existing is None or existing[0] != "decimated":
+                sys.exit(f"{name}: consolidated entry expects decimated base not in staging.json: run consolidate_vita_static_batches.py")
+            dec_entry = existing[1]
+            if entry.get("base_sha256") != dec_entry.get("decimated_sha256"):
+                sys.exit(f"{name}: consolidated entry was built from a stale decimated base: run consolidate_vita_static_batches.py")
+            replacements[key] = ("consolidated", entry, "consolidated_size", "consolidated_sha256")
+        elif base == "compacted":
+            existing = replacements.get(key)
+            if existing is None or existing[0] != "compacted" or existing[1].get("kind") != "assets":
+                sys.exit(f"{name}: consolidated entry expects compacted assets base not in staging.json: run consolidate_vita_static_batches.py")
+            comp_entry = existing[1]
+            if entry.get("base_sha256") != comp_entry.get("compacted_sha256"):
+                sys.exit(f"{name}: consolidated entry was built from a stale compacted base: run consolidate_vita_static_batches.py")
+            replacements[key] = ("consolidated", entry, "consolidated_size", "consolidated_sha256")
+        elif base == "original":
+            if key in replacements:
+                sys.exit(f"{name}: listed in both consolidated (base=original) and {replacements[key][0]} in staging.json")
+            if entry.get("base_sha256") and entry["base_sha256"] != entry.get("sha256"):
+                sys.exit(f"{name}: consolidated base_sha256 != original sha256: run consolidate_vita_static_batches.py")
+            replacements[key] = ("consolidated", entry, "consolidated_size", "consolidated_sha256")
+        else:
+            sys.exit(f"staging.json consolidated entry {name} has invalid base {base!r}: run consolidate_vita_static_batches.py")
+
     # Verify resources.assets audio overlay composition when resources.assets is compacted (or decimated on top of compacted).
     audio_overlay_applied = False
     if "resources.assets" in replacements:
@@ -516,6 +554,7 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
     trimmed_saved, compacted_saved = 0, 0
     trimmed_files, compacted_streams, compacted_assets = 0, 0, 0
     decimated_files, decimated_tris_before, decimated_tris_after = 0, 0, 0
+    consolidated_files, consolidated_draws_saved = 0, 0
     for f, name in files:
         key = name.lower()
         if "/" not in name and key in leave:
@@ -536,7 +575,12 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
             copy_res = None
         if (copy_res is None or not is_under(copy_res, folder_root) or not copy_res.is_file()
                 or copy_res.stat().st_size != entry[size_key] or file_sha256(copy_res) != entry[sha_key]):
-            tool = "tools/decimate_vita_meshes.py" if folder == "decimated" else "tools/compact_vita_streams.py"
+            if folder == "consolidated":
+                tool = "tools/consolidate_vita_static_batches.py"
+            elif folder == "decimated":
+                tool = "tools/decimate_vita_meshes.py"
+            else:
+                tool = "tools/compact_vita_streams.py"
             sys.exit(f"{copy} does not match staging.json ({folder}): run {tool}")
         if folder == "compacted":
             if entry["kind"] == "stream":
@@ -550,6 +594,9 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
             decimated_tris_after += int(entry.get("tris_after", 0))
             if entry.get("base") == "compacted":
                 compacted_assets += 1
+        elif folder == "consolidated":
+            consolidated_files += 1
+            consolidated_draws_saved += int(entry.get("draws_saved", 0))
         else:
             trimmed_files += 1
             trimmed_saved += entry["size"] - entry[size_key]
@@ -581,6 +628,8 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
         "decimated_files": decimated_files,
         "decimated_tris_before": decimated_tris_before,
         "decimated_tris_after": decimated_tris_after,
+        "consolidated_files": consolidated_files,
+        "consolidated_draws_saved": consolidated_draws_saved,
         "pack": total_of(pack),
         "textures": len(m.textures),
         "audio_overlay_applied": audio_overlay_applied,

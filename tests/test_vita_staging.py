@@ -310,6 +310,61 @@ class VitaStagingTests(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
 
+    def test_slim_consolidated_over_decimated_and_original(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            ovl_sha = stage_data.stream_audio.OVERLAY_SHA
+            files, pack, staging, fake_subst = self._make_fake_slim_env(root, audio_overlay_sha=ovl_sha)
+
+            lvl15_orig = root / "game" / "SH_Data" / "level15"
+            lvl15_orig.write_bytes(b"ORIG_LEVEL15_STATIC")
+            files.append((lvl15_orig.resolve(), "level15"))
+            staging["files"]["level15"] = {
+                "name": "level15",
+                "size": lvl15_orig.stat().st_size,
+                "sha256": stage_data.file_sha256(lvl15_orig),
+            }
+
+            (pack / "decimated").mkdir(parents=True)
+            dec_lvl15 = pack / "decimated" / "level15"
+            dec_lvl15.write_bytes(b"DECI_LEVEL15_STATIC")
+            staging["decimated"] = [{
+                "name": "level15",
+                "size": staging["files"]["level15"]["size"],
+                "sha256": staging["files"]["level15"]["sha256"],
+                "decimated_size": dec_lvl15.stat().st_size,
+                "decimated_sha256": stage_data.file_sha256(dec_lvl15),
+                "base": "original",
+                "base_sha256": staging["files"]["level15"]["sha256"],
+            }]
+
+            (pack / "consolidated").mkdir(parents=True)
+            con_lvl15 = pack / "consolidated" / "level15"
+            con_lvl15.write_bytes(b"CONS_LEVEL15_STATIC")
+            staging["consolidated"] = [{
+                "name": "level15",
+                "size": staging["files"]["level15"]["size"],
+                "sha256": staging["files"]["level15"]["sha256"],
+                "base": "decimated",
+                "base_sha256": stage_data.file_sha256(dec_lvl15),
+                "consolidated_size": con_lvl15.stat().st_size,
+                "consolidated_sha256": stage_data.file_sha256(con_lvl15),
+                "draws_saved": 553,
+            }]
+            (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
+
+            with patch.object(stage_data, "subst", return_value=fake_subst):
+                out, info = stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+                by_name = {name: path for path, name in out}
+                self.assertEqual(by_name["level15"], con_lvl15.resolve())
+                self.assertEqual(info["consolidated_files"], 1)
+                self.assertEqual(info["consolidated_draws_saved"], 553)
+
+                # Tampered consolidated file must fail verification.
+                con_lvl15.write_bytes(b"TAMPERED_LEVEL15!!!")
+                with self.assertRaises(SystemExit):
+                    stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+
 
 if __name__ == "__main__":
     unittest.main()
