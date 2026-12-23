@@ -1709,6 +1709,8 @@ namespace SHCompat
             VitaScriptOpt.DisableNoControllerAnimators(sceneHandle);
             VitaScriptOpt.DisableUnusedDebugText(sceneHandle);
             VitaStaticBatch.CombineSceneIfNeeded(sceneHandle, s_CachedSceneName, s_CachedSceneIsMenu);
+            VitaScriptOpt.FoldSceneWeaponSubmeshes(sceneHandle);
+            VitaScriptOpt.TickVitaAmbientAudio(sceneHandle);
             VitaScriptOpt.TickVitaPhysicsBudgets(sceneHandle);
             VitaScriptOpt.TickObjectSinners(sceneHandle);
             VitaScriptOpt.TickObjectRotators(sceneHandle);

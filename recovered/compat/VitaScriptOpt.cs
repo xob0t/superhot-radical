@@ -4355,11 +4355,11 @@ namespace SHCompat
                     if (!closeMelee)
                     {
                         // Stagger non-grace enemies at 15 Hz when strictly behind the camera (>123 deg)
-                        // past 5 m, or when distant (>18 m). On skipped frames anim.enabled==false and
+                        // past 5 m, or when mid/far visible (>11 m). On skipped frames anim.enabled==false and
                         // PejAiAnimator.LateUpdate returns before Poser/IK, holding the previous post-IK pose
                         // with zero snap; firing immediately exits ManualMode for full 30 Hz + 4-iter IK.
                         bool behindCam = sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist);
-                        bool farVisible = sqrDist > 324f;
+                        bool farVisible = sqrDist > 121f;
                         wantStagger = behindCam || farVisible;
                     }
                 }
@@ -4827,9 +4827,13 @@ namespace SHCompat
             if (hasActiveEffect)
             {
                 s_CleanBodyIds.Remove(id);
+                VitaEnemyProxy.UpdateBody(body, true);
                 return false;
             }
-            return !s_CleanBodyIds.Add(id);
+            bool alreadyClean = !s_CleanBodyIds.Add(id);
+            if (alreadyClean)
+                VitaEnemyProxy.UpdateBody(body, false);
+            return alreadyClean;
         }
 
         // --- 9. Ragdoll GlassBreaker bone filter ---
@@ -4918,15 +4922,107 @@ namespace SHCompat
         }
 
         // Lower Bullet / ShotGunPellet looping "bullet bziu" priority below combat SFX (128)
-        // and player_death (10), and on Vita cap simultaneous looping pellet hum voices spawned
-        // within the same shotgun burst frame to 2 so 10 flying pellets cannot starve real voices.
+        // and player_death (10), eliminate duplicate same-frame playOnAwake + OnPoolExit.Play()
+        // restarts, and on Vita enforce both a per-frame cap (2) and a global concurrent active
+        // bullet-hum cap (4) so sustained shotgun/rifle bursts cannot starve real audio voices.
         const int BulletHumPriority = 176;
         const int ShotgunPelletHumPriority = 200;
         const int VitaMaxBulletHumVoicesPerFrame = 2;
+        const int VitaMaxConcurrentBulletHums = 4;
+        static int s_BulletHumScene = int.MinValue;
         static int s_BulletHumFrame = -1;
         static int s_BulletHumCount;
-        static int s_BulletHumId0;
-        static int s_BulletHumId1;
+        static readonly List<AudioSource> s_ActiveBulletHums = new List<AudioSource>(8);
+        static readonly HashSet<int> s_BulletHumConfiguredIds = new HashSet<int>();
+
+        static void ResetBulletHumFrameIfNeeded()
+        {
+            int sh = GetActiveSceneHandleCached();
+            if (sh != s_BulletHumScene)
+            {
+                s_BulletHumScene = sh;
+                s_ActiveBulletHums.Clear();
+                s_BulletHumFrame = -1;
+                s_BulletHumCount = 0;
+                s_BulletHumConfiguredIds.Clear();
+            }
+            int frame = Time.frameCount;
+            if (frame != s_BulletHumFrame)
+            {
+                s_BulletHumFrame = frame;
+                s_BulletHumCount = 0;
+                s_BulletHumConfiguredIds.Clear();
+            }
+        }
+
+        static void PruneActiveBulletHums()
+        {
+            for (int i = s_ActiveBulletHums.Count - 1; i >= 0; i--)
+            {
+                AudioSource s = s_ActiveBulletHums[i];
+                if (s == null || !s.enabled || !s.gameObject.activeInHierarchy || !s.isPlaying)
+                    s_ActiveBulletHums.RemoveAt(i);
+            }
+        }
+
+        static bool IsTrackedBulletHum(AudioSource src)
+        {
+            for (int i = 0; i < s_ActiveBulletHums.Count; i++)
+            {
+                if (object.ReferenceEquals(s_ActiveBulletHums[i], src))
+                    return true;
+            }
+            return false;
+        }
+
+        static void ApplyBulletPriority(Bullet bullet, AudioSource src, bool secondInFrame)
+        {
+            string name = bullet.gameObject.name;
+            bool isPellet = secondInFrame ||
+                            (name != null && (name.IndexOf("Pellet", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                                              name.IndexOf("Shotgun", StringComparison.OrdinalIgnoreCase) >= 0));
+            int targetPriority = isPellet ? ShotgunPelletHumPriority : BulletHumPriority;
+            if (src.priority < targetPriority)
+                src.priority = targetPriority;
+        }
+
+        // Called from Bullet.Awake(): unconditionally disables playOnAwake so Instantiate()
+        // (including PoolerScript prewarm) never fires a premature Play() before OnPoolExit / Launch.
+        public static void OnBulletAwakeAudio(Bullet bullet)
+        {
+            if (bullet == null)
+                return;
+            AudioSource src = bullet.AudioSource;
+            if (src == null)
+                return;
+            if (src.playOnAwake)
+                src.playOnAwake = false;
+            ApplyBulletPriority(bullet, src, false);
+        }
+
+        // Called from Bullet.OnPoolEnter(): immediately releases the bullet's concurrent hum slot.
+        public static void OnBulletPoolEnterAudio(Bullet bullet)
+        {
+            if (bullet == null)
+                return;
+            AudioSource src = bullet.AudioSource;
+            if (src == null)
+                return;
+            if (src.playOnAwake)
+                src.playOnAwake = false;
+            for (int i = s_ActiveBulletHums.Count - 1; i >= 0; i--)
+            {
+                if (object.ReferenceEquals(s_ActiveBulletHums[i], src))
+                    s_ActiveBulletHums.RemoveAt(i);
+            }
+        }
+
+        // Replaces Bullet.OnPoolExit()'s `AudioSource.enabled = true; AudioSource.Play();` pair
+        // so each bullet starts its hum AT MOST ONCE per launch under Vita's concurrency budget.
+        public static void OnBulletPoolExitAudio(Bullet bullet)
+        {
+            ConfigureBulletAudio(bullet);
+        }
 
         public static void ConfigureBulletAudio(Bullet bullet)
         {
@@ -4936,56 +5032,347 @@ namespace SHCompat
             if (src == null)
                 return;
 
-            int frame = Time.frameCount;
-            if (frame != s_BulletHumFrame)
-            {
-                s_BulletHumFrame = frame;
-                s_BulletHumCount = 0;
-                s_BulletHumId0 = 0;
-                s_BulletHumId1 = 0;
-            }
+            if (src.playOnAwake)
+                src.playOnAwake = false;
+
+            ResetBulletHumFrameIfNeeded();
 
             int id = bullet.GetInstanceID();
-            bool alreadyKept = (s_BulletHumCount >= 1 && id == s_BulletHumId0) ||
-                               (s_BulletHumCount >= 2 && id == s_BulletHumId1);
+            // Already handled in OnPoolExit() on this same frame: never fire a duplicate Play()
+            // or re-evaluate a capped pellet in LaunchInDirectionWithSpeed().
+            if (!s_BulletHumConfiguredIds.Add(id))
+                return;
 
-            string name = bullet.gameObject.name;
-            bool isPellet = (s_BulletHumCount >= 1 && !alreadyKept) ||
-                            (name != null && (name.IndexOf("Pellet", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                                              name.IndexOf("Shotgun", StringComparison.OrdinalIgnoreCase) >= 0));
-            int targetPriority = isPellet ? ShotgunPelletHumPriority : BulletHumPriority;
-            if (src.priority < targetPriority)
-                src.priority = targetPriority;
+            PruneActiveBulletHums();
+            bool alreadyActive = IsTrackedBulletHum(src);
+            ApplyBulletPriority(bullet, src, s_BulletHumCount >= 1 && !alreadyActive);
 
             if (!VitaPostFX.Enabled())
-                return;
-
-            if (alreadyKept)
-                return;
-
-            if (s_BulletHumCount < VitaMaxBulletHumVoicesPerFrame)
             {
-                if (s_BulletHumCount == 0)
-                    s_BulletHumId0 = id;
-                else
-                    s_BulletHumId1 = id;
+                if (!src.enabled)
+                    src.enabled = true;
+                if (!src.isPlaying && bullet.gameObject.activeInHierarchy)
+                    src.Play();
+                if (!alreadyActive && src.isPlaying)
+                    s_ActiveBulletHums.Add(src);
+                return;
+            }
+
+            if (alreadyActive)
+                return;
+
+            if (s_BulletHumCount < VitaMaxBulletHumVoicesPerFrame &&
+                s_ActiveBulletHums.Count < VitaMaxConcurrentBulletHums)
+            {
                 s_BulletHumCount++;
                 if (!src.enabled)
-                {
-                    src.playOnAwake = false;
                     src.enabled = true;
-                }
-                if (!src.playOnAwake && !src.isPlaying && bullet.gameObject.activeInHierarchy)
+                if (!src.isPlaying && bullet.gameObject.activeInHierarchy)
                     src.Play();
+                if (src.isPlaying)
+                    s_ActiveBulletHums.Add(src);
             }
             else
             {
-                src.playOnAwake = false;
                 if (src.isPlaying)
                     src.Stop();
                 if (src.enabled)
                     src.enabled = false;
             }
+        }
+
+        // --- 11. Vita ambient audio sanity (zero-clamp far R_TrafoHigh & cap nearest 2 R_Lamp_buzz) ---
+        const float VitaTrafoMuteDistSqr = 72.25f;    // 8.5 m (custom rolloff ends at 0.0168, never 0)
+        const float VitaTrafoUnmuteDistSqr = 64.0f;   // 8.0 m hysteresis
+        const int VitaMaxActiveLampBuzz = 2;
+        const int VitaAmbientUpdateIntervalFrames = 15;
+
+        static int s_AmbientSceneHandle = int.MinValue;
+        static int s_AmbientLastTickFrame = -100;
+        static readonly List<AudioSource> s_TrafoSources = new List<AudioSource>(24);
+        static readonly List<Transform> s_TrafoTransforms = new List<Transform>(24);
+        static readonly List<bool> s_TrafoMuted = new List<bool>(24);
+        static readonly List<AudioSource> s_LampBuzzSources = new List<AudioSource>(8);
+        static readonly List<Transform> s_LampBuzzTransforms = new List<Transform>(8);
+        static readonly List<bool> s_LampBuzzMuted = new List<bool>(8);
+
+        public static void TickVitaAmbientAudio(int sceneHandle)
+        {
+            if (!VitaPostFX.Enabled())
+                return;
+
+            if (sceneHandle != s_AmbientSceneHandle)
+            {
+                s_AmbientSceneHandle = sceneHandle;
+                s_AmbientLastTickFrame = -100;
+                s_TrafoSources.Clear();
+                s_TrafoTransforms.Clear();
+                s_TrafoMuted.Clear();
+                s_LampBuzzSources.Clear();
+                s_LampBuzzTransforms.Clear();
+                s_LampBuzzMuted.Clear();
+
+                AudioSource[] all = UnityEngine.Object.FindObjectsOfType<AudioSource>();
+                if (all != null)
+                {
+                    for (int i = 0; i < all.Length; i++)
+                    {
+                        AudioSource src = all[i];
+                        if (src == null)
+                            continue;
+                        AudioClip clip = src.clip;
+                        if (clip == null)
+                            continue;
+                        string cname = clip.name;
+                        if (string.Equals(cname, "R_TrafoHigh", StringComparison.Ordinal))
+                        {
+                            s_TrafoSources.Add(src);
+                            s_TrafoTransforms.Add(src.transform);
+                            s_TrafoMuted.Add(false);
+                        }
+                        else if (string.Equals(cname, "R_Lamp_buzz", StringComparison.Ordinal))
+                        {
+                            s_LampBuzzSources.Add(src);
+                            s_LampBuzzTransforms.Add(src.transform);
+                            s_LampBuzzMuted.Add(false);
+                        }
+                    }
+                }
+            }
+
+            int trafoCount = s_TrafoSources.Count;
+            int lampCount = s_LampBuzzSources.Count;
+            if (trafoCount == 0 && lampCount <= VitaMaxActiveLampBuzz)
+                return;
+
+            int frame = Time.frameCount;
+            if (s_AmbientLastTickFrame >= 0 && (frame - s_AmbientLastTickFrame) < VitaAmbientUpdateIntervalFrames)
+                return;
+            s_AmbientLastTickFrame = frame;
+
+            EnsureLookAtCam();
+            if (!s_LookAtHasCam)
+                return;
+            Vector3 camPos = s_LookAtCamPos;
+
+            for (int i = 0; i < trafoCount; i++)
+            {
+                AudioSource src = s_TrafoSources[i];
+                Transform tf = s_TrafoTransforms[i];
+                if (src == null || tf == null)
+                    continue;
+                Vector3 d = tf.position - camPos;
+                float sqr = d.x * d.x + d.y * d.y + d.z * d.z;
+                bool muted = s_TrafoMuted[i];
+                if (!muted && sqr > VitaTrafoMuteDistSqr)
+                {
+                    src.mute = true;
+                    src.Pause();
+                    s_TrafoMuted[i] = true;
+                }
+                else if (muted && sqr <= VitaTrafoUnmuteDistSqr)
+                {
+                    src.mute = false;
+                    src.UnPause();
+                    if (!src.isPlaying && src.isActiveAndEnabled)
+                        src.Play();
+                    s_TrafoMuted[i] = false;
+                }
+            }
+
+            if (lampCount > VitaMaxActiveLampBuzz)
+            {
+                int best0 = -1, best1 = -1;
+                float bestD0 = float.MaxValue, bestD1 = float.MaxValue;
+                for (int i = 0; i < lampCount; i++)
+                {
+                    AudioSource src = s_LampBuzzSources[i];
+                    Transform tf = s_LampBuzzTransforms[i];
+                    if (src == null || tf == null || !src.gameObject.activeInHierarchy)
+                        continue;
+                    Vector3 d = tf.position - camPos;
+                    float sqr = d.x * d.x + d.y * d.y + d.z * d.z;
+                    if (sqr < bestD0)
+                    {
+                        bestD1 = bestD0;
+                        best1 = best0;
+                        bestD0 = sqr;
+                        best0 = i;
+                    }
+                    else if (sqr < bestD1)
+                    {
+                        bestD1 = sqr;
+                        best1 = i;
+                    }
+                }
+                for (int i = 0; i < lampCount; i++)
+                {
+                    AudioSource src = s_LampBuzzSources[i];
+                    if (src == null)
+                        continue;
+                    bool keep = (i == best0 || i == best1);
+                    bool muted = s_LampBuzzMuted[i];
+                    if (!keep && !muted)
+                    {
+                        src.mute = true;
+                        src.Pause();
+                        s_LampBuzzMuted[i] = true;
+                    }
+                    else if (keep && muted)
+                    {
+                        src.mute = false;
+                        src.UnPause();
+                        if (!src.isPlaying && src.isActiveAndEnabled)
+                            src.Play();
+                        s_LampBuzzMuted[i] = false;
+                    }
+                }
+            }
+        }
+
+        // --- 12. Vita weapon submesh-1 barrel-bore fold (2 draws -> 1 draw per shotgun/rifle) ---
+        static bool s_FoldWeaponConfigParsed;
+        static bool s_FoldWeaponEnabled = true;
+        static int s_FoldWeaponSceneHandle = int.MinValue;
+        static readonly Dictionary<int, Mesh> s_FoldedWeaponMeshes = new Dictionary<int, Mesh>();
+
+        static bool IsFoldWeaponEnabled()
+        {
+            if (!VitaPostFX.Enabled())
+                return false;
+            if (!s_FoldWeaponConfigParsed)
+            {
+                s_FoldWeaponConfigParsed = true;
+                string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_FOLD_WEAPON_SUBMESH");
+                if (env == "0")
+                    s_FoldWeaponEnabled = false;
+                else if (env == "1")
+                    s_FoldWeaponEnabled = true;
+            }
+            return s_FoldWeaponEnabled;
+        }
+
+        static bool IsFoldableWeaponMeshName(string name)
+        {
+            if (string.IsNullOrEmpty(name))
+                return false;
+            return string.Equals(name, "shotgun_woHands", StringComparison.Ordinal) ||
+                   string.Equals(name, "shotgun_new_new", StringComparison.Ordinal) ||
+                   string.Equals(name, "karabin_001", StringComparison.Ordinal);
+        }
+
+        static bool IsDarkCrystalAndBlackEmissionPair(Material[] mats)
+        {
+            if (mats == null || mats.Length != 2 || mats[0] == null || mats[1] == null)
+                return false;
+            string n0 = mats[0].name;
+            string n1 = mats[1].name;
+            if (string.IsNullOrEmpty(n0) || string.IsNullOrEmpty(n1))
+                return false;
+            bool dark0 = n0.IndexOf("Dark Crystal", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         n0.IndexOf("Black Crystal", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                         n0.IndexOf("PianoBlack", StringComparison.OrdinalIgnoreCase) >= 0;
+            bool black1 = n1.StartsWith("numat black emission", StringComparison.Ordinal);
+            return dark0 && black1;
+        }
+
+        static Mesh GetOrBuildFoldedWeaponMesh(Mesh src)
+        {
+            int id = src.GetInstanceID();
+            Mesh cached;
+            if (s_FoldedWeaponMeshes.TryGetValue(id, out cached) && cached != null)
+                return cached;
+
+            if (!src.isReadable || src.subMeshCount != 2)
+                return null;
+            Vector3[] verts = src.vertices;
+            if (verts == null || verts.Length == 0)
+                return null;
+            int[] t0 = src.GetTriangles(0);
+            int[] t1 = src.GetTriangles(1);
+            if (t0 == null || t0.Length == 0)
+                return null;
+
+            int len0 = t0.Length;
+            int len1 = t1 != null ? t1.Length : 0;
+            int[] merged = new int[len0 + len1];
+            Array.Copy(t0, 0, merged, 0, len0);
+            if (len1 > 0)
+                Array.Copy(t1, 0, merged, len0, len1);
+
+            Mesh folded = new Mesh();
+            folded.name = src.name + "_VitaFolded";
+            folded.hideFlags = HideFlags.HideAndDontSave;
+            folded.vertices = verts;
+            Vector3[] norms = src.normals;
+            if (norms != null && norms.Length == verts.Length)
+                folded.normals = norms;
+            Vector4[] tangs = src.tangents;
+            if (tangs != null && tangs.Length == verts.Length)
+                folded.tangents = tangs;
+            Vector2[] uvs = src.uv;
+            if (uvs != null && uvs.Length == verts.Length)
+                folded.uv = uvs;
+            Vector2[] uv2s = src.uv2;
+            if (uv2s != null && uv2s.Length == verts.Length)
+                folded.uv2 = uv2s;
+            Color32[] cols = src.colors32;
+            if (cols != null && cols.Length == verts.Length)
+                folded.colors32 = cols;
+            folded.subMeshCount = 1;
+            folded.SetTriangles(merged, 0, true);
+            folded.UploadMeshData(false);
+
+            s_FoldedWeaponMeshes[id] = folded;
+            return folded;
+        }
+
+        public static bool TryFoldWeaponSubmesh(Renderer renderer)
+        {
+            if (!IsFoldWeaponEnabled())
+                return false;
+            MeshRenderer mr = renderer as MeshRenderer;
+            if (mr == null || mr.isPartOfStaticBatch)
+                return false;
+            MeshFilter mf = mr.GetComponent<MeshFilter>();
+            if (mf == null)
+                return false;
+            Mesh src = mf.sharedMesh;
+            if (src == null || src.subMeshCount != 2 || !IsFoldableWeaponMeshName(src.name))
+                return false;
+            Material[] mats = mr.sharedMaterials;
+            if (!IsDarkCrystalAndBlackEmissionPair(mats))
+                return false;
+
+            Mesh folded = GetOrBuildFoldedWeaponMesh(src);
+            if (folded == null)
+                return false;
+
+            mf.sharedMesh = folded;
+            mr.sharedMaterials = new Material[] { mats[0] };
+            return true;
+        }
+
+        public static void FoldSceneWeaponSubmeshes(int sceneHandle)
+        {
+            if (!IsFoldWeaponEnabled() || sceneHandle == s_FoldWeaponSceneHandle)
+                return;
+            s_FoldWeaponSceneHandle = sceneHandle;
+
+            MeshRenderer[] all = UnityEngine.Object.FindObjectsOfType<MeshRenderer>();
+            if (all == null || all.Length == 0)
+                return;
+            int foldedCount = 0;
+            for (int i = 0; i < all.Length; i++)
+            {
+                MeshRenderer mr = all[i];
+                if (mr == null)
+                    continue;
+                if (TryFoldWeaponSubmesh(mr))
+                    foldedCount++;
+            }
+            if (foldedCount > 0)
+                Debug.Log("VitaScriptOpt: folded barrel-bore submesh 1 on " + foldedCount + " weapon MeshRenderers (saved " + foldedCount + " draws)");
         }
 
         static int s_ColSndFrame = -1;

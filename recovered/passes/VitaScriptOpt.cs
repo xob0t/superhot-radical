@@ -60,6 +60,7 @@ static class VitaScriptOpt
     public const string CompatAssembly = "SHCompat";
     const string PostFXCompatType = "SHCompat.VitaPostFX";
     const string ScriptOptCompatType = "SHCompat.VitaScriptOpt";
+    const string EnemyProxyCompatType = "SHCompat.VitaEnemyProxy";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
     {
@@ -119,6 +120,7 @@ static class VitaScriptOpt
             sites += PatchWave5CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchWave6CombatSpikes(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchWave7AudioAndShatter(module, coreRef, scriptOptType, FindOrMakeCompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
+            sites += PatchWave8EnemyProxyAndWeaponFold(module, coreRef, scriptOptType, FindOrMakeCompatType(module, "VitaEnemyProxy"), changed, log, errors);
             sites += PatchGameplayNreGuards(module, changed, log, errors);
             sites += StripEmptyPhysicsCallbacks(module, log);
         }
@@ -6565,7 +6567,8 @@ static class VitaScriptOpt
             }
         }
 
-        // 18c. Tune Bullet / ShotGunPellet looping hum priority & cap Vita burst pellet voices.
+        // 18c. Tune Bullet / ShotGunPellet looping hum priority, eliminate duplicate same-frame
+        //      playOnAwake + OnPoolExit.Play() restarts, and cap Vita concurrent bullet hums.
         TypeDefinition bulletType = module.GetType("Bullet");
         if (bulletType == null)
         {
@@ -6573,40 +6576,145 @@ static class VitaScriptOpt
         }
         else
         {
+            var awakeBulletAudioRef = new MethodReference("OnBulletAwakeAudio", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+            awakeBulletAudioRef.Parameters.Add(new ParameterDefinition(bulletType));
+            var exitBulletAudioRef = new MethodReference("OnBulletPoolExitAudio", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+            exitBulletAudioRef.Parameters.Add(new ParameterDefinition(bulletType));
+            var enterBulletAudioRef = new MethodReference("OnBulletPoolEnterAudio", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+            enterBulletAudioRef.Parameters.Add(new ParameterDefinition(bulletType));
             var cfgBulletAudioRef = new MethodReference("ConfigureBulletAudio", module.TypeSystem.Void, scriptOptType) { HasThis = false };
             cfgBulletAudioRef.Parameters.Add(new ParameterDefinition(bulletType));
 
-            var bulletAudioTargets = new[]
-            {
-                bulletType.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0),
-                bulletType.Methods.SingleOrDefault(m => m.Name == "LaunchInDirectionWithSpeed" && m.HasBody && m.Parameters.Count == 2),
-            };
             int bulletSites = 0;
-            foreach (MethodDefinition bm in bulletAudioTargets)
+
+            MethodDefinition bulletAwake = bulletType.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0);
+            if (bulletAwake == null)
             {
-                if (bm == null)
-                {
-                    errors.Add("VitaScriptOpt: Wave 7 missing Bullet.Awake or LaunchInDirectionWithSpeed");
-                    continue;
-                }
-                if (HasCallTo(bm, ScriptOptCompatType, "ConfigureBulletAudio"))
-                    continue;
-                Instruction lastRet = bm.Body.Instructions[bm.Body.Instructions.Count - 1];
+                errors.Add("VitaScriptOpt: Wave 7 missing Bullet.Awake");
+            }
+            else if (!HasCallTo(bulletAwake, ScriptOptCompatType, "OnBulletAwakeAudio"))
+            {
+                Instruction lastRet = bulletAwake.Body.Instructions[bulletAwake.Body.Instructions.Count - 1];
                 if (lastRet.OpCode != OpCodes.Ret)
                 {
-                    errors.Add("VitaScriptOpt: Wave 7 Bullet." + bm.Name + " does not end with ret");
-                    continue;
+                    errors.Add("VitaScriptOpt: Wave 7 Bullet.Awake does not end with ret");
                 }
-                Repairs.Cleanup.LongBranches(bm.Body);
-                ILProcessor il = bm.Body.GetILProcessor();
-                il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(lastRet, il.Create(OpCodes.Call, cfgBulletAudioRef));
-                changed.Add(bm);
-                bulletSites++;
-                sites++;
+                else
+                {
+                    Repairs.Cleanup.LongBranches(bulletAwake.Body);
+                    ILProcessor il = bulletAwake.Body.GetILProcessor();
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, awakeBulletAudioRef));
+                    changed.Add(bulletAwake);
+                    bulletSites++;
+                    sites++;
+                }
             }
+
+            MethodDefinition bulletLaunch = bulletType.Methods.SingleOrDefault(m => m.Name == "LaunchInDirectionWithSpeed" && m.HasBody && m.Parameters.Count == 2);
+            if (bulletLaunch == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 7 missing Bullet.LaunchInDirectionWithSpeed");
+            }
+            else if (!HasCallTo(bulletLaunch, ScriptOptCompatType, "ConfigureBulletAudio"))
+            {
+                Instruction lastRet = bulletLaunch.Body.Instructions[bulletLaunch.Body.Instructions.Count - 1];
+                if (lastRet.OpCode != OpCodes.Ret)
+                {
+                    errors.Add("VitaScriptOpt: Wave 7 Bullet.LaunchInDirectionWithSpeed does not end with ret");
+                }
+                else
+                {
+                    Repairs.Cleanup.LongBranches(bulletLaunch.Body);
+                    ILProcessor il = bulletLaunch.Body.GetILProcessor();
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, cfgBulletAudioRef));
+                    changed.Add(bulletLaunch);
+                    bulletSites++;
+                    sites++;
+                }
+            }
+
+            MethodDefinition bulletPoolEnter = bulletType.Methods.SingleOrDefault(m => m.Name == "OnPoolEnter" && m.HasBody && m.Parameters.Count == 0);
+            if (bulletPoolEnter == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 7 missing Bullet.OnPoolEnter");
+            }
+            else if (!HasCallTo(bulletPoolEnter, ScriptOptCompatType, "OnBulletPoolEnterAudio"))
+            {
+                Instruction lastRet = bulletPoolEnter.Body.Instructions[bulletPoolEnter.Body.Instructions.Count - 1];
+                if (lastRet.OpCode != OpCodes.Ret)
+                {
+                    errors.Add("VitaScriptOpt: Wave 7 Bullet.OnPoolEnter does not end with ret");
+                }
+                else
+                {
+                    Repairs.Cleanup.LongBranches(bulletPoolEnter.Body);
+                    ILProcessor il = bulletPoolEnter.Body.GetILProcessor();
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, enterBulletAudioRef));
+                    changed.Add(bulletPoolEnter);
+                    bulletSites++;
+                    sites++;
+                }
+            }
+
+            MethodDefinition bulletPoolExit = bulletType.Methods.SingleOrDefault(m => m.Name == "OnPoolExit" && m.HasBody && m.Parameters.Count == 0);
+            if (bulletPoolExit == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 7 missing Bullet.OnPoolExit");
+            }
+            else if (!HasCallTo(bulletPoolExit, ScriptOptCompatType, "OnBulletPoolExitAudio"))
+            {
+                // Replace `this.AudioSource.enabled = true; this.AudioSource.Play();` (7 instructions)
+                // with `VitaScriptOpt.OnBulletPoolExitAudio(this)` so playOnAwake + Play() never fire twice.
+                var instrs = bulletPoolExit.Body.Instructions;
+                int playIdx = -1;
+                for (int i = 6; i < instrs.Count; i++)
+                {
+                    var playMr = instrs[i].Operand as MethodReference;
+                    var enMr = instrs[i - 3].Operand as MethodReference;
+                    if ((instrs[i].OpCode == OpCodes.Callvirt || instrs[i].OpCode == OpCodes.Call) &&
+                        playMr != null && playMr.FullName == "System.Void UnityEngine.AudioSource::Play()" &&
+                        instrs[i - 1].OpCode == OpCodes.Ldfld && instrs[i - 1].Operand is FieldReference &&
+                        ((FieldReference)instrs[i - 1].Operand).Name == "AudioSource" &&
+                        instrs[i - 2].OpCode == OpCodes.Ldarg_0 &&
+                        (instrs[i - 3].OpCode == OpCodes.Callvirt || instrs[i - 3].OpCode == OpCodes.Call) &&
+                        enMr != null && enMr.FullName == "System.Void UnityEngine.Behaviour::set_enabled(System.Boolean)" &&
+                        instrs[i - 4].OpCode == OpCodes.Ldc_I4_1 &&
+                        instrs[i - 5].OpCode == OpCodes.Ldfld && instrs[i - 5].Operand is FieldReference &&
+                        ((FieldReference)instrs[i - 5].Operand).Name == "AudioSource" &&
+                        instrs[i - 6].OpCode == OpCodes.Ldarg_0)
+                    {
+                        playIdx = i;
+                        break;
+                    }
+                }
+                if (playIdx < 0)
+                {
+                    errors.Add("VitaScriptOpt: Wave 7 unexpected Bullet.OnPoolExit() AudioSource layout");
+                }
+                else
+                {
+                    Repairs.Cleanup.LongBranches(bulletPoolExit.Body);
+                    ILProcessor il = bulletPoolExit.Body.GetILProcessor();
+                    // Keep instrs[playIdx - 6] (ldarg.0) in place, replace the following 6 with call OnBulletPoolExitAudio.
+                    Instruction firstLd = instrs[playIdx - 6];
+                    Instruction afterPlay = instrs[playIdx].Next;
+                    var toRemove = new List<Instruction>();
+                    for (Instruction cur = firstLd.Next; cur != null && cur != afterPlay; cur = cur.Next)
+                        toRemove.Add(cur);
+                    foreach (Instruction r in toRemove)
+                        il.Remove(r);
+                    il.InsertBefore(afterPlay, il.Create(OpCodes.Call, exitBulletAudioRef));
+                    changed.Add(bulletPoolExit);
+                    bulletSites++;
+                    sites++;
+                }
+            }
+
             if (bulletSites > 0)
-                log.Add("VitaScriptOpt: wired Bullet audio priority & Vita shotgun pellet hum cap across " + bulletSites + " methods");
+                log.Add("VitaScriptOpt: wired Bullet audio dedup, priority & Vita concurrent hum cap across " + bulletSites + " methods");
         }
 
         // 18d. Fix Time.deltaTime >= 0.1f bug in AudioFadeOut, AudioFadeOutAndDestroy, and AudioFadeIn.
@@ -6855,6 +6963,207 @@ static class VitaScriptOpt
             }
         }
 
+        return sites;
+    }
+
+    // =========================================================================
+    // 19. Wave 8 Intact-enemy single-SkinnedMeshRenderer proxy & weapon submesh-1 fold
+    // =========================================================================
+
+    static int PatchWave8EnemyProxyAndWeaponFold(
+        ModuleDefinition module,
+        AssemblyNameReference coreRef,
+        TypeReference scriptOptType,
+        TypeReference enemyProxyType,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        int sites = 0;
+
+        var rendererType = new TypeReference("UnityEngine", "Renderer", module, coreRef);
+
+        TypeDefinition rwType = module.GetType("RendererWrapper");
+        FieldDefinition rwRendererField = rwType != null ? rwType.Fields.SingleOrDefault(f => f.Name == "Renderer") : null;
+        if (rwType == null || rwRendererField == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 8 missing RendererWrapper or Renderer field");
+            return 0;
+        }
+
+        // 19a. Weapon submesh-1 barrel-bore fold inside RendererWrapper.Init() BEFORE sharedMaterials is cached.
+        MethodDefinition rwInit = rwType.Methods.SingleOrDefault(m => m.Name == "Init" && m.HasBody && m.Parameters.Count == 0);
+        if (rwInit == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 8 missing RendererWrapper.Init()");
+        }
+        else if (!HasCallTo(rwInit, ScriptOptCompatType, "TryFoldWeaponSubmesh"))
+        {
+            Instruction getMats = null;
+            foreach (Instruction ins in rwInit.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                    mr != null && mr.FullName == "UnityEngine.Material[] UnityEngine.Renderer::get_sharedMaterials()")
+                {
+                    getMats = ins;
+                    break;
+                }
+            }
+            if (getMats == null || getMats.Previous == null || getMats.Previous.Previous == null ||
+                getMats.Previous.Previous.OpCode != OpCodes.Ldarg_0)
+            {
+                errors.Add("VitaScriptOpt: Wave 8 unexpected RendererWrapper.Init() sharedMaterials layout");
+            }
+            else
+            {
+                var foldRef = new MethodReference("TryFoldWeaponSubmesh", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                foldRef.Parameters.Add(new ParameterDefinition(rendererType));
+
+                Repairs.Cleanup.LongBranches(rwInit.Body);
+                ILProcessor il = rwInit.Body.GetILProcessor();
+                Instruction anchor = getMats.Previous.Previous; // ldarg.0 (target of brfalse?) -> insert after it!
+                // Wait: brfalse jumps to ret, not here; still insert BEFORE anchor cleanly.
+                il.InsertBefore(anchor, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(anchor, il.Create(OpCodes.Ldfld, rwRendererField));
+                il.InsertBefore(anchor, il.Create(OpCodes.Call, foldRef));
+                il.InsertBefore(anchor, il.Create(OpCodes.Pop));
+                changed.Add(rwInit);
+                sites++;
+                log.Add("VitaScriptOpt: wired Vita weapon submesh-1 fold in RendererWrapper.Init()");
+            }
+        }
+
+        // 19b. RendererWrapper.get_enabled() & get_isVisible(): keep SHReplays/AnimHDRPhase reporting
+        //      true for intact parts while VitaEnemyProxy draws the combined SkinnedMeshRenderer.
+        var isCovEnRef = new MethodReference("IsCoveredEnabled", module.TypeSystem.Boolean, enemyProxyType) { HasThis = false };
+        isCovEnRef.Parameters.Add(new ParameterDefinition(rwType));
+        var isCovVisRef = new MethodReference("IsCoveredVisible", module.TypeSystem.Boolean, enemyProxyType) { HasThis = false };
+        isCovVisRef.Parameters.Add(new ParameterDefinition(rwType));
+
+        foreach (var pair in new[]
+        {
+            new KeyValuePair<string, MethodReference>("get_enabled", isCovEnRef),
+            new KeyValuePair<string, MethodReference>("get_isVisible", isCovVisRef),
+        })
+        {
+            MethodDefinition gm = rwType.Methods.SingleOrDefault(m => m.Name == pair.Key && m.HasBody && m.Parameters.Count == 0);
+            if (gm == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 8 missing RendererWrapper." + pair.Key);
+                continue;
+            }
+            if (HasCallTo(gm, EnemyProxyCompatType, pair.Value.Name))
+                continue;
+            Instruction lastRet = gm.Body.Instructions[gm.Body.Instructions.Count - 1];
+            if (lastRet.OpCode != OpCodes.Ret)
+            {
+                errors.Add("VitaScriptOpt: Wave 8 RendererWrapper." + pair.Key + " does not end with ret");
+                continue;
+            }
+            Repairs.Cleanup.LongBranches(gm.Body);
+            ILProcessor il = gm.Body.GetILProcessor();
+            il.InsertBefore(lastRet, il.Create(OpCodes.Dup));
+            il.InsertBefore(lastRet, il.Create(OpCodes.Brtrue, lastRet));
+            il.InsertBefore(lastRet, il.Create(OpCodes.Pop));
+            il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(lastRet, il.Create(OpCodes.Call, pair.Value));
+            changed.Add(gm);
+            sites++;
+        }
+
+        // 19c. RendererWrapper.set_enabled(bool) & set_RequiresUpdate(bool): instant fallback to
+        //      individual body parts on ANY hide/cut or material-property write.
+        var deactWrapRef = new MethodReference("DeactivateForWrapper", module.TypeSystem.Void, enemyProxyType) { HasThis = false };
+        deactWrapRef.Parameters.Add(new ParameterDefinition(rwType));
+
+        MethodDefinition rwSetEnabled = rwType.Methods.SingleOrDefault(m => m.Name == "set_enabled" && m.HasBody && m.Parameters.Count == 1);
+        if (rwSetEnabled == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 8 missing RendererWrapper.set_enabled(bool)");
+        }
+        else if (!HasCallTo(rwSetEnabled, EnemyProxyCompatType, "DeactivateForWrapper"))
+        {
+            Repairs.Cleanup.LongBranches(rwSetEnabled.Body);
+            ILProcessor il = rwSetEnabled.Body.GetILProcessor();
+            Instruction first = rwSetEnabled.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Call, deactWrapRef));
+            changed.Add(rwSetEnabled);
+            sites++;
+        }
+
+        MethodDefinition rwSetReq = rwType.Methods.SingleOrDefault(m => m.Name == "set_RequiresUpdate" && m.HasBody && m.Parameters.Count == 1);
+        if (rwSetReq == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 8 missing RendererWrapper.set_RequiresUpdate(bool)");
+        }
+        else if (!HasCallTo(rwSetReq, EnemyProxyCompatType, "OnWrapperMaterialDirty"))
+        {
+            var dirtyMatRef = new MethodReference("OnWrapperMaterialDirty", module.TypeSystem.Void, enemyProxyType) { HasThis = false };
+            dirtyMatRef.Parameters.Add(new ParameterDefinition(rwType));
+            dirtyMatRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+            Repairs.Cleanup.LongBranches(rwSetReq.Body);
+            ILProcessor il = rwSetReq.Body.GetILProcessor();
+            Instruction first = rwSetReq.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Call, dirtyMatRef));
+            changed.Add(rwSetReq);
+            sites++;
+        }
+
+        // 19d. PejAiBody kill/explode/material/head-replace hooks + BodyPartMeshCutter.RemoveBodyPart()
+        //      for immediate zero-frame fallback before damage/BakeMesh/material transitions.
+        TypeDefinition aiBody = module.GetType("PejAiBody");
+        if (aiBody == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 8 missing PejAiBody");
+        }
+        else
+        {
+            var deactBodyRef = new MethodReference("DeactivateBody", module.TypeSystem.Void, enemyProxyType) { HasThis = false };
+            deactBodyRef.Parameters.Add(new ParameterDefinition(aiBody));
+            foreach (string mname in new[] { "Kill", "Explode", "SetMaterial", "SetMaterialToDead", "ReplaceHead" })
+            {
+                foreach (MethodDefinition bm in aiBody.Methods.Where(m => m.Name == mname && m.HasBody))
+                {
+                    if (HasCallTo(bm, EnemyProxyCompatType, "DeactivateBody"))
+                        continue;
+                    Repairs.Cleanup.LongBranches(bm.Body);
+                    ILProcessor il = bm.Body.GetILProcessor();
+                    Instruction first = bm.Body.Instructions[0];
+                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(first, il.Create(OpCodes.Call, deactBodyRef));
+                    changed.Add(bm);
+                    sites++;
+                }
+            }
+        }
+
+        TypeDefinition bpCutter = module.GetType("BodyPartMeshCutter");
+        FieldDefinition cutterRwField = bpCutter != null ? bpCutter.Fields.SingleOrDefault(f => f.Name == "RendererWrapper") : null;
+        MethodDefinition removeBp = bpCutter != null
+            ? bpCutter.Methods.SingleOrDefault(m => m.Name == "RemoveBodyPart" && m.HasBody)
+            : null;
+        if (bpCutter == null || cutterRwField == null || removeBp == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 8 missing BodyPartMeshCutter.RemoveBodyPart()");
+        }
+        else if (!HasCallTo(removeBp, EnemyProxyCompatType, "DeactivateForWrapper"))
+        {
+            Repairs.Cleanup.LongBranches(removeBp.Body);
+            ILProcessor il = removeBp.Body.GetILProcessor();
+            Instruction first = removeBp.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldfld, cutterRwField));
+            il.InsertBefore(first, il.Create(OpCodes.Call, deactWrapRef));
+            changed.Add(removeBp);
+            sites++;
+        }
+
+        log.Add("VitaScriptOpt: wired VitaEnemyProxy replay-safe RendererWrapper & damage fallback hooks (" + sites + " sites)");
         return sites;
     }
 

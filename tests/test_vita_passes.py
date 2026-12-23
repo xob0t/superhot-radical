@@ -25,13 +25,13 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertEqual(vita["env"]["RADICAL_AUDIO_PRELOAD"], "0")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_KEEP_COMPRESSED"], "1")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_RATE"], "24000")
-        self.assertEqual(vita["env"]["RADICAL_AUDIO_REAL_VOICES"], "24")
+        self.assertEqual(vita["env"]["RADICAL_AUDIO_REAL_VOICES"], "16")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_MEMORY_BUFFER_MS"], "750")
-        self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_CACHE"], "12")
-        self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_SECONDS"], "6.0")
+        self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_CACHE"], "20")
+        self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_SECONDS"], "16.5")
         self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "40")
         self.assertEqual(vita["env"]["RADICAL_RENDER_SCALE"], "1.0")
-        self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.0005")
+        self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.002")
 
         names = [a["name"] for a in doc["assemblies"]]
         self.assertIn("SHCompat", names)
@@ -395,14 +395,14 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("sqrDist > 324f", ws_ik)
         self.assertIn("sqrDist > 144f", ws_ik)
         self.assertNotIn("sqrDist > 625f", ws_ik)
-        # AnimLOD keeps a 10-frame post-shot grace window, staggers behind-camera >5 m and distant
-        # visible non-grace enemies >18 m, and resets ManualMode on exit.
+        # AnimLOD keeps a 10-frame post-shot grace window, staggers behind-camera >5 m and mid/far
+        # visible non-grace enemies >11 m, and resets ManualMode on exit.
         anim_lod = src.split("public static bool PrepareEnemyAnimatorLateUpdate(", 1)[1].split("\n        // --- 3.", 1)[0]
         self.assertNotIn("slowMoDist", anim_lod)
         self.assertIn("ShotGraceUntil", anim_lod)
         self.assertIn("frame + 10", anim_lod)
         self.assertIn("sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist)", anim_lod)
-        self.assertIn("sqrDist > 324f", anim_lod)
+        self.assertIn("sqrDist > 121f", anim_lod)
         self.assertIn("st.ManualMode = false;", anim_lod)
         self.assertIn("anim.enabled = true;", anim_lod)
         # Body/root transform dirty-guards must compare live Transform state, never static caches
@@ -642,7 +642,9 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: guarded AudioManager.CreateAudioSourceGameObject(GameObject) activation/instantiation",
             "VitaScriptOpt: guarded SoundClipRandomizer.OnEnable() against premature pooled Play()",
             "VitaScriptOpt: raised player_death priority (128 -> 10) in PlayerActions.Kill()",
-            "VitaScriptOpt: wired Bullet audio priority & Vita shotgun pellet hum cap across 2 methods",
+            "VitaScriptOpt: wired Bullet audio dedup, priority & Vita concurrent hum cap across 4 methods",
+            "VitaScriptOpt: wired Vita weapon submesh-1 fold in RendererWrapper.Init()",
+            "VitaScriptOpt: wired VitaEnemyProxy replay-safe RendererWrapper & damage fallback hooks",
             "VitaScriptOpt: removed Time.deltaTime < 0.1f startTime skip in 3 AudioFade* Update() methods",
             "VitaScriptOpt: capped BreakGlass shards in SetupShatteredInstance()",
             "VitaScriptOpt: capped PlaySoundOnCollision attachment in BreakGlassAfter.RadiusBasedScatter()",
@@ -722,6 +724,50 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("QueueInactiveWrappers", shat_src)
         self.assertIn("PruneGunShatterHierarchy(root)", shat_src)
         self.assertIn("PatchWave7AudioAndShatter", opt_pass)
+
+    def test_wave8_audio_tuning_enemy_proxy_and_weapon_fold_invariants(self):
+        opt_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        proxy_src = (REPO / "recovered" / "compat" / "VitaEnemyProxy.cs").read_text(encoding="utf-8")
+        pfx_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
+
+        # 1. Bullet audio dedup & global concurrent hum cap (<= 4 on Vita, 0 duplicate same-frame Play).
+        self.assertIn("VitaMaxConcurrentBulletHums = 4", opt_src)
+        self.assertIn("OnBulletAwakeAudio", opt_src)
+        self.assertIn("OnBulletPoolExitAudio", opt_src)
+        self.assertIn("OnBulletPoolEnterAudio", opt_src)
+        self.assertIn("s_ActiveBulletHums", opt_src)
+        self.assertIn("s_BulletHumConfiguredIds", opt_src)
+        self.assertIn("OnBulletPoolExitAudio", opt_pass)
+        self.assertIn("OnBulletPoolEnterAudio", opt_pass)
+
+        # 2. Ambient audio sanity: R_TrafoHigh distance mute (>8.5 m) & R_Lamp_buzz nearest-2 cap.
+        self.assertIn("TickVitaAmbientAudio", opt_src)
+        self.assertIn("VitaTrafoMuteDistSqr = 72.25f", opt_src)
+        self.assertIn("VitaMaxActiveLampBuzz = 2", opt_src)
+        self.assertIn('"R_TrafoHigh"', opt_src)
+        self.assertIn('"R_Lamp_buzz"', opt_src)
+        self.assertIn("VitaScriptOpt.TickVitaAmbientAudio(sceneHandle);", pfx_src)
+
+        # 3. Intact-enemy single-SkinnedMeshRenderer proxy (11 -> 1 draw) with replay-safe
+        #    RendererWrapper.enabled/isVisible and instant fallback on damage/material changes.
+        self.assertIn("public static class VitaEnemyProxy", proxy_src)
+        self.assertIn("MAIN RedCrystalNuEnemyMaterial", proxy_src)
+        self.assertIn("IsCoveredEnabled", proxy_src)
+        self.assertIn("IsCoveredVisible", proxy_src)
+        self.assertIn("DeactivateForWrapper", proxy_src)
+        self.assertIn("OnWrapperMaterialDirty", proxy_src)
+        self.assertIn("DeactivateBody", proxy_src)
+        self.assertIn("PatchWave8EnemyProxyAndWeaponFold", opt_pass)
+        self.assertIn("VitaEnemyProxy.UpdateBody", opt_src)
+
+        # 4. Weapon submesh-1 barrel-bore fold (shotgun_woHands, shotgun_new_new, karabin_001).
+        self.assertIn("TryFoldWeaponSubmesh", opt_src)
+        self.assertIn("FoldSceneWeaponSubmeshes", opt_src)
+        self.assertIn('"shotgun_woHands"', opt_src)
+        self.assertIn('"karabin_001"', opt_src)
+        self.assertIn('"numat black emission"', opt_src)
+        self.assertIn("VitaScriptOpt.FoldSceneWeaponSubmeshes(sceneHandle);", pfx_src)
 
 
 if __name__ == "__main__":
