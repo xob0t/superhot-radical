@@ -65,9 +65,10 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn('"vita"', compat_src)
         self.assertIn("VitaMenuRTWidth = 960", compat_src)
         self.assertIn("VitaMenuRTHeight = 544", compat_src)
-        self.assertIn("VitaMenuSceneRTWidth = 1920", compat_src)
-        self.assertIn("VitaMenuSceneRTHeight = 1080", compat_src)
+        self.assertIn("VitaMenuSceneRTWidth = 960", compat_src)
+        self.assertIn("VitaMenuSceneRTHeight = 544", compat_src)
         self.assertIn("OnAsciiMaterialInit", compat_src)
+        self.assertIn("mw < 1920 || mh < 1080", compat_src)
         self.assertIn("FilterMode.Bilinear", compat_src)
         self.assertIn("SUPERHOT_VITA_BLOOM", compat_src)
         self.assertIn("BloomEnabled", compat_src)
@@ -80,6 +81,9 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("VitaBloomS", compat_src)
         self.assertIn("sw / 16", compat_src)
         self.assertIn("m_BloomS", compat_src)
+        render_kawase = compat_src.split("void RenderVitaKawase(", 1)[1].split("void RenderPcEquivalent(", 1)[0]
+        self.assertIn("if (!m_MenuMode)", render_kawase)
+        self.assertLess(render_kawase.index("if (!m_MenuMode)"), render_kawase.index("Graphics.Blit(m_BloomE, m_BloomS"))
         self.assertIn("SUPERHOT_VITA_SHADOW_CASCADES", compat_src)
         self.assertIn("SUPERHOT_VITA_SHADOWS", compat_src)
         self.assertIn("s_ShadowsEnabled = false;", compat_src)
@@ -379,21 +383,26 @@ class VitaPackAndPassTests(unittest.TestCase):
         # Wide behind-camera cone (~123 deg) and 25m LookAtIK distance cap.
         self.assertIn("BehindCamCosSq = 0.3025f", src)
         self.assertIn("sqrDist > 625f", src)
-        # Full 4-iteration IK budget so 6-bone AimIK and LeftHandIK grips converge accurately.
+        # Full 4-iteration IK budget for close/firing enemies, with distance-adaptive scaling (2 mid / 1 far).
         self.assertIn("s_IKMaxIter = 4;", src)
-        # WeaponSocket IK must keep a post-shot grace window and never cull visible enemies or
-        # close off-camera enemies (<= 10m).
+        self.assertIn("s_ScopedIKMaxIter", src)
+        # WeaponSocket IK keeps a 10-frame post-shot grace window, skips strictly behind-camera >5 m,
+        # and uses distance-adaptive iterations (never hard-skipping visible distant enemies).
         ws_ik = src.split("public static void FastUpdateWeaponSocketIK(", 1)[1].split("\n        // Exact cross-platform", 1)[0]
         self.assertIn("s_WeaponShotGraceUntil", ws_ik)
-        self.assertIn("sqrDist > 100f && IsStrictlyBehindCam(d, sqrDist)", ws_ik)
+        self.assertIn("frame + 10", ws_ik)
+        self.assertIn("sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist)", ws_ik)
+        self.assertIn("sqrDist > 324f", ws_ik)
+        self.assertIn("sqrDist > 144f", ws_ik)
         self.assertNotIn("sqrDist > 625f", ws_ik)
-        # AnimLOD must not throttle visible enemies (slow-mo or distant) and must keep a post-shot
-        # grace window and reset ManualMode on exit.
+        # AnimLOD keeps a 10-frame post-shot grace window, staggers behind-camera >5 m and distant
+        # visible non-grace enemies >18 m, and resets ManualMode on exit.
         anim_lod = src.split("public static bool PrepareEnemyAnimatorLateUpdate(", 1)[1].split("\n        // --- 3.", 1)[0]
         self.assertNotIn("slowMoDist", anim_lod)
-        self.assertNotIn("farEnemy", anim_lod)
         self.assertIn("ShotGraceUntil", anim_lod)
-        self.assertIn("sqrDist > 100f && IsStrictlyBehindCam(d, sqrDist)", anim_lod)
+        self.assertIn("frame + 10", anim_lod)
+        self.assertIn("sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist)", anim_lod)
+        self.assertIn("sqrDist > 324f", anim_lod)
         self.assertIn("st.ManualMode = false;", anim_lod)
         self.assertIn("anim.enabled = true;", anim_lod)
         # Body/root transform dirty-guards must compare live Transform state, never static caches
@@ -411,23 +420,36 @@ class VitaPackAndPassTests(unittest.TestCase):
         pb_pass = (REPO / "recovered" / "passes" / "VitaPlayback.cs").read_text(encoding="utf-8")
         pfx_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
 
-        # 1. Camera/weapon/bullet keyframe cadence & tight bone rotation deadzone (~0.7 deg).
+        # 1. Camera/weapon/bullet keyframe cadence & rebalanced bone rotation deadzone (~1.0 deg).
         self.assertIn("recorder.mode == PiotrThis.PiotringMode.Cam", opt_src)
         self.assertIn("IsFastProjectileRecorder", opt_src)
-        self.assertIn("0.99998f", opt_src)
+        self.assertIn("0.99985f", opt_src)
         self.assertNotIn("0.9996f", opt_src)
+        eff_stride = opt_src.split("public static int EffectivePiotrStride(", 1)[1].split("\n        static bool IsFarOrBehindCamera(", 1)[0]
+        self.assertIn("IsFarOrBehindCamera(recorder.Transform, 49f) ? 5 : 3", eff_stride)
+        self.assertIn("stride = 4;", eff_stride)
 
         # 2. Replay particles re-enabled and capped to MaxBurstParticles.
         self.assertNotIn("bypassed SHParticleSystemTimeKeyFrame.ApplyKeyFrame()", opt_pass)
         self.assertIn("CapReplayParticleSystem", pb_src)
         self.assertIn("CapReplayParticleSystem", pb_pass)
 
-        # 3. Debris freeze requires grace time and never calls SetActive(false) in PruneVisibleFrozenQueues.
-        self.assertIn("s_DebrisGraceTime = 0.45f", opt_src)
-        self.assertIn("s_HardMaxActiveDebris = 32", opt_src)
+        # 3. Debris freeze requires grace time, trims active budgets (14/20/28), and uses two-tier
+        #    frozen shard renderer hiding (16 offscreen/far, 24 unconditional) without SetActive(false).
+        self.assertIn("s_MaxActiveDebris = 14", opt_src)
+        self.assertIn("s_HardMaxActiveDebris = 20", opt_src)
+        self.assertIn("s_SoftVisibleFrozenDebris = 16", opt_src)
+        self.assertIn("s_MaxVisibleFrozenDebris = 24", opt_src)
+        self.assertIn("s_DebrisGraceTime = 0.30f", opt_src)
+        self.assertIn("s_DebrisAutoFreezeTime = 0.85f", opt_src)
+        self.assertIn("s_DebrisAutoFreezeTime * 1.4f", opt_src)
+        self.assertIn("s_HardMaxActiveDebris + 8", opt_src)
         prune_vis = opt_src.split("static void PruneVisibleFrozenQueues(", 1)[1].split("public static void DeactivateLiveDebrisForPlayback(", 1)[0]
         prune_vis_code = "\n".join(line.split("//", 1)[0] for line in prune_vis.splitlines())
         self.assertNotIn("e.Go.SetActive(false)", prune_vis_code)
+        self.assertIn("age >= 1.2f || uAge >= 2.5f", prune_vis_code)
+        self.assertIn("count > s_MaxVisibleFrozenDebris && settledAge", prune_vis_code)
+        self.assertIn("count > softLimit && settledAge", prune_vis_code)
 
         # 4. Gun/glass shard recording on by default + explicit live debris sweep at handoff.
         self.assertIn("s_RecordDebrisShards = true", opt_src)
@@ -473,9 +495,9 @@ class VitaPackAndPassTests(unittest.TestCase):
         add_fn = opt_src.split("static void AddDebrisBody(", 1)[1].split("\n        static void PruneDebrisQueue(", 1)[0]
         self.assertIn("if (bodyFragment)", add_fn)
         self.assertIn("ReplaceBodyFragmentMeshColliderWithBox(go);", add_fn)
-        # Ensure PR #77 flight grace times and budgets remain intact (no mid-air freeze regression).
-        self.assertIn("s_DebrisGraceTime = 0.45f", opt_src)
-        self.assertIn("s_HardMaxActiveDebris = 32", opt_src)
+        # Ensure tuned flight grace times and budgets remain intact (no zero-grace mid-air freeze regression).
+        self.assertIn("s_DebrisGraceTime = 0.30f", opt_src)
+        self.assertIn("s_HardMaxActiveDebris = 20", opt_src)
 
         # 2. SplineTrailRenderer.LateUpdate() null/min-knot guard and
         #    TirAlleyFlowControl/<>c::<Start>b__7_13 null Material guard.
@@ -537,7 +559,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaTextBounds: reuse projected box bounds within TypogenicText.GetScreenRect on Vita",
             "VitaScriptOpt: cached the hierarchy per PejAiAnimator.ChangeLayerToDead() call",
             "VitaScriptOpt: added zero-weight early return to PejAiPoser.UpdateBones()",
-            "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverAim.OnUpdate() (minTol=0.15)",
+            "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverAim.OnUpdate() (minTol=0.25)",
             "VitaScriptOpt: added Vita iteration/tolerance budget to RootMotion.FinalIK.IKSolverCCD.OnUpdate() (minTol=0.01)",
             "VitaScriptOpt: optimized CameraEffectsManager.Update() (dedup set_enabled + skip stopped interpolators)",
             "VitaScriptOpt: added zero-intensity early return to GunPickup.AvailablePickupEffectFadeOut()",

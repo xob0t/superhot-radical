@@ -53,8 +53,8 @@ namespace SHCompat
     {
         public const int VitaMenuRTWidth = 960;
         public const int VitaMenuRTHeight = 544;
-        public const int VitaMenuSceneRTWidth = 1920;
-        public const int VitaMenuSceneRTHeight = 1080;
+        public const int VitaMenuSceneRTWidth = 960;
+        public const int VitaMenuSceneRTHeight = 544;
 
         static bool s_Checked;
         static bool s_Enabled;
@@ -517,7 +517,9 @@ namespace SHCompat
                 mw = gsvc.MenuTexture.width;
                 mh = gsvc.MenuTexture.height;
             }
-            FilterMode want = (mw < VitaMenuSceneRTWidth || mh < VitaMenuSceneRTHeight)
+            // Compare against full 1920x1080 stock MenuTexture size so 960x544 SHMenu and
+            // gameplay UI both stay on Bilinear (paired with BOX font atlas + half-texel UV clamp).
+            FilterMode want = (mw < 1920 || mh < 1080)
                 ? FilterMode.Bilinear
                 : FilterMode.Point;
             if (fa.FontTexture.filterMode != want)
@@ -4127,19 +4129,23 @@ namespace SHCompat
             m_BlurMat.SetVector(s_OffsetsId, new Vector4(d1x / (float)m_BloomQ.width, d1y / (float)m_BloomQ.height, 0.0f, 0.0f));
             Graphics.Blit(m_BloomQ, m_BloomE, m_BlurMat, 3);
 
-            // Pass 3: 120x68 -> 60x34 (extra wide octave, 2,040 pixels / ~8 KB CDRAM).
-            float d2x = m_MenuMode ? 1.40f : 1.55f;
-            float d2y = m_MenuMode ? 1.05f : 1.15f;
-            m_BlurMat.SetVector(s_OffsetsId, new Vector4(d2x / (float)m_BloomE.width, d2y / (float)m_BloomE.height, 0.0f, 0.0f));
-            Graphics.Blit(m_BloomE, m_BloomS, m_BlurMat, 3);
-
-            // Pass 4: 60x34 -> 120x68 reusing bloomE (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
             float upRx = m_MenuMode ? 1.00f : 1.15f;
             float upRy = m_MenuMode ? 0.75f : 0.85f;
-            m_BlurMat.SetVector(s_OffsetsId, new Vector4(upRx / (float)m_BloomS.width, upRy / (float)m_BloomS.height, 0.0f, 0.0f));
-            Graphics.Blit(m_BloomS, m_BloomE, m_BlurMat, 4);
+            if (!m_MenuMode)
+            {
+                // Pass 3: 120x68 -> 60x34 (extra wide octave, 2,040 pixels / ~8 KB CDRAM) for 30 Hz 3D gameplay.
+                // Skipped in 60 Hz SHMenu so menu bloom stays 4 passes (down0 -> down1 -> up -> composite).
+                float d2x = 1.55f;
+                float d2y = 1.15f;
+                m_BlurMat.SetVector(s_OffsetsId, new Vector4(d2x / (float)m_BloomE.width, d2y / (float)m_BloomE.height, 0.0f, 0.0f));
+                Graphics.Blit(m_BloomE, m_BloomS, m_BlurMat, 3);
 
-            // Pass 5: 120x68 -> 240x136 reusing bloomQ (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
+                // Pass 4: 60x34 -> 120x68 reusing bloomE (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
+                m_BlurMat.SetVector(s_OffsetsId, new Vector4(upRx / (float)m_BloomS.width, upRy / (float)m_BloomS.height, 0.0f, 0.0f));
+                Graphics.Blit(m_BloomS, m_BloomE, m_BlurMat, 4);
+            }
+
+            // Pass 5 (or 3 in SHMenu): 120x68 -> 240x136 reusing bloomQ (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
             m_BlurMat.SetVector(s_OffsetsId, new Vector4(upRx / (float)m_BloomE.width, upRy / (float)m_BloomE.height, 0.0f, 0.0f));
             Graphics.Blit(m_BloomE, m_BloomQ, m_BlurMat, 4);
 
