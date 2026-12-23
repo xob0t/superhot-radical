@@ -4974,9 +4974,9 @@ namespace SHCompat
                 {
                     src.playOnAwake = false;
                     src.enabled = true;
-                    if (!src.isPlaying && bullet.gameObject.activeInHierarchy)
-                        src.Play();
                 }
+                if (!src.playOnAwake && !src.isPlaying && bullet.gameObject.activeInHierarchy)
+                    src.Play();
             }
             else
             {

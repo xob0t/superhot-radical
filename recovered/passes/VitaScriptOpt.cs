@@ -6841,9 +6841,14 @@ static class VitaScriptOpt
 
                 Repairs.Cleanup.LongBranches(shatInt.Body);
                 ILProcessor il = shatInt.Body.GetILProcessor();
-                il.InsertBefore(setActiveStart, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(setActiveStart, il.Create(OpCodes.Ldfld, cachedFragField));
-                il.InsertBefore(setActiveStart, il.Create(OpCodes.Call, prepShatRef));
+                // Keep setActiveStart (Ldarg_0) in place as the branch target of `if (dynamicDecals != null)`
+                // so PrepareShatterableBeforeActivate always runs whether or not DynamicDecals is present.
+                Instruction cur = setActiveStart;
+                Instruction ldCached = il.Create(OpCodes.Ldfld, cachedFragField);
+                il.InsertAfter(cur, ldCached); cur = ldCached;
+                Instruction callPrep = il.Create(OpCodes.Call, prepShatRef);
+                il.InsertAfter(cur, callPrep); cur = callPrep;
+                il.InsertAfter(cur, il.Create(OpCodes.Ldarg_0));
                 changed.Add(shatInt);
                 sites++;
                 log.Add("VitaScriptOpt: capped Shatterable fragments before activation in Shatterable.ShatterInternal()");
