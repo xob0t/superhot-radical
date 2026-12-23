@@ -118,6 +118,7 @@ static class VitaScriptOpt
             sites += PatchWave4CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchWave5CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchWave6CombatSpikes(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
+            sites += PatchWave7AudioAndShatter(module, coreRef, scriptOptType, FindOrMakeCompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
             sites += PatchGameplayNreGuards(module, changed, log, errors);
             sites += StripEmptyPhysicsCallbacks(module, log);
         }
@@ -2379,45 +2380,50 @@ static class VitaScriptOpt
                 log.Add("VitaScriptOpt: capped " + cfSites + " ConstantForce Destroy durations in PejAiBodyPart");
         }
 
-        // 10g. Register BreakGlass shards (BreakGlass.SetupShard(Transform, int))
-        var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
-        var regDebrisTfRef = new MethodReference("RegisterVitaDebrisTransform", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-        regDebrisTfRef.Parameters.Add(new ParameterDefinition(transformType));
-
+        // 10g. Register BreakGlass shards when BreakGlass.Break() actually activates brokenGlassInstance
+        //      (SetupShard runs at Awake while inactive, where PruneDebrisQueue immediately evicted them).
         TypeDefinition breakGlass = module.GetType("BreakGlass");
-        MethodDefinition setupShard = breakGlass != null
-            ? breakGlass.Methods.SingleOrDefault(m => m.Name == "SetupShard" && m.HasBody && m.Parameters.Count == 2)
+        FieldDefinition brokenGlassField = breakGlass != null
+            ? breakGlass.Fields.SingleOrDefault(f => f.Name == "brokenGlassInstance")
             : null;
-        if (breakGlass == null || setupShard == null)
+        MethodDefinition breakGlassBreak = breakGlass != null
+            ? breakGlass.Methods.SingleOrDefault(m => m.Name == "Break" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (breakGlass == null || brokenGlassField == null || breakGlassBreak == null)
         {
-            errors.Add("VitaScriptOpt: missing BreakGlass.SetupShard()");
+            errors.Add("VitaScriptOpt: missing BreakGlass.Break() or brokenGlassInstance field");
         }
-        else if (!HasCallTo(setupShard, ScriptOptCompatType, "RegisterVitaDebrisTransform"))
+        else if (!HasCallTo(breakGlassBreak, ScriptOptCompatType, "RegisterVitaDebrisRoot"))
         {
-            Instruction lastRet = setupShard.Body.Instructions[setupShard.Body.Instructions.Count - 1];
-            if (lastRet.OpCode != OpCodes.Ret)
+            Instruction stAlreadyBroken = null;
+            foreach (Instruction ins in breakGlassBreak.Body.Instructions)
             {
-                errors.Add("VitaScriptOpt: BreakGlass.SetupShard() does not end with ret");
+                if (ins.OpCode == OpCodes.Stfld && ins.Operand is FieldReference &&
+                    ((FieldReference)ins.Operand).Name == "isAlreadyBroken" &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldc_I4_1 &&
+                    ins.Previous.Previous != null && ins.Previous.Previous.OpCode == OpCodes.Ldarg_0)
+                {
+                    stAlreadyBroken = ins.Previous.Previous;
+                    break;
+                }
+            }
+            if (stAlreadyBroken == null)
+            {
+                errors.Add("VitaScriptOpt: BreakGlass.Break() isAlreadyBroken store not found");
             }
             else
             {
-                Repairs.Cleanup.LongBranches(setupShard.Body);
-                ILProcessor il = setupShard.Body.GetILProcessor();
-                Instruction newRet = il.Create(OpCodes.Ret);
-                lastRet.OpCode = OpCodes.Call;
-                lastRet.Operand = enabledRef;
-                Instruction cur = lastRet;
-                Instruction br = il.Create(OpCodes.Brfalse, newRet);
-                il.InsertAfter(cur, br); cur = br;
-                Instruction ld1 = il.Create(OpCodes.Ldarg_1);
-                il.InsertAfter(cur, ld1); cur = ld1;
-                Instruction callReg = il.Create(OpCodes.Call, regDebrisTfRef);
-                il.InsertAfter(cur, callReg); cur = callReg;
-                il.InsertAfter(cur, newRet);
+                Repairs.Cleanup.LongBranches(breakGlassBreak.Body);
+                ILProcessor il = breakGlassBreak.Body.GetILProcessor();
+                il.InsertBefore(stAlreadyBroken, il.Create(OpCodes.Call, enabledRef));
+                il.InsertBefore(stAlreadyBroken, il.Create(OpCodes.Brfalse, stAlreadyBroken));
+                il.InsertBefore(stAlreadyBroken, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(stAlreadyBroken, il.Create(OpCodes.Ldfld, brokenGlassField));
+                il.InsertBefore(stAlreadyBroken, il.Create(OpCodes.Call, regDebrisRootRef));
 
-                changed.Add(setupShard);
+                changed.Add(breakGlassBreak);
                 sites++;
-                log.Add("VitaScriptOpt: added Vita debris budget hook to BreakGlass.SetupShard()");
+                log.Add("VitaScriptOpt: added Vita debris budget hook to BreakGlass.Break()");
             }
         }
 
@@ -6381,6 +6387,471 @@ static class VitaScriptOpt
                 changed.Add(matPred);
                 sites++;
                 log.Add("VitaScriptOpt: added null Material guard to TirAlleyFlowControl/<>c::<Start>b__7_13()");
+            }
+        }
+
+        return sites;
+    }
+
+    // =========================================================================
+    // 18. Wave 7 Audio reliability & 22 FPS shatter/debris draw-call fixes:
+    //     - Fix pooled AudioSource race in CreateAudioSourceGameObject + SoundClipRandomizer
+    //     - Raise player_death priority (128 -> 10) in PlayerActions.Kill()
+    //     - Lower Bullet / ShotGunPellet looping hum priority & cap Vita pellet hum burst
+    //     - Fix Time.deltaTime >= 0.1f instant-kill bug in AudioFadeOut / AudioFadeOutAndDestroy / AudioFadeIn
+    //     - Cap BreakGlass shards to 8 at SetupShatteredInstance + prewarm kept wrappers
+    //     - Cap PlaySoundOnCollision attachment in BreakGlassAfter.RadiusBasedScatter()
+    //     - Register GunPickup shattered Rigidbodies into Vita debris budget
+    //     - Cap Shatterable fragments before activation
+    // =========================================================================
+
+    static int PatchWave7AudioAndShatter(
+        ModuleDefinition module,
+        AssemblyNameReference coreRef,
+        TypeReference scriptOptType,
+        TypeReference shatterCompatType,
+        MethodReference enabledRef,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        int sites = 0;
+
+        var gameObjectType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
+        var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
+
+        AssemblyNameReference audioRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.AudioModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference physicsRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.PhysicsModule", StringComparison.OrdinalIgnoreCase));
+
+        // 18a. Fix pooled AudioSource race: suppress playOnAwake and SoundClipRandomizer.OnEnable()
+        //      premature Play() during AudioManager.CreateAudioSourceGameObject(GameObject).
+        TypeDefinition audioMgr = module.GetType("AudioManager");
+        MethodDefinition createGo = audioMgr != null
+            ? audioMgr.Methods.SingleOrDefault(m =>
+                m.Name == "CreateAudioSourceGameObject" && m.HasBody && m.Parameters.Count == 1 &&
+                m.Parameters[0].ParameterType.FullName == "UnityEngine.GameObject")
+            : null;
+        if (createGo == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 7 missing AudioManager.CreateAudioSourceGameObject(GameObject)");
+        }
+        else if (!HasCallTo(createGo, ScriptOptCompatType, "ActivatePooledAudioObject"))
+        {
+            var actRef = new MethodReference("ActivatePooledAudioObject", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+            actRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+            actRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+
+            var instRef = new MethodReference("InstantiatePooledAudioPrefab", gameObjectType, scriptOptType) { HasThis = false };
+            instRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+
+            int poolSites = 0;
+            foreach (Instruction ins in createGo.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if (ins.OpCode == OpCodes.Callvirt && mr != null &&
+                    mr.FullName == "System.Void UnityEngine.GameObject::SetActive(System.Boolean)")
+                {
+                    ins.OpCode = OpCodes.Call;
+                    ins.Operand = actRef;
+                    poolSites++;
+                }
+                else if (ins.OpCode == OpCodes.Call && mr != null &&
+                    mr.FullName == "!!0 UnityEngine.Object::Instantiate<UnityEngine.GameObject>(!!0)")
+                {
+                    ins.Operand = instRef;
+                    poolSites++;
+                }
+            }
+            if (poolSites != 2)
+            {
+                errors.Add("VitaScriptOpt: Wave 7 expected 2 pool audio activation sites in CreateAudioSourceGameObject, got " + poolSites);
+            }
+            else
+            {
+                changed.Add(createGo);
+                sites += poolSites;
+                log.Add("VitaScriptOpt: guarded AudioManager.CreateAudioSourceGameObject(GameObject) activation/instantiation");
+            }
+        }
+
+        TypeDefinition randType = module.GetType("SoundClipRandomizer");
+        MethodDefinition randEnable = randType != null
+            ? randType.Methods.SingleOrDefault(m => m.Name == "OnEnable" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (randEnable == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 7 missing SoundClipRandomizer.OnEnable()");
+        }
+        else if (!HasCallTo(randEnable, ScriptOptCompatType, "PlayRandomizedClip"))
+        {
+            int randSites = 0;
+            foreach (Instruction ins in randEnable.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                    mr != null && mr.Name == "Play" && mr.Parameters.Count == 0 &&
+                    mr.DeclaringType != null && mr.DeclaringType.FullName == "UnityEngine.AudioSource")
+                {
+                    var playRandRef = new MethodReference("PlayRandomizedClip", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                    playRandRef.Parameters.Add(new ParameterDefinition(mr.DeclaringType));
+                    ins.OpCode = OpCodes.Call;
+                    ins.Operand = playRandRef;
+                    randSites++;
+                }
+            }
+            if (randSites != 1)
+            {
+                errors.Add("VitaScriptOpt: Wave 7 expected 1 AudioSource.Play in SoundClipRandomizer.OnEnable, got " + randSites);
+            }
+            else
+            {
+                changed.Add(randEnable);
+                sites++;
+                log.Add("VitaScriptOpt: guarded SoundClipRandomizer.OnEnable() against premature pooled Play()");
+            }
+        }
+
+        // 18b. Raise player_death voice priority from 128 to 10 in PlayerActions.Kill().
+        TypeDefinition playerActions = module.GetType("PlayerActions");
+        MethodDefinition playerKill = playerActions != null
+            ? playerActions.Methods.SingleOrDefault(m => m.Name == "Kill" && m.HasBody && m.Parameters.Count == 2)
+            : null;
+        if (playerKill == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 7 missing PlayerActions.Kill()");
+        }
+        else
+        {
+            bool patchedDeathPrio = false;
+            foreach (Instruction ins in playerKill.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                    mr != null && mr.DeclaringType != null && mr.DeclaringType.FullName == "AudioManager" &&
+                    mr.Name == "PlayClip" && mr.Parameters.Count == 9)
+                {
+                    // Walk back 5 instructions: priority, isLooped(0), unique(0), destroyOnLoad(1), bypassEffects(0)
+                    Instruction p0 = ins.Previous;
+                    Instruction p1 = p0 != null ? p0.Previous : null;
+                    Instruction p2 = p1 != null ? p1.Previous : null;
+                    Instruction p3 = p2 != null ? p2.Previous : null;
+                    Instruction prioIns = p3 != null ? p3.Previous : null;
+                    int prioVal;
+                    if (prioIns != null && TryGetIntLiteral(prioIns, out prioVal) && prioVal == 128)
+                    {
+                        prioIns.OpCode = OpCodes.Ldc_I4_S;
+                        prioIns.Operand = (sbyte)10;
+                        patchedDeathPrio = true;
+                        break;
+                    }
+                    else if (prioIns != null && TryGetIntLiteral(prioIns, out prioVal) && prioVal == 10)
+                    {
+                        patchedDeathPrio = true; // idempotent
+                        break;
+                    }
+                }
+            }
+            if (!patchedDeathPrio)
+            {
+                errors.Add("VitaScriptOpt: Wave 7 PlayerActions.Kill() deathSound PlayClip priority literal not found");
+            }
+            else
+            {
+                changed.Add(playerKill);
+                sites++;
+                log.Add("VitaScriptOpt: raised player_death priority (128 -> 10) in PlayerActions.Kill()");
+            }
+        }
+
+        // 18c. Tune Bullet / ShotGunPellet looping hum priority & cap Vita burst pellet voices.
+        TypeDefinition bulletType = module.GetType("Bullet");
+        if (bulletType == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 7 missing Bullet type");
+        }
+        else
+        {
+            var cfgBulletAudioRef = new MethodReference("ConfigureBulletAudio", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+            cfgBulletAudioRef.Parameters.Add(new ParameterDefinition(bulletType));
+
+            var bulletAudioTargets = new[]
+            {
+                bulletType.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0),
+                bulletType.Methods.SingleOrDefault(m => m.Name == "LaunchInDirectionWithSpeed" && m.HasBody && m.Parameters.Count == 2),
+            };
+            int bulletSites = 0;
+            foreach (MethodDefinition bm in bulletAudioTargets)
+            {
+                if (bm == null)
+                {
+                    errors.Add("VitaScriptOpt: Wave 7 missing Bullet.Awake or LaunchInDirectionWithSpeed");
+                    continue;
+                }
+                if (HasCallTo(bm, ScriptOptCompatType, "ConfigureBulletAudio"))
+                    continue;
+                Instruction lastRet = bm.Body.Instructions[bm.Body.Instructions.Count - 1];
+                if (lastRet.OpCode != OpCodes.Ret)
+                {
+                    errors.Add("VitaScriptOpt: Wave 7 Bullet." + bm.Name + " does not end with ret");
+                    continue;
+                }
+                Repairs.Cleanup.LongBranches(bm.Body);
+                ILProcessor il = bm.Body.GetILProcessor();
+                il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(lastRet, il.Create(OpCodes.Call, cfgBulletAudioRef));
+                changed.Add(bm);
+                bulletSites++;
+                sites++;
+            }
+            if (bulletSites > 0)
+                log.Add("VitaScriptOpt: wired Bullet audio priority & Vita shotgun pellet hum cap across " + bulletSites + " methods");
+        }
+
+        // 18d. Fix Time.deltaTime >= 0.1f bug in AudioFadeOut, AudioFadeOutAndDestroy, and AudioFadeIn.
+        //      When the first Update() runs on a >= 100 ms frame, startTime stayed 0 and the fade
+        //      immediately destroyed itself and killed the voice via ReturnInstace(src, true).
+        int fadeSites = 0;
+        foreach (string fadeTypeName in new[] { "AudioFadeOut", "AudioFadeOutAndDestroy", "AudioFadeIn" })
+        {
+            TypeDefinition ft = module.GetType(fadeTypeName);
+            MethodDefinition fu = ft != null
+                ? ft.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
+                : null;
+            if (fu == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 7 missing " + fadeTypeName + ".Update()");
+                continue;
+            }
+            var instrs = fu.Body.Instructions;
+            if (instrs.Count >= 5 &&
+                instrs[0].OpCode == OpCodes.Call &&
+                instrs[0].Operand is MethodReference &&
+                ((MethodReference)instrs[0].Operand).FullName == "System.Single UnityEngine.Time::get_deltaTime()" &&
+                instrs[1].OpCode == OpCodes.Ldc_R4 && instrs[1].Operand is float &&
+                Math.Abs((float)instrs[1].Operand - 0.1f) < 1e-5f &&
+                (instrs[2].OpCode == OpCodes.Bge_Un || instrs[2].OpCode == OpCodes.Bge_Un_S) &&
+                instrs[3].OpCode == OpCodes.Ldarg_0 &&
+                instrs[4].OpCode == OpCodes.Ldfld && instrs[4].Operand is FieldReference &&
+                ((FieldReference)instrs[4].Operand).Name == "startTime")
+            {
+                ILProcessor il = fu.Body.GetILProcessor();
+                il.Remove(instrs[2]);
+                il.Remove(instrs[1]);
+                il.Remove(instrs[0]);
+                changed.Add(fu);
+                fadeSites++;
+                sites++;
+            }
+        }
+        if (fadeSites > 0)
+            log.Add("VitaScriptOpt: removed Time.deltaTime < 0.1f startTime skip in " + fadeSites + " AudioFade* Update() methods");
+
+        // 18e. Prune excess BreakGlass shards at SetupShatteredInstance() (18 -> 8 largest shards).
+        TypeDefinition breakGlass = module.GetType("BreakGlass");
+        FieldDefinition brokenGlassField = breakGlass != null
+            ? breakGlass.Fields.SingleOrDefault(f => f.Name == "brokenGlassInstance")
+            : null;
+        MethodDefinition setupShattered = breakGlass != null
+            ? breakGlass.Methods.SingleOrDefault(m => m.Name == "SetupShatteredInstance" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (breakGlass == null || brokenGlassField == null || setupShattered == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 7 missing BreakGlass.SetupShatteredInstance()");
+        }
+        else if (!HasCallTo(setupShattered, ScriptOptCompatType, "PruneGlassShatterHierarchy"))
+        {
+            Instruction setScale = null;
+            foreach (Instruction ins in setupShattered.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if (ins.OpCode == OpCodes.Callvirt && mr != null &&
+                    mr.FullName == "System.Void UnityEngine.Transform::set_localScale(UnityEngine.Vector3)")
+                {
+                    setScale = ins;
+                    break;
+                }
+            }
+            if (setScale == null || setScale.Next == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 7 unexpected BreakGlass.SetupShatteredInstance() layout");
+            }
+            else
+            {
+                var pruneGlassRef = new MethodReference("PruneGlassShatterHierarchy", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                pruneGlassRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+
+                Repairs.Cleanup.LongBranches(setupShattered.Body);
+                ILProcessor il = setupShattered.Body.GetILProcessor();
+                Instruction afterScale = setScale.Next;
+                il.InsertBefore(afterScale, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterScale, il.Create(OpCodes.Ldfld, brokenGlassField));
+                il.InsertBefore(afterScale, il.Create(OpCodes.Call, pruneGlassRef));
+
+                changed.Add(setupShattered);
+                sites++;
+                log.Add("VitaScriptOpt: capped BreakGlass shards in SetupShatteredInstance()");
+            }
+        }
+
+        // 18f. Cap PlaySoundOnCollision attachment in BreakGlassAfter.RadiusBasedScatter() on Vita.
+        TypeDefinition breakGlassAfter = module.GetType("BreakGlassAfter");
+        MethodDefinition radiusScatter = breakGlassAfter != null
+            ? breakGlassAfter.Methods.SingleOrDefault(m => m.Name == "RadiusBasedScatter" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (breakGlassAfter == null || radiusScatter == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 7 missing BreakGlassAfter.RadiusBasedScatter()");
+        }
+        else if (!HasCallTo(radiusScatter, ScriptOptCompatType, "MaybeAttachGlassCollisionSound"))
+        {
+            Instruction addPsCol = null;
+            foreach (Instruction ins in radiusScatter.Body.Instructions)
+            {
+                var gim = ins.Operand as GenericInstanceMethod;
+                if (ins.OpCode == OpCodes.Callvirt && gim != null && gim.Name == "AddComponent" &&
+                    gim.GenericArguments.Count == 1 && gim.GenericArguments[0].FullName == "PlaySoundOnCollision")
+                {
+                    addPsCol = ins;
+                    break;
+                }
+            }
+            Instruction stHitSound = null;
+            if (addPsCol != null)
+            {
+                for (Instruction cur = addPsCol.Next; cur != null; cur = cur.Next)
+                {
+                    if (cur.OpCode == OpCodes.Stfld && cur.Operand is FieldReference &&
+                        ((FieldReference)cur.Operand).Name == "hitSound")
+                    {
+                        stHitSound = cur;
+                        break;
+                    }
+                }
+            }
+            if (addPsCol == null || stHitSound == null ||
+                addPsCol.Previous == null || addPsCol.Previous.Previous == null ||
+                addPsCol.Previous.Previous.OpCode != OpCodes.Ldloc_1)
+            {
+                errors.Add("VitaScriptOpt: Wave 7 unexpected BreakGlassAfter.RadiusBasedScatter() PlaySoundOnCollision layout");
+            }
+            else
+            {
+                var maybeColRef = new MethodReference("MaybeAttachGlassCollisionSound", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                maybeColRef.Parameters.Add(new ParameterDefinition(breakGlassAfter));
+                maybeColRef.Parameters.Add(new ParameterDefinition(transformType));
+
+                Repairs.Cleanup.LongBranches(radiusScatter.Body);
+                ILProcessor il = radiusScatter.Body.GetILProcessor();
+                // Keep entry instruction in-place (branch target of VitaShatter) by mutating it to Ldarg_0.
+                Instruction entry = addPsCol.Previous.Previous;
+                Instruction afterBlock = stHitSound.Next;
+                entry.OpCode = OpCodes.Ldarg_0;
+                entry.Operand = null;
+                var toRemove = new List<Instruction>();
+                for (Instruction cur = entry.Next; cur != null && cur != afterBlock; cur = cur.Next)
+                    toRemove.Add(cur);
+                foreach (Instruction r in toRemove)
+                    il.Remove(r);
+                il.InsertBefore(afterBlock, il.Create(OpCodes.Ldloc_1));
+                il.InsertBefore(afterBlock, il.Create(OpCodes.Call, maybeColRef));
+
+                changed.Add(radiusScatter);
+                sites++;
+                log.Add("VitaScriptOpt: capped PlaySoundOnCollision attachment in BreakGlassAfter.RadiusBasedScatter()");
+            }
+        }
+
+        // 18g. Register shattered GunPickup Rigidbodies into Vita debris budget in GunPickup.ShatterInternal().
+        TypeDefinition gunPickup = module.GetType("GunPickup");
+        MethodDefinition gunShatterInt = gunPickup != null
+            ? gunPickup.Methods.SingleOrDefault(m => m.Name == "ShatterInternal" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        if (gunShatterInt == null || physicsRef == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 7 missing GunPickup.ShatterInternal() or PhysicsModule");
+        }
+        else if (!HasCallTo(gunShatterInt, ScriptOptCompatType, "RegisterVitaDebrisRigidbodies"))
+        {
+            Instruction playShatterSound = null;
+            foreach (Instruction ins in gunShatterInt.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if ((ins.OpCode == OpCodes.Call || ins.OpCode == OpCodes.Callvirt) &&
+                    mr != null && mr.DeclaringType != null && mr.DeclaringType.FullName == "AudioManager" &&
+                    mr.Name == "get_Instance")
+                {
+                    playShatterSound = ins;
+                    break;
+                }
+            }
+            if (playShatterSound == null || gunShatterInt.Body.Variables.Count <= 3 ||
+                gunShatterInt.Body.Variables[3].VariableType.FullName != "UnityEngine.Rigidbody[]")
+            {
+                errors.Add("VitaScriptOpt: Wave 7 unexpected GunPickup.ShatterInternal() Rigidbody[] layout");
+            }
+            else
+            {
+                var rigidbodyType = new TypeReference("UnityEngine", "Rigidbody", module, physicsRef);
+                var regRbsRef = new MethodReference("RegisterVitaDebrisRigidbodies", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                regRbsRef.Parameters.Add(new ParameterDefinition(new ArrayType(rigidbodyType)));
+
+                Repairs.Cleanup.LongBranches(gunShatterInt.Body);
+                ILProcessor il = gunShatterInt.Body.GetILProcessor();
+                il.InsertBefore(playShatterSound, il.Create(OpCodes.Ldloc_3));
+                il.InsertBefore(playShatterSound, il.Create(OpCodes.Call, regRbsRef));
+                changed.Add(gunShatterInt);
+                sites++;
+                log.Add("VitaScriptOpt: registered GunPickup shattered shards into Vita debris budget");
+            }
+        }
+
+        // 18h. Cap Shatterable cachedFragments before SetActive(true) in Shatterable.ShatterInternal().
+        TypeDefinition shatterable = module.GetType("Shatterable");
+        FieldDefinition cachedFragField = shatterable != null
+            ? shatterable.Fields.SingleOrDefault(f => f.Name == "cachedFragments")
+            : null;
+        MethodDefinition shatInt = shatterable != null
+            ? shatterable.Methods.SingleOrDefault(m => m.Name == "ShatterInternal" && m.HasBody && m.Parameters.Count == 0)
+            : null;
+        if (shatterable != null && cachedFragField != null && shatInt != null &&
+            !HasCallTo(shatInt, ScriptOptCompatType, "PrepareShatterableBeforeActivate"))
+        {
+            Instruction setActiveStart = null;
+            foreach (Instruction ins in shatInt.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if (ins.OpCode == OpCodes.Callvirt && mr != null &&
+                    mr.FullName == "System.Void UnityEngine.GameObject::SetActive(System.Boolean)" &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldc_I4_1 &&
+                    ins.Previous.Previous != null && ins.Previous.Previous.OpCode == OpCodes.Ldfld &&
+                    ins.Previous.Previous.Operand is FieldReference &&
+                    ((FieldReference)ins.Previous.Previous.Operand).Name == "cachedFragments" &&
+                    ins.Previous.Previous.Previous != null && ins.Previous.Previous.Previous.OpCode == OpCodes.Ldarg_0)
+                {
+                    setActiveStart = ins.Previous.Previous.Previous;
+                    break;
+                }
+            }
+            if (setActiveStart != null)
+            {
+                var prepShatRef = new MethodReference("PrepareShatterableBeforeActivate", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                prepShatRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+
+                Repairs.Cleanup.LongBranches(shatInt.Body);
+                ILProcessor il = shatInt.Body.GetILProcessor();
+                // Keep setActiveStart (Ldarg_0) in place as the branch target of `if (dynamicDecals != null)`
+                // so PrepareShatterableBeforeActivate always runs whether or not DynamicDecals is present.
+                Instruction cur = setActiveStart;
+                Instruction ldCached = il.Create(OpCodes.Ldfld, cachedFragField);
+                il.InsertAfter(cur, ldCached); cur = ldCached;
+                Instruction callPrep = il.Create(OpCodes.Call, prepShatRef);
+                il.InsertAfter(cur, callPrep); cur = callPrep;
+                il.InsertAfter(cur, il.Create(OpCodes.Ldarg_0));
+                changed.Add(shatInt);
+                sites++;
+                log.Add("VitaScriptOpt: capped Shatterable fragments before activation in Shatterable.ShatterInternal()");
             }
         }
 

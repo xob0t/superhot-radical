@@ -25,8 +25,8 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertEqual(vita["env"]["RADICAL_AUDIO_PRELOAD"], "0")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_KEEP_COMPRESSED"], "1")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_RATE"], "24000")
-        self.assertEqual(vita["env"]["RADICAL_AUDIO_REAL_VOICES"], "10")
-        self.assertEqual(vita["env"]["RADICAL_AUDIO_MEMORY_BUFFER_MS"], "500")
+        self.assertEqual(vita["env"]["RADICAL_AUDIO_REAL_VOICES"], "24")
+        self.assertEqual(vita["env"]["RADICAL_AUDIO_MEMORY_BUFFER_MS"], "750")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_CACHE"], "12")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_SECONDS"], "6.0")
         self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "40")
@@ -434,20 +434,20 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("CapReplayParticleSystem", pb_src)
         self.assertIn("CapReplayParticleSystem", pb_pass)
 
-        # 3. Debris freeze requires grace time, trims active budgets (14/20/28), and uses two-tier
-        #    frozen shard renderer hiding (16 offscreen/far, 24 unconditional) without SetActive(false).
-        self.assertIn("s_MaxActiveDebris = 14", opt_src)
-        self.assertIn("s_HardMaxActiveDebris = 20", opt_src)
-        self.assertIn("s_SoftVisibleFrozenDebris = 16", opt_src)
-        self.assertIn("s_MaxVisibleFrozenDebris = 24", opt_src)
+        # 3. Debris freeze requires grace time, trims active budgets (12/16/22), and uses two-tier
+        #    frozen shard renderer hiding (10 offscreen/far, 16 unconditional) without SetActive(false).
+        self.assertIn("s_MaxActiveDebris = 12", opt_src)
+        self.assertIn("s_HardMaxActiveDebris = 16", opt_src)
+        self.assertIn("s_SoftVisibleFrozenDebris = 10", opt_src)
+        self.assertIn("s_MaxVisibleFrozenDebris = 16", opt_src)
         self.assertIn("s_DebrisGraceTime = 0.30f", opt_src)
-        self.assertIn("s_DebrisAutoFreezeTime = 0.85f", opt_src)
+        self.assertIn("s_DebrisAutoFreezeTime = 0.70f", opt_src)
         self.assertIn("s_DebrisAutoFreezeTime * 1.4f", opt_src)
-        self.assertIn("s_HardMaxActiveDebris + 8", opt_src)
+        self.assertIn("s_HardMaxActiveDebris + 6", opt_src)
         prune_vis = opt_src.split("static void PruneVisibleFrozenQueues(", 1)[1].split("public static void DeactivateLiveDebrisForPlayback(", 1)[0]
         prune_vis_code = "\n".join(line.split("//", 1)[0] for line in prune_vis.splitlines())
         self.assertNotIn("e.Go.SetActive(false)", prune_vis_code)
-        self.assertIn("age >= 1.2f || uAge >= 2.5f", prune_vis_code)
+        self.assertIn("age >= 0.8f || uAge >= 1.8f", prune_vis_code)
         self.assertIn("count > s_MaxVisibleFrozenDebris && settledAge", prune_vis_code)
         self.assertIn("count > softLimit && settledAge", prune_vis_code)
 
@@ -497,7 +497,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("ReplaceBodyFragmentMeshColliderWithBox(go);", add_fn)
         # Ensure tuned flight grace times and budgets remain intact (no zero-grace mid-air freeze regression).
         self.assertIn("s_DebrisGraceTime = 0.30f", opt_src)
-        self.assertIn("s_HardMaxActiveDebris = 20", opt_src)
+        self.assertIn("s_HardMaxActiveDebris = 16", opt_src)
 
         # 2. SplineTrailRenderer.LateUpdate() null/min-knot guard and
         #    TirAlleyFlowControl/<>c::<Start>b__7_13 null Material guard.
@@ -580,7 +580,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaShatter: clear stale RendererWrapper in ShardsChunk.SetAsMeleeWeapon()",
             "VitaScriptOpt: added Vita debris budget hook to CustomEnemyHead.Shatter()",
             "VitaScriptOpt: capped 7 ConstantForce Destroy durations in PejAiBodyPart",
-            "VitaScriptOpt: added Vita debris budget hook to BreakGlass.SetupShard()",
+            "VitaScriptOpt: added Vita debris budget hook to BreakGlass.Break()",
             "VitaScriptOpt: added Vita debris budget hook to Shatterable.ShatterInternal()",
             "VitaScriptOpt: added Vita slow-mo stride and probe budget to AIEnvironment.Update()",
             "VitaScriptOpt: routed 3 PiotrThis.FixedUpdate() stride stores through EffectivePiotrStride()",
@@ -639,6 +639,15 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added clean-material loop skip to PejAiBody.Update()",
             "VitaScriptOpt: throttled 2 collision AudioManager.PlaySound bursts via PlayCollisionSoundThrottled()",
             "VitaScriptOpt: skipped duplicate AudioSource.Play() in AudioManager.PlaySound()",
+            "VitaScriptOpt: guarded AudioManager.CreateAudioSourceGameObject(GameObject) activation/instantiation",
+            "VitaScriptOpt: guarded SoundClipRandomizer.OnEnable() against premature pooled Play()",
+            "VitaScriptOpt: raised player_death priority (128 -> 10) in PlayerActions.Kill()",
+            "VitaScriptOpt: wired Bullet audio priority & Vita shotgun pellet hum cap across 2 methods",
+            "VitaScriptOpt: removed Time.deltaTime < 0.1f startTime skip in 3 AudioFade* Update() methods",
+            "VitaScriptOpt: capped BreakGlass shards in SetupShatteredInstance()",
+            "VitaScriptOpt: capped PlaySoundOnCollision attachment in BreakGlassAfter.RadiusBasedScatter()",
+            "VitaScriptOpt: registered GunPickup shattered shards into Vita debris budget",
+            "VitaScriptOpt: capped Shatterable fragments before activation in Shatterable.ShatterInternal()",
             "VitaScriptOpt: added null/min-knot guard to SplineTrailRenderer.LateUpdate()",
             "VitaScriptOpt: added null Material guard to TirAlleyFlowControl/<>c::<Start>b__7_13()",
             "VitaScriptOpt: stripped 3 empty no-op physics callbacks",
@@ -672,6 +681,47 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("VitaPostFX: added Vita no-op culling to CustomMaterialOnScreen", fp_log)
         self.assertNotIn("VitaPostFX: guarded CustomMaterialOnScreen::OnRenderImage()", fp_log)
         self.assertIn("VitaScriptOpt: Assembly-CSharp-firstpass: cached", fp_log)
+
+    def test_wave7_audio_and_shatter_budget_invariants(self):
+        opt_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        shat_src = (REPO / "recovered" / "compat" / "VitaShatter.cs").read_text(encoding="utf-8")
+
+        # 1. Pooled AudioSource race fix: PlayAudioSourceIfNotPlaying must NOT skip when isPlaying;
+        #    ActivatePooledAudioObject clears playOnAwake and suppresses premature SoundClipRandomizer.Play().
+        play_if = opt_src.split("public static void PlayAudioSourceIfNotPlaying(", 1)[1].split("\n        }", 1)[0]
+        self.assertNotIn("src.isPlaying", play_if)
+        self.assertIn("src.Play();", play_if)
+        self.assertIn("ActivatePooledAudioObject", opt_src)
+        self.assertIn("InstantiatePooledAudioPrefab", opt_src)
+        self.assertIn("PlayRandomizedClip", opt_src)
+        self.assertIn("src.playOnAwake = false;", opt_src)
+        self.assertIn("s_AudioPoolCreateDepth", opt_src)
+
+        # 2. Voice priority tuning: player_death raised to 10, Bullet/ShotGunPellet hum lowered & capped.
+        self.assertIn("BulletHumPriority = 176", opt_src)
+        self.assertIn("ShotgunPelletHumPriority = 200", opt_src)
+        self.assertIn("VitaMaxBulletHumVoicesPerFrame = 2", opt_src)
+        self.assertIn("ConfigureBulletAudio", opt_src)
+        self.assertIn("raised player_death priority (128 -> 10)", opt_pass)
+
+        # 3. AudioFade* deltaTime >= 0.1f guard removed for all three fade scripts.
+        self.assertIn('"AudioFadeOut", "AudioFadeOutAndDestroy", "AudioFadeIn"', opt_pass)
+
+        # 4. Shatter shard caps (glass/gun/shatterable) + BreakGlass/GunPickup debris tracking
+        #    + glass wrapper prewarming + PlaySoundOnCollision attachment cap.
+        self.assertIn("s_MaxGlassShards = 8", opt_src)
+        self.assertIn("s_MaxGunShards = 8", opt_src)
+        self.assertIn("s_MaxShatterableShards = 8", opt_src)
+        self.assertIn("PruneGlassShatterHierarchy", opt_src)
+        self.assertIn("PruneGunShatterHierarchy", opt_src)
+        self.assertIn("PrepareShatterableBeforeActivate", opt_src)
+        self.assertIn("RegisterVitaDebrisRigidbodies", opt_src)
+        self.assertIn("MaybeAttachGlassCollisionSound", opt_src)
+        self.assertIn("VitaMaxGlassCollisionSoundShards = 4", opt_src)
+        self.assertIn("QueueInactiveWrappers", shat_src)
+        self.assertIn("PruneGunShatterHierarchy(root)", shat_src)
+        self.assertIn("PatchWave7AudioAndShatter", opt_pass)
 
 
 if __name__ == "__main__":
