@@ -26,6 +26,7 @@ namespace SHCompat
 
         sealed class ProxyTemplate
         {
+            public Mesh FirstSourceMesh;
             public Mesh CombinedMesh;
             public int BoneCount;
             public int[] SrcPartIndex;
@@ -39,6 +40,7 @@ namespace SHCompat
             public GameObject ProxyGo;
             public SkinnedMeshRenderer ProxySmr;
             public RendererWrapper[] Wrappers;
+            public int[] WrapperIds;
             public SkinnedMeshRenderer[] Parts;
             public Material Material;
             public bool Active;
@@ -56,6 +58,8 @@ namespace SHCompat
 
         static readonly List<RendererWrapper> s_TempWrappers = new List<RendererWrapper>(16);
         static readonly List<SkinnedMeshRenderer> s_TempParts = new List<SkinnedMeshRenderer>(16);
+        static readonly List<string> s_StaleTemplateKeys = new List<string>(8);
+        static readonly List<int> s_StaleBodyIds = new List<int>(16);
         static readonly StringBuilder s_SigBuilder = new StringBuilder(160);
 
         static bool IsEnabled()
@@ -83,6 +87,46 @@ namespace SHCompat
             s_BodyStates.Clear();
             s_WrapperToState.Clear();
             s_CoveredCount = 0;
+
+            // Destroy and prune cached proxy meshes whose source Mesh asset was unloaded by the
+            // previous scene transition so HideAndDontSave meshes never accumulate across levels.
+            if (s_Templates.Count > 0)
+            {
+                s_StaleTemplateKeys.Clear();
+                foreach (var kv in s_Templates)
+                {
+                    ProxyTemplate tpl = kv.Value;
+                    if (tpl == null || tpl.FirstSourceMesh == null || tpl.CombinedMesh == null)
+                    {
+                        if (tpl != null && tpl.CombinedMesh != null)
+                            UnityEngine.Object.Destroy(tpl.CombinedMesh);
+                        s_StaleTemplateKeys.Add(kv.Key);
+                    }
+                }
+                for (int i = 0; i < s_StaleTemplateKeys.Count; i++)
+                    s_Templates.Remove(s_StaleTemplateKeys[i]);
+                s_StaleTemplateKeys.Clear();
+            }
+        }
+
+        static void PruneDestroyedBodyStates()
+        {
+            if (s_BodyStates.Count <= 32)
+                return;
+            s_StaleBodyIds.Clear();
+            foreach (var kv in s_BodyStates)
+            {
+                EnemyProxyState st = kv.Value;
+                if (st == null || st.Body == null)
+                {
+                    if (st != null && st.Active)
+                        DeactivateState(st, true);
+                    s_StaleBodyIds.Add(kv.Key);
+                }
+            }
+            for (int i = 0; i < s_StaleBodyIds.Count; i++)
+                s_BodyStates.Remove(s_StaleBodyIds[i]);
+            s_StaleBodyIds.Clear();
         }
 
         static bool IsReplayPlaying()
@@ -270,6 +314,7 @@ namespace SHCompat
 
             ProxyTemplate tpl = new ProxyTemplate
             {
+                FirstSourceMesh = parts[0].sharedMesh,
                 CombinedMesh = combined,
                 BoneCount = unifiedBinds.Count,
                 SrcPartIndex = srcPartIdx.ToArray(),
@@ -290,28 +335,57 @@ namespace SHCompat
             if (permanent)
                 state.PermanentlyDisabled = true;
             if (!state.Active)
+            {
+                if (permanent)
+                {
+                    state.Wrappers = null;
+                    state.WrapperIds = null;
+                    state.Parts = null;
+                    state.Material = null;
+                }
                 return;
+            }
             state.Active = false;
 
             if (state.ProxySmr != null && state.ProxySmr.enabled)
                 state.ProxySmr.enabled = false;
 
+            int[] wrapperIds = state.WrapperIds;
             RendererWrapper[] wrappers = state.Wrappers;
             SkinnedMeshRenderer[] parts = state.Parts;
-            if (wrappers != null)
+            if (wrapperIds != null)
+            {
+                for (int i = 0; i < wrapperIds.Length; i++)
+                {
+                    if (s_WrapperToState.Remove(wrapperIds[i]) && s_CoveredCount > 0)
+                        s_CoveredCount--;
+                }
+            }
+            else if (wrappers != null)
             {
                 for (int i = 0; i < wrappers.Length; i++)
                 {
                     RendererWrapper rw = wrappers[i];
-                    if (rw != null && s_WrapperToState.Remove(rw.GetInstanceID()))
-                    {
-                        if (s_CoveredCount > 0)
-                            s_CoveredCount--;
-                    }
-                    SkinnedMeshRenderer smr = parts != null && i < parts.Length ? parts[i] : null;
+                    if (rw != null && s_WrapperToState.Remove(rw.GetInstanceID()) && s_CoveredCount > 0)
+                        s_CoveredCount--;
+                }
+            }
+            if (parts != null)
+            {
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    SkinnedMeshRenderer smr = parts[i];
                     if (smr != null && !smr.enabled)
                         smr.enabled = true;
                 }
+            }
+
+            if (permanent)
+            {
+                state.Wrappers = null;
+                state.WrapperIds = null;
+                state.Parts = null;
+                state.Material = null;
             }
         }
 
@@ -456,10 +530,15 @@ namespace SHCompat
             state.ProxyGo = proxyGo;
             state.ProxySmr = proxySmr;
             state.Wrappers = s_TempWrappers.ToArray();
+            int[] wids = new int[state.Wrappers.Length];
+            for (int i = 0; i < state.Wrappers.Length; i++)
+                wids[i] = state.Wrappers[i].GetInstanceID();
+            state.WrapperIds = wids;
             state.Parts = s_TempParts.ToArray();
             state.Material = sharedMat;
             state.Active = false;
             state.PermanentlyDisabled = false;
+            PruneDestroyedBodyStates();
             s_BodyStates[body.GetInstanceID()] = state;
 
             ActivateState(state);
@@ -544,6 +623,29 @@ namespace SHCompat
             EnemyProxyState state;
             if (s_WrapperToState.TryGetValue(rw.GetInstanceID(), out state))
                 DeactivateState(state, false);
+        }
+
+        public static void DeactivateForWrapperPermanent(RendererWrapper rw)
+        {
+            if (s_CoveredCount == 0 || rw == null)
+                return;
+            EnemyProxyState state;
+            if (s_WrapperToState.TryGetValue(rw.GetInstanceID(), out state))
+                DeactivateState(state, true);
+        }
+
+        public static void DeactivateAll()
+        {
+            if (s_BodyStates.Count == 0 && s_CoveredCount == 0)
+                return;
+            foreach (var kv in s_BodyStates)
+            {
+                EnemyProxyState state = kv.Value;
+                if (state != null && state.Active)
+                    DeactivateState(state, false);
+            }
+            s_WrapperToState.Clear();
+            s_CoveredCount = 0;
         }
 
         public static void OnWrapperMaterialDirty(RendererWrapper rw, bool requiresUpdate)

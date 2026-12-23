@@ -5000,11 +5000,13 @@ namespace SHCompat
             ApplyBulletPriority(bullet, src, false);
         }
 
-        // Called from Bullet.OnPoolEnter(): immediately releases the bullet's concurrent hum slot.
+        // Called from Bullet.OnPoolEnter(): immediately releases the bullet's concurrent hum slot
+        // and same-frame dedup marker so same-frame pool reuse is never left muted.
         public static void OnBulletPoolEnterAudio(Bullet bullet)
         {
             if (bullet == null)
                 return;
+            s_BulletHumConfiguredIds.Remove(bullet.GetInstanceID());
             AudioSource src = bullet.AudioSource;
             if (src == null)
                 return;
@@ -5231,10 +5233,17 @@ namespace SHCompat
         }
 
         // --- 12. Vita weapon submesh-1 barrel-bore fold (2 draws -> 1 draw per shotgun/rifle) ---
+        struct FoldedWeaponEntry
+        {
+            public Mesh Source;
+            public Mesh Folded;
+        }
+
         static bool s_FoldWeaponConfigParsed;
         static bool s_FoldWeaponEnabled = true;
         static int s_FoldWeaponSceneHandle = int.MinValue;
-        static readonly Dictionary<int, Mesh> s_FoldedWeaponMeshes = new Dictionary<int, Mesh>();
+        static readonly Dictionary<int, FoldedWeaponEntry> s_FoldedWeaponMeshes = new Dictionary<int, FoldedWeaponEntry>();
+        static readonly List<int> s_StaleFoldedWeaponIds = new List<int>(8);
 
         static bool IsFoldWeaponEnabled()
         {
@@ -5279,9 +5288,9 @@ namespace SHCompat
         static Mesh GetOrBuildFoldedWeaponMesh(Mesh src)
         {
             int id = src.GetInstanceID();
-            Mesh cached;
-            if (s_FoldedWeaponMeshes.TryGetValue(id, out cached) && cached != null)
-                return cached;
+            FoldedWeaponEntry cached;
+            if (s_FoldedWeaponMeshes.TryGetValue(id, out cached) && cached.Folded != null)
+                return cached.Folded;
 
             if (!src.isReadable || src.subMeshCount != 2)
                 return null;
@@ -5323,7 +5332,7 @@ namespace SHCompat
             folded.SetTriangles(merged, 0, true);
             folded.UploadMeshData(false);
 
-            s_FoldedWeaponMeshes[id] = folded;
+            s_FoldedWeaponMeshes[id] = new FoldedWeaponEntry { Source = src, Folded = folded };
             return folded;
         }
 
@@ -5358,6 +5367,24 @@ namespace SHCompat
             if (!IsFoldWeaponEnabled() || sceneHandle == s_FoldWeaponSceneHandle)
                 return;
             s_FoldWeaponSceneHandle = sceneHandle;
+
+            // Prune folded caches whose source asset was unloaded on the previous scene transition.
+            if (s_FoldedWeaponMeshes.Count > 0)
+            {
+                s_StaleFoldedWeaponIds.Clear();
+                foreach (var kv in s_FoldedWeaponMeshes)
+                {
+                    if (kv.Value.Source == null || kv.Value.Folded == null)
+                    {
+                        if (kv.Value.Folded != null)
+                            UnityEngine.Object.Destroy(kv.Value.Folded);
+                        s_StaleFoldedWeaponIds.Add(kv.Key);
+                    }
+                }
+                for (int i = 0; i < s_StaleFoldedWeaponIds.Count; i++)
+                    s_FoldedWeaponMeshes.Remove(s_StaleFoldedWeaponIds[i]);
+                s_StaleFoldedWeaponIds.Clear();
+            }
 
             MeshRenderer[] all = UnityEngine.Object.FindObjectsOfType<MeshRenderer>();
             if (all == null || all.Length == 0)

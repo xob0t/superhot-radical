@@ -756,10 +756,14 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("IsCoveredEnabled", proxy_src)
         self.assertIn("IsCoveredVisible", proxy_src)
         self.assertIn("DeactivateForWrapper", proxy_src)
+        self.assertIn("DeactivateForWrapperPermanent", proxy_src)
+        self.assertIn("DeactivateAll", proxy_src)
         self.assertIn("OnWrapperMaterialDirty", proxy_src)
         self.assertIn("DeactivateBody", proxy_src)
         self.assertIn("PatchWave8EnemyProxyAndWeaponFold", opt_pass)
         self.assertIn("VitaEnemyProxy.UpdateBody", opt_src)
+        pb_src = (REPO / "recovered" / "compat" / "VitaPlayback.cs").read_text(encoding="utf-8")
+        self.assertIn("VitaEnemyProxy.DeactivateAll();", pb_src)
 
         # 4. Weapon submesh-1 barrel-bore fold (shotgun_woHands, shotgun_new_new, karabin_001).
         self.assertIn("TryFoldWeaponSubmesh", opt_src)

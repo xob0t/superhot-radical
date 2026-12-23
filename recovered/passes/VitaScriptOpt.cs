@@ -7151,14 +7151,16 @@ static class VitaScriptOpt
         {
             errors.Add("VitaScriptOpt: Wave 8 missing BodyPartMeshCutter.RemoveBodyPart()");
         }
-        else if (!HasCallTo(removeBp, EnemyProxyCompatType, "DeactivateForWrapper"))
+        else if (!HasCallTo(removeBp, EnemyProxyCompatType, "DeactivateForWrapperPermanent"))
         {
+            var deactWrapPermRef = new MethodReference("DeactivateForWrapperPermanent", module.TypeSystem.Void, enemyProxyType) { HasThis = false };
+            deactWrapPermRef.Parameters.Add(new ParameterDefinition(rwType));
             Repairs.Cleanup.LongBranches(removeBp.Body);
             ILProcessor il = removeBp.Body.GetILProcessor();
             Instruction first = removeBp.Body.Instructions[0];
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
             il.InsertBefore(first, il.Create(OpCodes.Ldfld, cutterRwField));
-            il.InsertBefore(first, il.Create(OpCodes.Call, deactWrapRef));
+            il.InsertBefore(first, il.Create(OpCodes.Call, deactWrapPermRef));
             changed.Add(removeBp);
             sites++;
         }
