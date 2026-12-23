@@ -172,6 +172,14 @@ namespace SHCompat
         static int s_GlobalGammaPropId;
         static int s_OverlayModePropId;
         static int s_CustomProjPropId;
+        static int s_KaszetaRemovalXPropId;
+        static int s_KaszetaRemovalYPropId;
+
+        // Stuck 4:3 CRT kaszeta failsafe state (reset per scene).
+        static float s_KaszetaStuckStartTime = -1f;
+        static float s_KaszetaLastX = -1f;
+        static float s_KaszetaLastY = -1f;
+        static bool s_KaszetaStuckClearedInScene;
 
         // Reversed-Z + DirectBB-aware _CustomProjectionMatrix state (viewmodel hands & held weapons).
         static bool s_TargetChecked;
@@ -1893,6 +1901,10 @@ namespace SHCompat
                 }
             }
 
+            // Failsafe: if StandarizedFadeIn / HotswitchRealtime left GlobalKaszetaX/Y stuck near 0
+            // after entering a gameplay scene, clear it before evaluating DirectBB / BlitSHGUI.
+            CheckStuckKaszetaFailsafe(hasAnyUI);
+
             s_DirectBBHasAnyUI = hasAnyUI;
             EnsureDirectOverlayAttached(activeScene);
             if (s_DirectBBOverlay != null)
@@ -2219,6 +2231,85 @@ namespace SHCompat
             return Math.Abs(mat.GetFloat(s_OverlayModePropId)) >= 0.5f;
         }
 
+        public static void ForceClearKaszeta()
+        {
+            GlobalShaderValueControl gsvc = GlobalShaderValueControl.Instance;
+            if (gsvc != null)
+            {
+                gsvc.GlobalKaszetaX = 55f;
+                gsvc.GlobalKaszetaY = 55f;
+            }
+            if (s_KaszetaRemovalXPropId == 0)
+                s_KaszetaRemovalXPropId = Shader.PropertyToID("_KaszetaRemovalX");
+            if (s_KaszetaRemovalYPropId == 0)
+                s_KaszetaRemovalYPropId = Shader.PropertyToID("_KaszetaRemovalY");
+            Shader.SetGlobalFloat(s_KaszetaRemovalXPropId, 55f);
+            Shader.SetGlobalFloat(s_KaszetaRemovalYPropId, 55f);
+        }
+
+        static void CheckStuckKaszetaFailsafe(bool hasAnyUI)
+        {
+            if (s_CachedSceneIsMenu ||
+                string.Equals(s_CachedSceneName, "_SEGWAYSTUB", StringComparison.OrdinalIgnoreCase))
+            {
+                s_KaszetaStuckStartTime = -1f;
+                return;
+            }
+
+            GlobalShaderValueControl gsvc = GlobalShaderValueControl.Instance;
+            if (gsvc == null)
+            {
+                s_KaszetaStuckStartTime = -1f;
+                return;
+            }
+
+            float kx = gsvc.GlobalKaszetaX;
+            float ky = gsvc.GlobalKaszetaY;
+            if (kx >= 1.0f && ky >= 1.0f)
+            {
+                s_KaszetaStuckStartTime = -1f;
+                return;
+            }
+
+            if (hasAnyUI)
+            {
+                s_KaszetaStuckStartTime = -1f;
+                return;
+            }
+
+            SHReplays.SHReplaysManager replayMgr = SHReplays.SHReplaysManager.Instance;
+            if (replayMgr != null && replayMgr.Playback)
+            {
+                s_KaszetaStuckStartTime = -1f;
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            if (s_KaszetaStuckStartTime < 0f ||
+                Math.Abs(kx - s_KaszetaLastX) > 0.002f ||
+                Math.Abs(ky - s_KaszetaLastY) > 0.002f)
+            {
+                s_KaszetaStuckStartTime = now;
+                s_KaszetaLastX = kx;
+                s_KaszetaLastY = ky;
+                return;
+            }
+
+            if (now - s_KaszetaStuckStartTime >= 2.5f)
+            {
+                ForceClearKaszeta();
+                s_KaszetaStuckStartTime = -1f;
+                if (!s_KaszetaStuckClearedInScene)
+                {
+                    s_KaszetaStuckClearedInScene = true;
+                    Debug.Log(
+                        "VitaPostFX: cleared stuck CRT kaszeta bezel in '" + s_CachedSceneName +
+                        "' (kx=" + kx.ToString("F3", CultureInfo.InvariantCulture) +
+                        ", ky=" + ky.ToString("F3", CultureInfo.InvariantCulture) + ")");
+                }
+            }
+        }
+
         static bool IsKaszetaOrTransformActive()
         {
             GlobalShaderValueControl gsvc = GlobalShaderValueControl.Instance;
@@ -2298,6 +2389,10 @@ namespace SHCompat
             s_CachedTexRend = null;
             s_BlitMaxCenteredX = 0.55f;
             s_BlitMaxCenteredY = 0.55f;
+            s_KaszetaStuckStartTime = -1f;
+            s_KaszetaLastX = -1f;
+            s_KaszetaLastY = -1f;
+            s_KaszetaStuckClearedInScene = false;
             s_DirectBBActive = false;
             s_BloomActive = false;
             s_BloomFusedOverlayActive = false;

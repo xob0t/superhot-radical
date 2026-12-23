@@ -121,6 +121,7 @@ static class VitaPostFX
             sites += PatchGlobalShaderValueControl(module, compatType, enabledRef, changed, log, errors);
             sites += PatchAsciiTextFontFilter(module, compatType, changed, log, errors);
             sites += PatchCameraEffectsBloomTracking(module, compatType, coreRef, changed, log, errors);
+            sites += PatchStandarizedFadeInKaszeta(module, compatType, changed, log, errors);
             sites += PatchShadowBudget(module, compatType, changed, log, errors);
             sites += PatchCustomProjectionMatrix(module, compatType, coreRef, changed, log, errors);
         }
@@ -1048,6 +1049,40 @@ static class VitaPostFX
         il.InsertBefore(first, il.Create(OpCodes.Call, notifyRef));
         changed.Add(setActive);
         log.Add("VitaPostFX: hooked CameraEffectsManager.SetActive() for Vita bloom boost tracking");
+        return 1;
+    }
+
+    static int PatchStandarizedFadeInKaszeta(
+        ModuleDefinition module,
+        TypeReference compatType,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        TypeDefinition lfc = module.GetType("LevelFlowControl");
+        MethodDefinition fallback = null;
+        if (lfc != null)
+        {
+            foreach (TypeDefinition nt in lfc.NestedTypes)
+            {
+                fallback = nt.Methods.SingleOrDefault(
+                    m => m.Name == "<StandarizedFadeIn>b__37_1" && m.HasBody && m.Parameters.Count == 0);
+                if (fallback != null)
+                    break;
+            }
+        }
+        if (fallback == null)
+        {
+            errors.Add("VitaPostFX: LevelFlowControl.<StandarizedFadeIn>b__37_1() not found");
+            return 0;
+        }
+        if (HasCompatCallTo(fallback, "ForceClearKaszeta"))
+            return 0;
+
+        var forceClearRef = new MethodReference("ForceClearKaszeta", module.TypeSystem.Void, compatType) { HasThis = false };
+        AppendStaticCallBeforeAllRets(fallback, forceClearRef);
+        changed.Add(fallback);
+        log.Add("VitaPostFX: hooked LevelFlowControl.<StandarizedFadeIn>b__37_1() to sync GlobalKaszetaX/Y");
         return 1;
     }
 
