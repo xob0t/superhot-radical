@@ -32,7 +32,7 @@ program	XULM/postprocess/Gamma	0	-	blit.vert.cg	post-gamma.frag.cg
 program	XULM/postprocess/clampHDR	0	-	blit.vert.cg	post-clamp-hdr.frag.cg
 program	XULM/postprocess/menuImage	0	-	blit.vert.cg	post-menu-image.frag.cg
 program	XULM/postprocess/mosaic	0	-	blit.vert.cg	post-mosaic.frag.cg
-program	XULM/postprocess/mosaic Static	0	-	blit.vert.cg	post-static.frag.cg
+program	XULM/postprocess/mosaic Static	0	-	blit.vert.cg	post-mosaic-static.frag.cg
 program	XULM/postprocess/Static	0	-	blit.vert.cg	post-static.frag.cg
 program	XULM/postprocess/redPunchEffect	0	-	blit.vert.cg	post-red-effect.frag.cg
 program	XULM/postprocess/postReplayEffect	0	-	blit.vert.cg	post-replay-effect.frag.cg
