@@ -1031,6 +1031,43 @@ class VitaPackAndPassTests(unittest.TestCase):
         ):
             self.assertIn(marker, menu_pass)
 
+    def test_vita_direct_overlay_blit_rendertexture_restore_invariants(self):
+        pfx_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
+
+        # 1. RestoreFallbackState() must unconditionally restore m_BlitRenderTexture.enabled = true
+        #    whenever m_SuppressedBlitRenderTexture is set (never gated on SrcTexture != null, since
+        #    LevelTimeline.PrepareScreenshots enables BlitRenderTexture once in Start() and later
+        #    only assigns SrcTexture).
+        restore_fn = pfx_src.split("void RestoreFallbackState()", 1)[1].split(
+            "\n        void RefreshEffectListIfNeeded(", 1
+        )[0]
+        restore_code = "\n".join(line.split("//", 1)[0] for line in restore_fn.splitlines())
+        self.assertIn("if (m_SuppressedBlitRenderTexture)", restore_code)
+        self.assertIn("m_BlitRenderTexture.enabled = true;", restore_code)
+        self.assertNotIn("SrcTexture", restore_code)
+
+        # 2. ExitDirectBB() must call RestoreFallbackState() even if m_ActiveThisFrame is false
+        #    whenever m_SuppressedBlitRenderTexture is true.
+        exit_fn = pfx_src.split("void ExitDirectBB()", 1)[1].split("\n        void RestoreFallbackState()", 1)[0]
+        exit_code = "\n".join(line.split("//", 1)[0] for line in exit_fn.splitlines())
+        self.assertIn("m_SuppressedBlitRenderTexture", exit_code)
+        self.assertIn("RestoreFallbackState();", exit_code)
+
+        # 3. EvaluateAndApply() must restore suppressed BlitRenderTexture when SrcTexture != null
+        #    before any early returns, and only suppress m_BlitRenderTexture AFTER checking m_OtherEffects.
+        eval_fn = pfx_src.split("void EvaluateAndApply(bool updateOverlayWidgets)", 1)[1].split(
+            "\n        void UpdateOverlayWidgets(", 1
+        )[0]
+        eval_code = "\n".join(line.split("//", 1)[0] for line in eval_fn.splitlines())
+        top_restore_idx = eval_code.index(
+            "if (m_SuppressedBlitRenderTexture && m_BlitRenderTexture != null && m_BlitRenderTexture.SrcTexture != null)"
+        )
+        early_return_idx = eval_code.index("IsDirectBBOverlayReadyForScene(out blockReason)")
+        other_effects_idx = eval_code.index("Behaviour[] others = m_OtherEffects;")
+        suppress_idx = eval_code.index("m_SuppressedBlitRenderTexture = true;")
+        self.assertLess(top_restore_idx, early_return_idx)
+        self.assertLess(other_effects_idx, suppress_idx)
+
 
 if __name__ == "__main__":
     unittest.main()

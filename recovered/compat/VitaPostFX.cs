@@ -2907,8 +2907,13 @@ namespace SHCompat
                 m_LastRefreshFrame = -1000;
                 m_LastEvaluatedFrame = -1000;
                 m_OtherEffects = null;
+                if (m_SuppressedBlitRenderTexture)
+                {
+                    m_SuppressedBlitRenderTexture = false;
+                    if (m_BlitRenderTexture != null && !m_BlitRenderTexture.enabled)
+                        m_BlitRenderTexture.enabled = true;
+                }
                 m_BlitRenderTexture = null;
-                m_SuppressedBlitRenderTexture = false;
                 m_BloomEffect = null;
                 m_MainBloom = null;
                 m_PunchBloom = null;
@@ -2991,6 +2996,15 @@ namespace SHCompat
                 RefreshEffectListIfNeeded(frame);
             m_LastEvaluatedFrame = frame;
 
+            // Immediately restore a suppressed BlitRenderTexture whenever SrcTexture becomes
+            // non-null, even if an early return (menu scene, !camReady, !overlayReady) fires below.
+            if (m_SuppressedBlitRenderTexture && m_BlitRenderTexture != null && m_BlitRenderTexture.SrcTexture != null)
+            {
+                m_SuppressedBlitRenderTexture = false;
+                if (!m_BlitRenderTexture.enabled)
+                    m_BlitRenderTexture.enabled = true;
+            }
+
             bool camReady = m_Camera != null &&
                             (sameFrameActive || (m_Camera.enabled && m_Camera.gameObject.activeInHierarchy && m_Camera.targetTexture == null));
 
@@ -3004,7 +3018,7 @@ namespace SHCompat
                     if (s_OverlayCanvas.enabled)
                         s_OverlayCanvas.enabled = false;
                 }
-                if (m_ActiveThisFrame || VitaPostFX.IsOverlaySuppressingEffects())
+                if (m_ActiveThisFrame || VitaPostFX.IsOverlaySuppressingEffects() || m_SuppressedBlitRenderTexture)
                     RestoreFallbackState();
                 m_ActiveThisFrame = false;
                 m_OverlayAnyVisible = false;
@@ -3043,31 +3057,22 @@ namespace SHCompat
                 return;
             }
 
-            // Bypass no-op BlitRenderTexture when SrcTexture == null (pure pass-through Graphics.Blit
-            // pre-enabled by LevelTimeline.ShowNextScreenshot in hallOfFame); immediately restore and
-            // fall back whenever SrcTexture != null (screenshot flash).
-            if (m_BlitRenderTexture != null)
+            // Fall back immediately whenever BlitRenderTexture has an active SrcTexture (e.g.
+            // LevelTimeline surveillance screenshots in 18DOG3 / hallOfFame).
+            if (m_BlitRenderTexture != null && m_BlitRenderTexture.SrcTexture != null)
             {
-                if (m_BlitRenderTexture.SrcTexture != null)
+                if (m_SuppressedBlitRenderTexture)
                 {
-                    if (m_SuppressedBlitRenderTexture)
-                    {
-                        m_SuppressedBlitRenderTexture = false;
-                        if (!m_BlitRenderTexture.enabled)
-                            m_BlitRenderTexture.enabled = true;
-                    }
-                    if (m_BlitRenderTexture.enabled)
-                    {
-                        if (VitaPostFX.s_DiagEnabled && updateOverlayWidgets)
-                            VitaPostFX.DiagRecordDirectBBFrame(false, "otherEffect=BlitRenderTexture(SrcTexture!=null)");
-                        ExitDirectBB();
-                        return;
-                    }
+                    m_SuppressedBlitRenderTexture = false;
+                    if (!m_BlitRenderTexture.enabled)
+                        m_BlitRenderTexture.enabled = true;
                 }
-                else if (m_BlitRenderTexture.enabled)
+                if (m_BlitRenderTexture.enabled)
                 {
-                    m_BlitRenderTexture.enabled = false;
-                    m_SuppressedBlitRenderTexture = true;
+                    if (VitaPostFX.s_DiagEnabled && updateOverlayWidgets)
+                        VitaPostFX.DiagRecordDirectBBFrame(false, "otherEffect=BlitRenderTexture(SrcTexture!=null)");
+                    ExitDirectBB();
+                    return;
                 }
             }
 
@@ -3102,6 +3107,15 @@ namespace SHCompat
                         return;
                     }
                 }
+            }
+
+            // Suppress no-op BlitRenderTexture (SrcTexture == null pass-through pre-enabled once
+            // in Start() by LevelTimeline.PrepareScreenshots) only after m_OtherEffects clears and
+            // DirectBB/Bloom is actually committed to run on this frame.
+            if (m_BlitRenderTexture != null && m_BlitRenderTexture.SrcTexture == null && m_BlitRenderTexture.enabled)
+            {
+                m_BlitRenderTexture.enabled = false;
+                m_SuppressedBlitRenderTexture = true;
             }
 
             bool useBloom = VitaPostFX.BloomEnabled();
@@ -3472,7 +3486,7 @@ namespace SHCompat
                 if (s_OverlayCanvas.enabled)
                     s_OverlayCanvas.enabled = false;
             }
-            if (m_ActiveThisFrame || VitaPostFX.IsOverlaySuppressingEffects())
+            if (m_ActiveThisFrame || VitaPostFX.IsOverlaySuppressingEffects() || m_SuppressedBlitRenderTexture)
                 RestoreFallbackState();
             m_ActiveThisFrame = false;
             m_OverlayAnyVisible = false;
@@ -3533,10 +3547,10 @@ namespace SHCompat
                 if (blit.enabled != want)
                     blit.enabled = want;
             }
-            if (m_SuppressedBlitRenderTexture && m_BlitRenderTexture != null)
+            if (m_SuppressedBlitRenderTexture)
             {
                 m_SuppressedBlitRenderTexture = false;
-                if (m_BlitRenderTexture.SrcTexture != null && !m_BlitRenderTexture.enabled)
+                if (m_BlitRenderTexture != null && !m_BlitRenderTexture.enabled)
                     m_BlitRenderTexture.enabled = true;
             }
         }
@@ -3611,6 +3625,7 @@ namespace SHCompat
             m_TerminalRedBloom = null;
             m_HotswitchBloom = null;
             m_Dof = null;
+            BlitRenderTexture prevBlitRT = m_BlitRenderTexture;
             m_BlitRenderTexture = null;
 
             s_TempOthers.Clear();
@@ -3665,6 +3680,12 @@ namespace SHCompat
                     s_TempOthers.Add(mb);
             }
             m_OtherEffects = s_TempOthers.ToArray();
+            if (m_SuppressedBlitRenderTexture && prevBlitRT != m_BlitRenderTexture)
+            {
+                m_SuppressedBlitRenderTexture = false;
+                if (prevBlitRT != null && !prevBlitRT.enabled)
+                    prevBlitRT.enabled = true;
+            }
             s_TempMonoBehaviours.Clear();
             s_TempOthers.Clear();
             if (m_BloomEffect != null)
