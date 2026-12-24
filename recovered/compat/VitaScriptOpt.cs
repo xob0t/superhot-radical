@@ -551,6 +551,7 @@ namespace SHCompat
             s_LastMeshMimicMgr = null;
             VitaPlayback.ClearTrackedRegistries(unloadedScene);
             VitaSpawnEffect.ClearForUnloadedScene(unloadedScene);
+            VitaPostFX.ReleaseAsciiGamePingPongRT();
         }
 
         public static void EnsurePiotrFlushDriver(Component replays)
@@ -5881,6 +5882,121 @@ namespace SHCompat
                 e.LastWriteZ = e.AccZ;
                 e.HasWritten = true;
                 s_CentralRotators[i] = e;
+            }
+        }
+
+        // --- Cross-platform AudioFade* null/destroyed Component NRE guards ---
+
+        public static void SafeAddAudioFadeOutAndDestroy(Component src)
+        {
+            if (src == null)
+                return;
+            GameObject go = src.gameObject;
+            if (go == null)
+                return;
+            go.AddComponent<AudioFadeOutAndDestroy>();
+        }
+
+        public static void SafeAddAudioFadeOutAndDestroyTime(Component src, float fadeoutTime)
+        {
+            if (src == null)
+                return;
+            GameObject go = src.gameObject;
+            if (go == null)
+                return;
+            AudioFadeOutAndDestroy f = go.AddComponent<AudioFadeOutAndDestroy>();
+            if (f != null)
+                f.fadeoutTime = fadeoutTime;
+        }
+
+        public static void SafeAddAudioFadeOutAndDestroyVolTime(Component src, float fadeOutVolume, float fadeoutTime)
+        {
+            if (src == null)
+                return;
+            GameObject go = src.gameObject;
+            if (go == null)
+                return;
+            AudioFadeOutAndDestroy f = go.AddComponent<AudioFadeOutAndDestroy>();
+            if (f != null)
+            {
+                f.fadeOutVolume = fadeOutVolume;
+                f.fadeoutTime = fadeoutTime;
+            }
+        }
+
+        public static void SafeAddAudioFadeOutTime(Component src, float fadeoutTime)
+        {
+            if (src == null)
+                return;
+            GameObject go = src.gameObject;
+            if (go == null)
+                return;
+            AudioFadeOut f = go.AddComponent<AudioFadeOut>();
+            if (f != null)
+                f.fadeoutTime = fadeoutTime;
+        }
+
+        public static void SafeAddAudioFadeOutVolTime(Component src, float fadeOutVolume, float fadeoutTime)
+        {
+            if (src == null)
+                return;
+            GameObject go = src.gameObject;
+            if (go == null)
+                return;
+            AudioFadeOut f = go.AddComponent<AudioFadeOut>();
+            if (f != null)
+            {
+                f.fadeOutVolume = fadeOutVolume;
+                f.fadeoutTime = fadeoutTime;
+            }
+        }
+
+        public static void SafeAddAudioFadeIn(Component src)
+        {
+            if (src == null)
+                return;
+            GameObject go = src.gameObject;
+            if (go == null)
+                return;
+            go.AddComponent<AudioFadeIn>();
+        }
+
+        public static void SafeAddAudioFadeInTime(Component src, float fadeinTime)
+        {
+            if (src == null)
+                return;
+            GameObject go = src.gameObject;
+            if (go == null)
+                return;
+            AudioFadeIn f = go.AddComponent<AudioFadeIn>();
+            if (f != null)
+                f.fadeinTime = fadeinTime;
+        }
+
+        public static void SafeAddAudioFadeInDesiredVolume(Component src, float desiredVolume)
+        {
+            if (src == null)
+                return;
+            GameObject go = src.gameObject;
+            if (go == null)
+                return;
+            AudioFadeIn f = go.AddComponent<AudioFadeIn>();
+            if (f != null)
+                f.desiredVolume = desiredVolume;
+        }
+
+        public static void SafeAddAudioFadeInVolTime(Component src, float desiredVolume, float fadeinTime)
+        {
+            if (src == null)
+                return;
+            GameObject go = src.gameObject;
+            if (go == null)
+                return;
+            AudioFadeIn f = go.AddComponent<AudioFadeIn>();
+            if (f != null)
+            {
+                f.desiredVolume = desiredVolume;
+                f.fadeinTime = fadeinTime;
             }
         }
     }

@@ -1503,6 +1503,113 @@ namespace SHCompat
                                 }
                             }
                         }
+                        else if (checkHifi && directFb)
+                        {
+                            // Zero-alloc HiFi fast path (e.g. AppAsciiGame): row-scoped diff with direct
+                            // Framebuffer array writes (no div/rem, no Framebuffer[x,y] proxy, no Pixel setters).
+                            for (int i = start; i < end; i++)
+                            {
+                                char dc = display[i];
+                                char bc = background[i];
+                                if (!hasContent && ((dc != ' ' && dc != '\0') || (bc != ' ' && bc != '\0')))
+                                    hasContent = true;
+
+                                char cc = color[i];
+                                char bgc = backgroundColor[i];
+                                Color? hc = hifiColors[i];
+                                char pdc = prevDisplay[i];
+                                char pcc = prevColor[i];
+                                char pbc = prevBg[i];
+                                char pbgc = prevBgColor[i];
+                                Color? phc = prevHifi[i];
+
+                                bool hifiEq = NullableColorEquals(hc, phc);
+                                if (dc == pdc && cc == pcc && bc == pbc && bgc == pbgc && hifiEq)
+                                    continue;
+
+                                anyChanged = true;
+                                prevDisplay[i] = dc;
+                                prevColor[i] = cc;
+                                prevBg[i] = bc;
+                                prevBgColor[i] = bgc;
+                                prevHifi[i] = hc;
+
+                                if (dc != (char)127 && pdc != (char)127)
+                                {
+                                    if (dc != pdc)
+                                    {
+                                        int dIdx = (int)dc;
+                                        if (dIdx < charsetLen)
+                                        {
+                                            fbChar[i] = dc;
+                                            Vector3 v = charset[dIdx];
+                                            fbCharCoords[i].r = v.x;
+                                            fbCharCoords[i].g = v.y;
+                                        }
+                                        else
+                                        {
+                                            fb[i % screenW, i / screenW].Char = dc;
+                                        }
+                                    }
+                                    if (!hifiEq || (!hc.HasValue && cc != pcc))
+                                    {
+                                        if (hc.HasValue)
+                                        {
+                                            fbCharColor[i] = hc.Value;
+                                        }
+                                        else
+                                        {
+                                            int fgIdx = (int)cc;
+                                            if (fgIdx > paletteLimit) fgIdx = paletteLimit;
+                                            fbCharColor[i] = palette[fgIdx];
+                                        }
+                                    }
+                                    if (bc != pbc)
+                                    {
+                                        int bIdx = (int)bc;
+                                        if (bIdx < charsetLen)
+                                        {
+                                            fbBgChar[i] = bc;
+                                            Vector3 bv = charset[bIdx];
+                                            fbCharCoords[i].b = bv.x;
+                                            fbCharCoords[i].a = bv.y;
+                                            fbBgCharCoords[i].r = bv.x;
+                                            fbBgCharCoords[i].g = bv.y;
+                                        }
+                                        else
+                                        {
+                                            fb[i % screenW, i / screenW].BGChar = bc;
+                                        }
+                                    }
+                                    if (bgc != pbgc)
+                                    {
+                                        int bgIdx = (int)bgc;
+                                        if (bgIdx > paletteLimit) bgIdx = paletteLimit;
+                                        fbBgCharColor[i] = palette[bgIdx];
+                                    }
+                                }
+                                else
+                                {
+                                    // CJK double-width second-half sentinel: delegate to Pixel setters.
+                                    AsciiText.Framebuffer.Pixel px = fb[i % screenW, i / screenW];
+                                    px.Char = dc;
+                                    if (hc.HasValue)
+                                    {
+                                        px.ForegroundColor = hc.Value;
+                                    }
+                                    else
+                                    {
+                                        int fgIdx = (int)cc;
+                                        if (fgIdx > paletteLimit) fgIdx = paletteLimit;
+                                        px.ForegroundColor = palette[fgIdx];
+                                    }
+                                    px.BGChar = bc;
+                                    int bgIdx = (int)bgc;
+                                    if (bgIdx > paletteLimit) bgIdx = paletteLimit;
+                                    px.BackgroundColor = palette[bgIdx];
+                                }
+                            }
+                        }
                         else
                         {
                             for (int i = start; i < end; i++)
@@ -1650,6 +1757,281 @@ namespace SHCompat
             return ca.r == cb.r && ca.g == cb.g && ca.b == cb.b && ca.a == cb.a;
         }
 
+        // --- AppAsciiGame.Redraw() Vita fast path (ping-pong RT + bulk GetPixels32 + direct SHGUI write) ---
+
+        static AppAsciiGame s_AsciiOwner;
+        static RenderTexture s_AsciiBaseRT;
+        static RenderTexture s_AsciiPingPongRT;
+        static int s_AsciiSceneHandle = int.MinValue;
+        static int s_AsciiFrameIndex;
+        static int s_AsciiLastUsedFrame = -1;
+        static float[] s_ByteToFloat;
+
+        public static void ReleaseAsciiGamePingPongRT()
+        {
+            if (s_AsciiPingPongRT != null)
+            {
+                if (RenderTexture.active == s_AsciiPingPongRT)
+                    RenderTexture.active = null;
+                s_AsciiPingPongRT.Release();
+                UnityEngine.Object.Destroy(s_AsciiPingPongRT);
+                s_AsciiPingPongRT = null;
+            }
+            s_AsciiOwner = null;
+            s_AsciiBaseRT = null;
+            s_AsciiSceneHandle = int.MinValue;
+            s_AsciiFrameIndex = 0;
+            s_AsciiLastUsedFrame = -1;
+        }
+
+        static float[] GetByteToFloatLut()
+        {
+            float[] lut = s_ByteToFloat;
+            if (lut == null)
+            {
+                lut = new float[256];
+                for (int i = 0; i < 256; i++)
+                    lut[i] = i / 255.0f;
+                s_ByteToFloat = lut;
+            }
+            return lut;
+        }
+
+        public static bool TryFastRedrawAsciiGame(
+            AppAsciiGame self,
+            RenderTexture asciiGameRT,
+            Texture2D tex,
+            string asciiChars,
+            string asciiColors,
+            int width,
+            int height,
+            int aa,
+            float overrideTextFade)
+        {
+            if (!Enabled())
+                return false;
+            if (self == null || asciiGameRT == null || tex == null ||
+                string.IsNullOrEmpty(asciiChars) || string.IsNullOrEmpty(asciiColors) ||
+                width <= 0 || height <= 0 || aa <= 0)
+                return false;
+
+            GlobalShaderValueControl gsvc = GlobalShaderValueControl.Instance;
+            if (gsvc == null || gsvc.GlobalMonitorTexture == null)
+                return false;
+
+            SHGUI gui = SHGUI.current;
+            if (gui == null || gui.display == null || gui.color == null || gui.hifiColors == null)
+                return false;
+
+            int resX = gui.resolutionX;
+            int resY = gui.resolutionY;
+            int gridLen = resX * resY;
+            if (resX <= 0 || resY <= 0 ||
+                gui.display.Length < gridLen || gui.color.Length < gridLen || gui.hifiColors.Length < gridLen)
+                return false;
+
+            VitaScriptOpt.EnsureSceneUnloadedHook();
+
+            int rtW = asciiGameRT.width;
+            int rtH = asciiGameRT.height;
+            int readW = 80 * aa;
+            int readH = 24 * aa;
+            int texW = tex.width;
+            int texH = tex.height;
+            if (rtW <= 0 || rtH <= 0 || texW <= 0 || texH <= 0 || readW > texW || readH > texH)
+                return false;
+
+            int sceneHandle = SceneManager.GetActiveScene().handle;
+            if (!object.ReferenceEquals(s_AsciiOwner, self) ||
+                !object.ReferenceEquals(s_AsciiBaseRT, asciiGameRT) ||
+                s_AsciiSceneHandle != sceneHandle ||
+                s_AsciiPingPongRT == null ||
+                s_AsciiPingPongRT.width != rtW ||
+                s_AsciiPingPongRT.height != rtH)
+            {
+                ReleaseAsciiGamePingPongRT();
+                RenderTexture ping = new RenderTexture(rtW, rtH, 0, asciiGameRT.format);
+                ping.name = "VitaAsciiGamePingPongRT";
+                ping.filterMode = asciiGameRT.filterMode;
+                ping.wrapMode = asciiGameRT.wrapMode;
+                ping.Create();
+                s_AsciiPingPongRT = ping;
+                s_AsciiOwner = self;
+                s_AsciiBaseRT = asciiGameRT;
+                s_AsciiSceneHandle = sceneHandle;
+                s_AsciiFrameIndex = 0;
+            }
+
+            RenderTexture monitorTex = gsvc.GlobalMonitorTexture;
+            Rect readRect = new Rect(0f, 0f, (float)readW, (float)readH);
+            if (s_AsciiFrameIndex == 0)
+            {
+                // Frame 0: blit and read asciiGameRT synchronously so frame 0 is never blank.
+                Graphics.Blit(monitorTex, asciiGameRT);
+                RenderTexture.active = asciiGameRT;
+                tex.ReadPixels(readRect, 0, 0);
+                RenderTexture.active = null;
+            }
+            else
+            {
+                // Frame N > 0: read previous frame's completed RT first (0 ms GPU wait),
+                // then queue frame N's blit into the companion ping-pong RT for frame N+1.
+                bool odd = (s_AsciiFrameIndex & 1) != 0;
+                RenderTexture readRT = odd ? asciiGameRT : s_AsciiPingPongRT;
+                RenderTexture writeRT = odd ? s_AsciiPingPongRT : asciiGameRT;
+                RenderTexture.active = readRT;
+                tex.ReadPixels(readRect, 0, 0);
+                Graphics.Blit(monitorTex, writeRT);
+                RenderTexture.active = null;
+            }
+            s_AsciiFrameIndex++;
+            s_AsciiLastUsedFrame = Time.frameCount;
+
+            // Intentionally skip tex.Apply(): tex is never sampled on GPU, only read on CPU.
+            Color32[] pixels = tex.GetPixels32();
+            if (pixels == null || pixels.Length < texW * texH)
+                return false;
+
+            float[] lut = GetByteToFloatLut();
+            float contrastMul = self.Contrast + 1f;
+            int charsLen = asciiChars.Length;
+            float charsLenF = (float)charsLen;
+            int maxCharIdx = charsLen - 1;
+            int maxColIdx = asciiColors.Length - 1;
+            string overrideText = self.overrideText;
+            bool hasOverrideText = !string.IsNullOrEmpty(overrideText);
+            int overrideLen = hasOverrideText ? overrideText.Length : 0;
+
+            char[] disp = gui.display;
+            char[] cols = gui.color;
+            Color?[] hifi = gui.hifiColors;
+
+            int maxTexX = texW - 1;
+            int maxTexY = texH - 1;
+            uint writtenRowsMask = 0u;
+            bool wroteAny = false;
+            int lastSx = 0;
+            int lastSy = 0;
+            Color lastColor = Color.black;
+
+            int xLoopStart = hasOverrideText ? 0 : (7 < width ? 7 : width);
+            int xLoopEnd = hasOverrideText ? width : (resX + 7 < width ? resX + 7 : width);
+
+            for (int y = height; y > 0; y--)
+            {
+                int sy = (height - y + height - 1) % height;
+                if (sy < 0 || sy >= resY)
+                    continue;
+
+                int py0 = y * aa;
+                int py1 = py0 + 1;
+                if (py0 < 0) py0 = 0;
+                else if (py0 > maxTexY) py0 = maxTexY;
+                if (py1 < 0) py1 = 0;
+                else if (py1 > maxTexY) py1 = maxTexY;
+
+                int rowTex0 = py0 * texW;
+                int rowTex1 = py1 * texW;
+                int rowBase = resX * sy;
+                int overrideIdx = y;
+                bool rowWrote = false;
+
+                for (int x = xLoopStart; x < xLoopEnd; x++)
+                {
+                    int sx = x - 7;
+                    bool inBounds = (sx >= 0 && sx < resX);
+
+                    if (hasOverrideText)
+                    {
+                        overrideIdx++;
+                        if (overrideIdx >= overrideLen)
+                            overrideIdx %= overrideLen;
+                        else if (overrideIdx < 0)
+                            overrideIdx = SHGUI.ProperMod(overrideIdx, overrideLen);
+                    }
+
+                    if (!inBounds)
+                    {
+                        if (hasOverrideText && overrideTextFade > 0f)
+                            VitaScriptOpt.FastRandom01();
+                        continue;
+                    }
+
+                    int px0 = x * aa;
+                    int px1 = px0 + 1;
+                    if (px0 < 0) px0 = 0;
+                    else if (px0 > maxTexX) px0 = maxTexX;
+                    if (px1 < 0) px1 = 0;
+                    else if (px1 > maxTexX) px1 = maxTexX;
+
+                    Color32 p0 = pixels[rowTex0 + px0];
+                    Color32 p1 = pixels[rowTex0 + px1];
+                    Color32 p2 = pixels[rowTex1 + px0];
+                    Color32 p3 = pixels[rowTex1 + px1];
+
+                    float r0 = lut[p0.r];
+                    float g0 = lut[p0.g];
+                    float b0 = lut[p0.b];
+                    float c0r = (r0 - 0.5f) * contrastMul + 0.5f;
+                    float c0g = (g0 - 0.5f) * contrastMul + 0.5f;
+                    float c0b = (b0 - 0.5f) * contrastMul + 0.5f;
+
+                    float a0 = (((r0 + g0 + b0) / 3f) - 0.5f) * contrastMul + 0.5f;
+                    float a1 = (((lut[p1.r] + lut[p1.g] + lut[p1.b]) / 3f) - 0.5f) * contrastMul + 0.5f;
+                    float a2 = (((lut[p2.r] + lut[p2.g] + lut[p2.b]) / 3f) - 0.5f) * contrastMul + 0.5f;
+                    float a3 = (((lut[p3.r] + lut[p3.g] + lut[p3.b]) / 3f) - 0.5f) * contrastMul + 0.5f;
+
+                    bool isRed = (c0r > c0g * 2.5f) && (c0r > c0b * 2.5f) && (c0r > 0.1f);
+
+                    float avgA = (a0 + a1 + a2 + a3) * 0.25f;
+                    int charIdx = (int)(charsLenF - avgA * charsLenF);
+                    if (charIdx < 0) charIdx = 0;
+                    else if (charIdx > maxCharIdx) charIdx = maxCharIdx;
+                    char ch = asciiChars[charIdx];
+
+                    int colIdx = charIdx;
+                    if (colIdx > maxColIdx) colIdx = maxColIdx;
+                    char colCh = isRed ? 'r' : asciiColors[colIdx];
+
+                    if (hasOverrideText && overrideTextFade > 0f && VitaScriptOpt.FastRandom01() < overrideTextFade)
+                    {
+                        char och = overrideText[overrideIdx];
+                        if (och != ' ')
+                            ch = och;
+                    }
+
+                    if (ch == '\r' || ch == '\t')
+                        ch = ' ';
+
+                    int cellIdx = rowBase + sx;
+                    disp[cellIdx] = ch;
+                    cols[cellIdx] = colCh;
+                    Color hifiCol = new Color(c0r, c0g, c0b, 1f);
+                    hifi[cellIdx] = hifiCol;
+
+                    lastSx = sx;
+                    lastSy = sy;
+                    lastColor = hifiCol;
+                    rowWrote = true;
+                    wroteAny = true;
+                }
+
+                if (rowWrote)
+                    writtenRowsMask |= (sy < 32) ? (1u << sy) : ~0u;
+            }
+
+            if (wroteAny)
+            {
+                s_DirtyRows |= writtenRowsMask;
+                s_HifiUsed = true;
+                s_BufferClean = false;
+                // Mark SHGUI.mDirtyFlags |= 2 once via stock SetHiFiColorFront (1 call vs 3,840).
+                gui.SetHiFiColorFront(lastColor, lastSx, lastSy);
+            }
+
+            return true;
+        }
+
         // --- Idle / dirty-gated UICamera, AsciiText, BlitSHGUI & dynamic vSync sync ---
 
         static void MarkUICamDirty(int frames)
@@ -1666,6 +2048,7 @@ namespace SHCompat
                 s_CachedSceneHandle = handle;
                 s_CachedSceneName = activeScene.name ?? "";
                 s_CachedSceneIsMenu = IsMenuSceneName(s_CachedSceneName);
+                ReleaseAsciiGamePingPongRT();
                 if (s_CustomProjFrame != Time.frameCount)
                 {
                     s_HasCustomProj = false;
@@ -1681,6 +2064,11 @@ namespace SHCompat
 
             Scene activeScene = SceneManager.GetActiveScene();
             UpdateCachedScene(activeScene);
+            if (s_AsciiPingPongRT != null && !CyberspaceFlowControl.IsInAsciiOverlay &&
+                s_AsciiLastUsedFrame >= 0 && (Time.frameCount - s_AsciiLastUsedFrame) > 2)
+            {
+                ReleaseAsciiGamePingPongRT();
+            }
             int sceneHandle = s_CachedSceneHandle;
             ApplyVitaVSync(sceneHandle, s_CachedSceneName, s_CachedSceneIsMenu);
             VitaScriptOpt.DisableNoControllerAnimators(sceneHandle);

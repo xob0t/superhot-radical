@@ -1070,6 +1070,108 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertLess(top_restore_idx, early_return_idx)
         self.assertLess(other_effects_idx, suppress_idx)
 
+    def test_cyberspace_ascii_perf_and_audio_fade_nre_guards(self):
+        pfx_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
+        opt_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+
+        # 1. AppAsciiGame.Redraw() IL hook + compat fast path (ping-pong RT, GetPixels32,
+        #    no tex.Apply(), no Mathf.Max/Min params float[] allocs, and RT cleanup on scene unload).
+        self.assertIn("sites += PatchAppAsciiGame(module, postFxType, changed, log, errors);", opt_pass)
+        patch_ascii = opt_pass.split("static int PatchAppAsciiGame(", 1)[1].split(
+            "\n    static bool IsSimpleFloatLoad(", 1
+        )[0]
+        for token in (
+            'module.GetType("AppAsciiGame")',
+            'VitaIl.Method(asciiGame, "Redraw", 2)',
+            '"GlobalMonitorTexture"',
+            '"System.Void SHGUIview::Redraw(System.Int32,System.Int32)"',
+            '"TryFastRedrawAsciiGame"',
+            "RetargetBranches(redraw.Body, blitStart, firstHook)",
+        ):
+            self.assertIn(token, patch_ascii)
+
+        fast_redraw = pfx_src.split("public static bool TryFastRedrawAsciiGame(", 1)[1].split(
+            "\n        // --- Idle / dirty-gated UICamera", 1
+        )[0]
+        fast_code = "\n".join(line.split("//", 1)[0] for line in fast_redraw.splitlines())
+        self.assertIn("if (!Enabled())", fast_code)
+        self.assertIn("VitaAsciiGamePingPongRT", fast_code)
+        self.assertIn("s_AsciiFrameIndex == 0", fast_code)
+        self.assertIn("tex.ReadPixels(readRect, 0, 0);", fast_code)
+        self.assertIn("tex.GetPixels32()", fast_code)
+        self.assertIn("gui.SetHiFiColorFront(lastColor, lastSx, lastSy);", fast_code)
+        self.assertIn("overrideText", fast_code)
+        self.assertNotIn("tex.Apply(", fast_code)
+        self.assertNotIn("tex.GetPixel(", fast_code)
+        self.assertNotIn("Mathf.Max(", fast_code)
+        self.assertNotIn("Mathf.Min(", fast_code)
+
+        # Ping-pong RT cleanup on scene unload, scene change, and idle exit from ASCII overlay.
+        release_fn = pfx_src.split("public static void ReleaseAsciiGamePingPongRT()", 1)[1].split(
+            "\n        static float[] GetByteToFloatLut()", 1
+        )[0]
+        self.assertIn("s_AsciiPingPongRT.Release();", release_fn)
+        self.assertIn("UnityEngine.Object.Destroy(s_AsciiPingPongRT);", release_fn)
+        self.assertIn("s_AsciiPingPongRT = null;", release_fn)
+
+        on_unload = opt_src.split("static void OnSceneUnloaded(Scene unloadedScene)", 1)[1].split(
+            "\n        public static void EnsurePiotrFlushDriver(", 1
+        )[0]
+        self.assertIn("VitaPostFX.ReleaseAsciiGamePingPongRT();", on_unload)
+        upd_scene = pfx_src.split("static void UpdateCachedScene(Scene activeScene)", 1)[1].split(
+            "\n        public static void OnLateUpdate()", 1
+        )[0]
+        self.assertIn("ReleaseAsciiGamePingPongRT();", upd_scene)
+
+        # 2. VitaPostFX.SyncOrSkipSHGUIPrint() directFb HiFi fast loop.
+        sync_fn = pfx_src.split("public static bool SyncOrSkipSHGUIPrint(", 1)[1].split(
+            "\n        static bool NullableColorEquals(", 1
+        )[0]
+        self.assertIn("else if (checkHifi && directFb)", sync_fn)
+        hifi_direct = sync_fn.split("else if (checkHifi && directFb)", 1)[1].split("\n                        else\n", 1)[0]
+        self.assertIn("NullableColorEquals(hc, phc)", hifi_direct)
+        self.assertIn("fbChar[i] = dc;", hifi_direct)
+        self.assertIn("fbCharColor[i] = hc.Value;", hifi_direct)
+        self.assertIn("fbCharColor[i] = palette[fgIdx];", hifi_direct)
+        self.assertIn("fbBgChar[i] = bc;", hifi_direct)
+        self.assertIn("fbBgCharColor[i] = palette[bgIdx];", hifi_direct)
+
+        # 3. Cross-platform AudioFade* null/destroyed Component NRE guards (full sibling sweep).
+        for helper in (
+            "SafeAddAudioFadeOutAndDestroy(Component src)",
+            "SafeAddAudioFadeOutAndDestroyTime(Component src, float fadeoutTime)",
+            "SafeAddAudioFadeOutAndDestroyVolTime(Component src, float fadeOutVolume, float fadeoutTime)",
+            "SafeAddAudioFadeOutTime(Component src, float fadeoutTime)",
+            "SafeAddAudioFadeOutVolTime(Component src, float fadeOutVolume, float fadeoutTime)",
+            "SafeAddAudioFadeIn(Component src)",
+            "SafeAddAudioFadeInTime(Component src, float fadeinTime)",
+            "SafeAddAudioFadeInDesiredVolume(Component src, float desiredVolume)",
+            "SafeAddAudioFadeInVolTime(Component src, float desiredVolume, float fadeinTime)",
+        ):
+            self.assertIn("public static void " + helper, opt_src)
+
+        nre_pass = opt_pass.split("static int PatchGameplayNreGuards(", 1)[1].split(
+            "\n    // =========================================================================\n    // 18. Wave 7", 1
+        )[0]
+        for token in (
+            '"AudioFadeOutAndDestroy"',
+            '"AudioFadeOut"',
+            '"AudioFadeIn"',
+            '"UnityEngine.GameObject UnityEngine.Component::get_gameObject()"',
+            "SafeAddAudioFadeOutAndDestroy",
+            "SafeAddAudioFadeOutAndDestroyTime",
+            "SafeAddAudioFadeOutAndDestroyVolTime",
+            "SafeAddAudioFadeOutTime",
+            "SafeAddAudioFadeOutVolTime",
+            "SafeAddAudioFadeIn",
+            "SafeAddAudioFadeInTime",
+            "SafeAddAudioFadeInDesiredVolume",
+            "SafeAddAudioFadeInVolTime",
+            "unguardedFadeOutAndDestroy > 0",
+        ):
+            self.assertIn(token, nre_pass)
+
 
 if __name__ == "__main__":
     unittest.main()
