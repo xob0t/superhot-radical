@@ -1,0 +1,45 @@
+// Cleanroom SUPERHOT/Overlay/Blur vertex program for PS Vita GXM.
+// Precomputes 5 non-dependent blur tap UVs from _BlurSize (0 dependent fetches on SGX543).
+#ifdef HAS_glstate_matrix_mvp
+uniform float4 glstate_matrix_mvp[4];
+#else
+uniform float4 unity_ObjectToWorld[4];
+uniform float4 unity_MatrixVP[4];
+#endif
+#ifdef HAS__BlurSize
+uniform float _BlurSize;
+#else
+#define _BlurSize 0.005
+#endif
+
+void main(float3 position : POSITION, float4 color : COLOR, float2 uv : TEXCOORD0,
+          out float4 o_position : POSITION,
+          out float2 o_uv0 : TEXCOORD0,
+          out float2 o_uv1 : TEXCOORD1,
+          out float2 o_uv2 : TEXCOORD2,
+          out float2 o_uv3 : TEXCOORD3,
+          out float2 o_uv4 : TEXCOORD4,
+          out float4 o_color : COLOR0) {
+#ifdef HAS_glstate_matrix_mvp
+    float4 c = glstate_matrix_mvp[0] * position.x;
+    c = glstate_matrix_mvp[1] * position.y + c;
+    c = glstate_matrix_mvp[2] * position.z + c;
+    o_position = c + glstate_matrix_mvp[3];
+#else
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    o_position = unity_MatrixVP[3] * w.w + c;
+#endif
+    float b = _BlurSize;
+    o_uv0 = uv;
+    o_uv1 = uv + float2(-0.70, -0.50) * b;
+    o_uv2 = uv + float2( 0.70, -0.50) * b;
+    o_uv3 = uv + float2(-0.50,  0.70) * b;
+    o_uv4 = uv + float2( 0.50,  0.70) * b;
+    o_color = color;
+}

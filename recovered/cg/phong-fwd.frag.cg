@@ -1,4 +1,6 @@
 // Cleanroom SUPERHOT/Phong ForwardBase FP16 fragment program for PS Vita GXM.
+// Matches stock _DiffusePower, _Contrast, _Brightness, _RampSize/_RampColor/_RampPower,
+// _ReflectionPower, and per-pixel linear distance + ground fog (0 dependent reads).
 uniform sampler2D _DiffuseTexture;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
@@ -11,20 +13,90 @@ uniform float4 _Color;
 #else
 #define _Color float4(1.0, 1.0, 1.0, 1.0)
 #endif
-#ifdef HAS__WorldSpaceLightPos0
-uniform float4 _WorldSpaceLightPos0;
+#ifdef HAS__DiffusePower
+uniform float _DiffusePower;
+#else
+#define _DiffusePower 1.0
 #endif
-#ifdef HAS__LightColor0
-uniform float4 _LightColor0;
+#ifdef HAS__Contrast
+uniform float _Contrast;
+#else
+#define _Contrast 0.0
+#endif
+#ifdef HAS__GlobalContrast
+uniform float _GlobalContrast;
+#else
+#define _GlobalContrast 0.0
+#endif
+#ifdef HAS__Brightness
+uniform float _Brightness;
+#else
+#define _Brightness 0.0
+#endif
+#ifdef HAS__GlobalBrightness
+uniform float _GlobalBrightness;
+#else
+#define _GlobalBrightness 0.0
+#endif
+#ifdef HAS__RampColor
+uniform float4 _RampColor;
+#else
+#define _RampColor float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__RampSize
+uniform float _RampSize;
+#else
+#define _RampSize 0.0
+#endif
+#ifdef HAS__RampPower
+uniform float _RampPower;
+#else
+#define _RampPower 0.0
+#endif
+#ifdef HAS__ReflectionPower
+uniform float _ReflectionPower;
+#else
+#define _ReflectionPower 0.0
+#endif
+#ifdef HAS__GlossValue
+uniform float _GlossValue;
+#else
+#define _GlossValue 0.5
+#endif
+#ifdef HAS__GlobalEmmisive
+uniform float4 _GlobalEmmisive;
+#endif
+#ifdef HAS__LocalFogColor
+uniform float4 _LocalFogColor;
+#endif
+#ifdef HAS__LocalGroundFogColor
+uniform float4 _LocalGroundFogColor;
 #endif
 
 half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
            float2 uv1 : TEXCOORD1,
 #endif
-           half4 wnormal : TEXCOORD2,
-           half4 sh : TEXCOORD4) : COLOR {
+           half4 wnormal_camdot : TEXCOORD2,
+           half4 hv_ndl : TEXCOORD3
+#if defined(HAS__LocalFogColor) || defined(HAS__LocalGroundFogColor)
+           , float4 fog_tp : TEXCOORD4
+#endif
+#ifndef LIGHTMAP_ON
+           , half4 vlit : TEXCOORD5
+#endif
+) : COLOR {
     half3 albedo = (half3)tex2D(_DiffuseTexture, uv0).rgb * (half3)_Color.rgb;
+    half contrast = (half)(_Contrast + _GlobalContrast + 1.0);
+    albedo = (albedo - half3(0.5, 0.5, 0.5)) * contrast + half3(0.5, 0.5, 0.5)
+           + (half)(_Brightness + _GlobalBrightness);
+
+    half ramp_k = (_RampSize > 1e-4) ? saturate(half(1.0) - wnormal_camdot.w / (half)max(_RampSize, 1e-4)) : half(0.0);
+    half3 ramp = saturate((half3)_RampColor.rgb * (ramp_k * (half)_RampPower));
+    half diff_pow = (half)_DiffusePower;
+    half refl_pow = (half)_ReflectionPower;
+    half3 surface = max(albedo * diff_pow + ramp + half3(0.5, 0.5, 0.5) * refl_pow, half3(0.0, 0.0, 0.0));
+
 #ifdef LIGHTMAP_ON
     half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
 #ifdef HAS_unity_Lightmap_HDR
@@ -32,23 +104,29 @@ half4 main(float2 uv0 : TEXCOORD0,
 #else
     half lm_hdr = half(5.0);
 #endif
-    half3 lit = (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.08, 0.08, 0.09);
+    half3 shade = (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.08, 0.08, 0.09);
 #else
-    half3 n = wnormal.xyz;
-#ifdef HAS__WorldSpaceLightPos0
-    half3 ldir = normalize((half3)_WorldSpaceLightPos0.xyz);
-#else
-    const half3 ldir = half3(0.32, 0.85, 0.42);
+    half3 shade = vlit.xyz;
 #endif
-#ifdef HAS__LightColor0
-    half3 lcol = (half3)_LightColor0.rgb;
-#else
-    const half3 lcol = half3(0.8, 0.8, 0.8);
+
+    half ndh = saturate(dot(wnormal_camdot.xyz, hv_ndl.xyz));
+    half s2 = ndh * ndh;
+    half s4 = s2 * s2;
+    half spec_s = (s4 * s4) * (saturate((half)_GlossValue) * saturate(diff_pow + refl_pow) * half(0.25));
+    half3 col = surface * shade + half3(spec_s, spec_s, spec_s);
+
+#ifdef HAS__LocalFogColor
+    half ft = saturate((half)fog_tp.x);
+    half fcurve = saturate(ft * (half(2.5) - half(1.5) * ft));
+    half fw = saturate(fcurve * (half)fog_tp.y);
+    col = lerp(col, (half3)_LocalFogColor.rgb, fw);
 #endif
-    half ndl = saturate(dot(n, ldir));
-    half hemi = n.y * half(0.5) + half(0.5);
-    half3 amb = half3(0.42, 0.43, 0.45) + half3(0.33, 0.33, 0.33) * hemi;
-    half3 lit = lcol * ndl + max(sh.xyz, amb);
+#ifdef HAS__LocalGroundFogColor
+    half gfw = saturate((half)fog_tp.z);
+    col = lerp(col, (half3)_LocalGroundFogColor.rgb, gfw);
 #endif
-    return half4(saturate(albedo * lit), half(0.0));
+#ifdef HAS__GlobalEmmisive
+    col += (half3)_GlobalEmmisive.rgb;
+#endif
+    return half4(saturate(col), half(0.0));
 }

@@ -5,6 +5,7 @@
 // sunlit planes reach pure 1.0 white), concave cyan distance fog, and optional ground fog.
 uniform sampler2D _MainTex;
 uniform sampler2D _SeamTex;
+uniform sampler2D _GlobalCodeTexture;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
 #ifdef HAS_unity_Lightmap_HDR
@@ -26,16 +27,32 @@ uniform float _ColorSwap;
 #ifdef HAS__ColorSwapFlag
 uniform float _ColorSwapFlag;
 #endif
+#ifdef HAS__HoverAvailable
+uniform float _HoverAvailable;
+#else
+#define _HoverAvailable 0.0
+#endif
+#ifdef HAS__Hover
+uniform float _Hover;
+#else
+#define _Hover 0.0
+#endif
 
 half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
            float2 uv1 : TEXCOORD1,
            half4 lm_scale_red : TEXCOORD2,
-           half4 amb_scaled : TEXCOORD3,
+           half4 amb_scaled : TEXCOORD3
 #else
-           half4 vlit_scaled : TEXCOORD2,
+           half4 vlit_scaled : TEXCOORD2
 #endif
-           float4 fog_tp : TEXCOORD4) : COLOR {
+#if defined(HAS__LocalFogColor) || defined(HAS__LocalGroundFogColor) || (defined(HAS__ColorSwap) && defined(HAS__ColorSwapFlag))
+           , float4 fog_tp : TEXCOORD4
+#endif
+#if defined(HAS__HoverAvailable) || defined(HAS__Hover)
+           , float2 uv_code : TEXCOORD5
+#endif
+) : COLOR {
     half3 c_tex = (half3)tex2D(_MainTex, uv0).rgb * (half3)tex2D(_SeamTex, uv0).rgb;
 #ifdef LIGHTMAP_ON
     half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
@@ -87,5 +104,18 @@ half4 main(float2 uv0 : TEXCOORD0,
     col = lerp(col, (half3)_LocalGroundFogColor.rgb, gfw);
     bloom_a *= (half(1.0) - gfw);
 #endif
-    return half4(col, bloom_a);
+    // Secret-terminal scrolling code overlay (_HoverAvailable / _Hover): coherent uniform guard
+    // incurs 0 texture fetches on normal walls, and VS-precomputed uv_code keeps dep=0 when active.
+#if defined(HAS__HoverAvailable) || defined(HAS__Hover)
+    half h_avail = (half)_HoverAvailable;
+    half h_act = saturate((half)_Hover);
+    if (h_avail + h_act > half(0.001)) {
+        half3 code = (half3)tex2D(_GlobalCodeTexture, uv_code).rgb;
+        col += code * h_avail;
+        half3 hover_red = half3(code.r * half(2.0), half(0.0), half(0.0));
+        col = lerp(col, hover_red, h_act);
+        bloom_a = max(bloom_a, saturate(code.r * h_act * half(1.5)));
+    }
+#endif
+    return half4(saturate(col), bloom_a);
 }

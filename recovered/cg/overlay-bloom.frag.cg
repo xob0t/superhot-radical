@@ -1,0 +1,47 @@
+// Cleanroom SUPERHOT/Overlay/Bloom 5-tap FP16 fragment program for PS Vita GXM.
+// Lean 5-tap non-dependent bloom (dep=0 on SGX543) honoring _MainColor, _Luminance,
+// _MiddleGrey, and _WhiteCutoff (with _Distance precomputed into VS tap offsets).
+uniform sampler2D _MainTex;
+#ifdef HAS__MainColor
+uniform float4 _MainColor;
+#else
+#define _MainColor float4(1.0, 1.0, 1.0, 0.5)
+#endif
+#ifdef HAS__Luminance
+uniform float _Luminance;
+#else
+#define _Luminance 0.05
+#endif
+#ifdef HAS__MiddleGrey
+uniform float _MiddleGrey;
+#else
+#define _MiddleGrey 0.1
+#endif
+#ifdef HAS__WhiteCutoff
+uniform float _WhiteCutoff;
+#else
+#define _WhiteCutoff 0.4
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+           float2 uv1 : TEXCOORD1,
+           float2 uv2 : TEXCOORD2,
+           float2 uv3 : TEXCOORD3,
+           float2 uv4 : TEXCOORD4,
+           half4 color : COLOR0) : COLOR {
+    half4 base = (half4)tex2D(_MainTex, uv0);
+    half4 s = (half4)tex2D(_MainTex, uv1)
+            + (half4)tex2D(_MainTex, uv2)
+            + (half4)tex2D(_MainTex, uv3)
+            + (half4)tex2D(_MainTex, uv4)
+            + half4(1.2, 1.2, 1.2, 1.2);
+
+    half exp_s = (half)min(max(_MiddleGrey, 0.0) / max(_Luminance + 0.001, 1e-4), 100.0);
+    half inv_wc2 = (half)min(1.0 / max(_WhiteCutoff * _WhiteCutoff, 1e-4), 100.0);
+    half4 t = min(s * (exp_s * half(0.33333334)), half4(64.0, 64.0, 64.0, 64.0));
+    half4 t2 = min(t * inv_wc2, half4(256.0, 256.0, 256.0, 256.0));
+    half4 b = max(t * (half4(1.0, 1.0, 1.0, 1.0) + t2) - half4(5.0, 5.0, 5.0, 5.0),
+                  half4(0.0, 0.0, 0.0, 0.0));
+    half4 bloom = b / (b + half4(10.0, 10.0, 10.0, 10.0));
+    return (base + bloom) * (half4)_MainColor * color;
+}

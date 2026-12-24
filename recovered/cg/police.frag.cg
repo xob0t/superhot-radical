@@ -1,0 +1,20 @@
+// Cleanroom XULM/Self illumin + diffuse + NOFOG + POLICE fragment program for PS Vita GXM.
+// Matches stock DXBC rotating world-space white siren strobe + strong HDR bloom alpha.
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#endif
+#ifdef HAS__Time
+uniform float4 _Time;
+#else
+#define _Time float4(0.0, 0.0, 0.0, 0.0)
+#endif
+
+half4 main(float2 wphase : TEXCOORD0) : COLOR {
+    half strobe = (half)(min(abs(sin(wphase.x + _Time.y * 30.0) * 2.0), 1.0) * 1.7);
+    half3 col = (half3)_Color.rgb * half(1.2) + half3(strobe, strobe, strobe);
+    half max_c = max(col.r, max(col.g, col.b));
+    half bloom_a = saturate((max_c - half(0.45)) * half(1.25));
+    return half4(saturate(col), bloom_a);
+}

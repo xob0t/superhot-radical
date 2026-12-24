@@ -2,9 +2,7 @@
 // (XULM/postprocess/postReplayEffect): optional mosaic pixelation, grayscale gradient map,
 // red enemy isolation boost, and global strength blend.
 uniform sampler2D _MainTex;
-#ifdef HAS__GradientMap
 uniform sampler2D _GradientMap;
-#endif
 #ifdef HAS__FactorX
 uniform float _FactorX;
 #else
@@ -63,14 +61,12 @@ half4 main(float2 uv : TEXCOORD0) : COLOR {
 
     half enemy_red = saturate(col.r - half(0.5) * (col.g + col.b)) * (half)_EnemyRedPower;
     half3 mapped = col.rgb;
-#ifdef HAS__GradientMap
     half grad_pow = (half)saturate(_GradientMapPower);
     if (grad_pow > half(0.001)) {
         float avg = saturate((float)(col.r + col.g + col.b) * 0.3333);
         half3 grad = (half3)tex2D(_GradientMap, float2(avg, 0.5)).rgb;
         mapped = lerp(mapped, grad, grad_pow);
     }
-#endif
 
     half rpow = (half)max(_RedPower, 0.0);
     float r_base = max((float)mapped.r + (float)enemy_red * 3.0, 1e-4);

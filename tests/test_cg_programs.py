@@ -42,8 +42,6 @@ ZERO_ALPHA_VERIFIED_PASS_ALLOWLIST = frozenset({
     ("SUPERHOT/Phong", 0),
     ("SUPERHOT/Phong", 1),
     ("SUPERHOT/Phong", 3),
-    ("XULM/Monitor screen (from custom texture)", 0),
-    ("XULM/Monitor screen (from custom texture)", 3),
     ("Legacy Shaders/Diffuse", 3),
     ("Legacy Shaders/Transparent/Cutout/Diffuse", 0),
     ("Legacy Shaders/Transparent/Cutout/Diffuse", 1),
@@ -228,6 +226,14 @@ class CgProgramsTests(unittest.TestCase):
                 self.assertNotIn("samplerCUBE", code, f"{name}:{lineno}: GXM does not support samplerCUBE")
                 self.assertNotIn("texCUBE", code, f"{name}:{lineno}: GXM does not support texCUBE")
             self.assertEqual(depth, 0, f"{name}: unclosed #if block (depth={depth})")
+            # cg_defines() only emits HAS_* for constant-buffer uniforms, never for sampler2D textures.
+            for m in re.finditer(r"^\s*uniform\s+sampler2D\s+(\w+)\s*;", text, re.M):
+                tex_name = m.group(1)
+                self.assertNotRegex(
+                    text,
+                    rf"\bHAS_{re.escape(tex_name)}\b",
+                    f"{name}: sampler2D {tex_name} must not be guarded by HAS_{tex_name}",
+                )
 
     def test_typogenic_smoothness_scales_the_sdf_pixel_width(self):
         # At smoothness 0.85 an absolute half-width leaves ~11% opacity even
@@ -323,8 +329,11 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("_SuperSpecularPower", crystal)
         # The held weapon approximates its gradient per vertex. Sampling a ramp
         # after computing illumination would introduce a dependent texture read.
+        # crystal-final.frag.cg keeps 1 unconditional non-dependent _MainTex fetch;
+        # _GradientMap and _GlobalGlitchMap are behind coherent per-material uniform guards
+        # (0 extra fetches on standard red enemies).
         for name, reads in (("black-crystal.frag.cg", 0), ("fov-indep-lit.vert.cg", 0),
-                            ("crystal-final.frag.cg", 1)):
+                            ("crystal-final.frag.cg", 3)):
             text = (CG_DIR / name).read_text(encoding="utf-8")
             code = "\n".join(line.split("//", 1)[0] for line in text.splitlines())
             self.assertEqual(len(re.findall(r"\btex\w*\s*\(", code)), reads, name)
@@ -420,6 +429,8 @@ class CgProgramsTests(unittest.TestCase):
         for name in (
             "crystal-final.frag.cg",
             "emissive.frag.cg",
+            "monitor-screen.frag.cg",
+            "police.frag.cg",
             "skybox-emissive.frag.cg",
             "skybox-procedural.frag.cg",
             "particle-crystal-final.frag.cg",
@@ -456,8 +467,8 @@ class CgProgramsTests(unittest.TestCase):
         glitch_fs = (CG_DIR / "post-displacement-glitch.frag.cg").read_text(encoding="utf-8")
         for sym in ("_DisplacementMap", "_DisplacementPower", "_Power", "saturate(uv + off)"):
             self.assertIn(sym, glitch_fs)
-        red_fs = (CG_DIR / "post-red-effect.frag.cg").read_text(encoding="utf-8")
-        self.assertIn("half(0.85)", red_fs)
+        self.assertFalse((CG_DIR / "post-red-effect.frag.cg").exists(),
+                         "obsolete post-red-effect.frag.cg must be deleted")
         typo_fs = (CG_DIR / "typogenic-font.frag.cg").read_text(encoding="utf-8")
         self.assertIn("title_w", typo_fs)
         self.assertIn("halo_a", typo_fs)
@@ -542,6 +553,125 @@ class CgProgramsTests(unittest.TestCase):
         for sym in ("_MainTex", "_GradientMap", "_GradientMapPower", "_FactorX", "_FactorY",
                     "_RedPower", "_EnemyRedPower", "_GlobalPower"):
             self.assertIn(sym, src)
+        self.assertNotRegex(src, r"\bHAS__GradientMap\b", "sampler2D uniforms never get HAS_* defines")
+
+    def test_vita_shader_parity_contracts(self):
+        entries, _files = _parse_manifest(MANIFEST)
+        by_sp = {(sh, pa): (vs, fs, bl) for sh, pa, _kws, vs, fs, bl in entries}
+
+        # Batch 1: Post-process replacements & SH/Text Shader.
+        self.assertEqual(by_sp[("XULM/postprocess/redPunchEffect", 0)][1], "post-red-punch.frag.cg")
+        self.assertEqual(by_sp[("XULM/postprocess/redEnding", 0)][1], "post-red-punch.frag.cg")
+        self.assertEqual(by_sp[("XULM/postprocess/RealRedEnding", 0)][1], "post-real-red-ending.frag.cg")
+        self.assertEqual(by_sp[("XULM/postprocess/postDywanyEffect", 0)][1], "post-dywany.frag.cg")
+
+        rp = (CG_DIR / "post-red-punch.frag.cg").read_text(encoding="utf-8")
+        for sym in ("_MainTex", "_GradientMap", "_FactorX", "_FactorY", "_GlobalScreenWidth",
+                    "_GlobalScreenHeight", "_GradientMapPower", "_RedPower", "_EnemyRedPower", "_Power"):
+            self.assertIn(sym, rp)
+        rre = (CG_DIR / "post-real-red-ending.frag.cg").read_text(encoding="utf-8")
+        for sym in ("_MainTex", "_CrystalMask", "_VignetteMask", "_GlobalGlitchMap",
+                    "_GlobalUnscaledTime", "_Power"):
+            self.assertIn(sym, rre)
+        dyw = (CG_DIR / "post-dywany.frag.cg").read_text(encoding="utf-8")
+        for sym in ("_MainTex", "_GradientMap", "_GradientMapPower", "_GlobalPower", "HAS_color"):
+            self.assertIn(sym, dyw)
+        mi = (CG_DIR / "post-menu-image.frag.cg").read_text(encoding="utf-8")
+        mi_code = "\n".join(l.split("//", 1)[0] for l in mi.splitlines())
+        for sym in ("0.666666687", "0.75", "_FishEyeIntensityX", "_FishEyeIntensityY",
+                    "0.15625", "1.0 - (warped.y - _EndY)", "saturate(inside * power)"):
+            self.assertIn(sym, mi_code)
+        self.assertNotIn("img.a", mi_code)
+        sht = (CG_DIR / "sh-text.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("half4(color.rgb * a, color.a)", sht)
+
+        # Batch 2: SUPERHOT/Phong, Generic Crystal, Concrete secret-terminal hover.
+        self.assertEqual(by_sp[("SUPERHOT/Phong", 0)][:2], ("phong-fwd.vert.cg", "phong-fwd.frag.cg"))
+        self.assertEqual(by_sp[("SUPERHOT/Phong", 3)][:2], ("phong-final.vert.cg", "phong-final.frag.cg"))
+        for name in ("phong-final.frag.cg", "phong-fwd.frag.cg"):
+            src = (CG_DIR / name).read_text(encoding="utf-8")
+            for sym in ("_DiffusePower", "_Contrast", "_Brightness", "_RampSize", "_RampColor",
+                        "_RampPower", "_ReflectionPower", "_LocalFogColor", "_LocalGroundFogColor"):
+                self.assertIn(sym, src, f"{name} missing {sym}")
+        for name in ("phong-final.vert.cg", "phong-fwd.vert.cg"):
+            src = (CG_DIR / name).read_text(encoding="utf-8")
+            for sym in ("_CameraForward", "_LocalShowFog", "_LocalShowGroundFog", "_LocalGroundFogZero"):
+                self.assertIn(sym, src, f"{name} missing {sym}")
+
+        crys_fs = (CG_DIR / "crystal-final.frag.cg").read_text(encoding="utf-8")
+        for sym in ("_GradientMap", "_UseGradientMap", "_GlobalGlitchMap", "_GlobalRedvisionPassPower",
+                    "_IsEnemy", "_BlackFocus", "_HotswitchFocus", "_GlobalUnscaledTime"):
+            self.assertIn(sym, crys_fs)
+        for name in ("crystal-final.vert.cg", "fov-indep-final.vert.cg"):
+            src = (CG_DIR / name).read_text(encoding="utf-8")
+            for sym in ("_LocalShowGroundFog", "_LocalGroundFogZero", "_LocalGroundFogScale", "_LocalGroundFogColor"):
+                self.assertIn(sym, src, f"{name} missing {sym}")
+
+        conc_vs = (CG_DIR / "concrete-final.vert.cg").read_text(encoding="utf-8")
+        conc_fs = (CG_DIR / "concrete-final.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("_DetailTexStub_ST", conc_vs)
+        self.assertIn("o_uv_code", conc_vs)
+        for sym in ("_GlobalCodeTexture", "_HoverAvailable", "_Hover", "if (h_avail + h_act > half(0.001))"):
+            self.assertIn(sym, conc_fs)
+
+        # Batch 3: Police, Monitor screen, Dogball simple, Overlay Blur/Bloom, Katana Trail, Emissive, ProBuilder Diffuse.
+        for pa in (0, 3):
+            self.assertEqual(by_sp[("XULM/Self illumin + diffuse + NOFOG + POLICE", pa)][:2],
+                             ("police.vert.cg", "police.frag.cg"))
+            self.assertEqual(by_sp[("XULM/Monitor screen (from custom texture)", pa)][:2],
+                             ("monitor-screen.vert.cg", "monitor-screen.frag.cg"))
+        pol_fs = (CG_DIR / "police.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("_Time.y * 30.0", pol_fs)
+        self.assertIn("bloom_a", pol_fs)
+
+        mon_vs = (CG_DIR / "monitor-screen.vert.cg").read_text(encoding="utf-8")
+        mon_fs = (CG_DIR / "monitor-screen.frag.cg").read_text(encoding="utf-8")
+        for sym in ("0.1323", "w.y * 7.0 + w.z * 1.3", "_LocalShowFog", "_LocalShowGroundFog"):
+            self.assertIn(sym, mon_vs)
+        for sym in ("_GlobalScaledTime", "_TimeOffset", "_PositionOffset", "_GlobalUnscaledTime",
+                    "_LocalFogColor", "_LocalGroundFogColor", "bloom_a"):
+            self.assertIn(sym, mon_fs)
+
+        for pa in (0, 3):
+            self.assertEqual(by_sp[("XULM/Dogball - simple 0.1", pa)][:2],
+                             ("dogball-simple.vert.cg", "dogball-simple.frag.cg"))
+        db_vs = (CG_DIR / "dogball-simple.vert.cg").read_text(encoding="utf-8")
+        db_fs = (CG_DIR / "dogball-simple.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("_ProjectionParams", db_vs)
+        self.assertLess(db_fs.index("tex2D(_NoiseTex"), db_fs.index("clip("),
+                        "dogball-simple.frag.cg must fetch _NoiseTex before clip() for dep=0")
+
+        self.assertEqual(by_sp[("SUPERHOT/Overlay/Blur", 0)][:2], ("overlay-blur.vert.cg", "overlay-blur.frag.cg"))
+        self.assertEqual(by_sp[("SUPERHOT/Overlay/Bloom", 0)][:2], ("overlay-bloom.vert.cg", "overlay-bloom.frag.cg"))
+        for name in ("overlay-blur.frag.cg", "overlay-bloom.frag.cg"):
+            code = "\n".join(l.split("//", 1)[0] for l in (CG_DIR / name).read_text(encoding="utf-8").splitlines())
+            self.assertEqual(len(re.findall(r"\btex2D\s*\(", code)), 5, name)
+            self.assertIn("TEXCOORD4", code, name)
+
+        for sh in ("SUPERHOT/Transparency/Katana Trail (first pass)",
+                   "SUPERHOT/Transparency/Katana Trail (second pass)"):
+            self.assertEqual(by_sp[(sh, 2)][:2], ("katana-trail.vert.cg", "katana-trail.frag.cg"))
+        kt_vs = (CG_DIR / "katana-trail.vert.cg").read_text(encoding="utf-8")
+        kt_fs = (CG_DIR / "katana-trail.frag.cg").read_text(encoding="utf-8")
+        for sym in ("_ParentA", "_ParentB"):
+            self.assertIn(sym, kt_vs)
+        for sym in ("_Circumradius", "_Distance", "col.a * half(2.0)"):
+            self.assertIn(sym, kt_fs)
+
+        em_vs = (CG_DIR / "emissive.vert.cg").read_text(encoding="utf-8")
+        em_fs = (CG_DIR / "emissive.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("_LocalShowGroundFog", em_vs)
+        self.assertIn("_LocalGroundFogColor", em_fs)
+        self.assertIn("_GlobalRedvisionPassPower", em_fs)
+
+        self.assertEqual(by_sp[("ProBuilder/Diffuse Vertex Color", 0)][:2],
+                         ("probuilder-diffuse.vert.cg", "probuilder-diffuse-fwd.frag.cg"))
+        self.assertEqual(by_sp[("ProBuilder/Diffuse Vertex Color", 3)][:2],
+                         ("probuilder-diffuse.vert.cg", "probuilder-diffuse-final.frag.cg"))
+        for name in ("probuilder-diffuse-final.frag.cg", "probuilder-diffuse-fwd.frag.cg"):
+            src = (CG_DIR / name).read_text(encoding="utf-8")
+            self.assertIn("_LocalFogColor", src)
+            self.assertIn("_LocalGroundFogColor", src)
 
     def test_post_static_and_mosaic_static_match_stock_ripple_and_mosaic_contracts(self):
         entries, _files = _parse_manifest(MANIFEST)

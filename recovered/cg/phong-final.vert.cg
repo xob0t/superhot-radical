@@ -1,6 +1,7 @@
 // Cleanroom SUPERHOT/Phong single-pass PrePassFinal vertex program for PS Vita GXM.
-// Splits main/lightmap UVs into TEXCOORD0/TEXCOORD1 (0 dependent reads), precomputes unit view
-// and half vectors + non-lightmapped lighting per vertex, and aligns all outputs as float2/float4.
+// Splits main/lightmap UVs into TEXCOORD0/TEXCOORD1 (0 dependent reads), precomputes unit
+// normal, camera-ramp dot product, half vector, linear fog depth + ground fog weight, and
+// non-lightmapped lighting per vertex, aligning all outputs as float2/float4.
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
@@ -29,9 +30,16 @@ uniform float4 unity_SHBb;
 #ifdef HAS_unity_SHC
 uniform float4 unity_SHC;
 #endif
-// Present on 100% of SUPERHOT/Phong pass 3 PS variants (via VS reflection or GXM CrossUniform).
+// Fragment-stage uniforms (bound from VS reflection when present, otherwise via GXM CrossUniform).
 uniform float3 _WorldSpaceCameraPos;
 uniform float4 _WorldSpaceLightPos0;
+uniform float3 _CameraForward;
+uniform float _LocalShowFog;
+uniform float _LocalFogScale;
+uniform float _LocalFogPower;
+uniform float _LocalShowGroundFog;
+uniform float _LocalGroundFogZero;
+uniform float _LocalGroundFogScale;
 #ifndef LIGHTMAP_ON
 uniform float4 _LightColor0;
 #endif
@@ -41,9 +49,9 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
           out float4 o_position : POSITION,
           out float2 o_uv0 : TEXCOORD0,
           out float2 o_uv1 : TEXCOORD1,
-          out float4 o_wnormal_ndl : TEXCOORD2,
-          out float4 o_v : TEXCOORD3,
-          out float4 o_hv : TEXCOORD4,
+          out float4 o_wnormal_camdot : TEXCOORD2,
+          out float4 o_hv_ndl : TEXCOORD3,
+          out float4 o_fog_tp : TEXCOORD4,
           out float4 o_vlit : TEXCOORD5) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
@@ -91,9 +99,19 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
     hv *= rsqrt(max(dot(hv, hv), 1e-12));
     float ndl = saturate(dot(wn, ldir));
 
-    o_wnormal_ndl = float4(wn, 0.84 + 0.28 * ndl);
-    o_v = float4(v, 0.0);
-    o_hv = float4(hv, 0.0);
+    float cf2 = dot(_CameraForward, _CameraForward);
+    float3 cam_dir = (cf2 > 1e-6) ? (_CameraForward * rsqrt(cf2)) : v;
+    float cam_dot = dot(cam_dir, wn);
+
+    float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
+    float fog_z = c.w / max(_LocalFogScale, 1e-3);
+    float fog_pow = max(_LocalFogPower, 0.0) * show_fog;
+    float show_gf = saturate(abs(_LocalShowGroundFog) * 1000.0);
+    float gf_w = saturate((_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3)) * show_gf;
+
+    o_wnormal_camdot = float4(wn, cam_dot);
+    o_hv_ndl = float4(hv, 0.84 + 0.28 * ndl);
+    o_fog_tp = float4(fog_z, fog_pow, gf_w, 0.0);
 
 #ifdef LIGHTMAP_ON
     o_vlit = float4(0.0, 0.0, 0.0, 0.0);

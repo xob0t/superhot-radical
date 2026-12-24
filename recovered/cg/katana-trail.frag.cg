@@ -1,13 +1,24 @@
 // Cleanroom SUPERHOT/Transparency/Katana Trail fragment program for PS Vita GXM (no GrabPass).
+// Matches stock elliptical distance alpha fade: saturate(1 - (dA + dB - _Circumradius) / _Distance) * (2 * _Color.a).
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
 #define _Color float4(1.0, 0.2, 0.2, 0.45)
 #endif
+#ifdef HAS__Circumradius
+uniform float _Circumradius;
+#else
+#define _Circumradius 0.5
+#endif
+#ifdef HAS__Distance
+uniform float _Distance;
+#else
+#define _Distance 2.0
+#endif
 
-half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
-    half edge = (half)saturate(1.0 - abs(uv.y * 2.0 - 1.0));
+half4 main(float2 dist_ab : TEXCOORD0, half4 color : COLOR0) : COLOR {
+    half fade = saturate(half(1.0) - (half)((dist_ab.x + dist_ab.y - _Circumradius) / max(_Distance, 1e-4)));
     half4 col = (half4)_Color * color;
-    col.a *= edge * half(0.65);
+    col.a = saturate(fade * (col.a * half(2.0)));
     return col;
 }

@@ -1,5 +1,6 @@
-// Cleanroom XULM/Emissive, Fallback Emission & Police beacon fragment program for PS Vita GXM.
-// Respects per-material _UseFog + scene _LocalFogColor so distant emissive lanterns blend into fog.
+// Cleanroom XULM/Emissive & Fallback Emission fragment program for PS Vita GXM.
+// Respects per-material _UseFog + scene _LocalFogColor / _LocalGroundFogColor and
+// _GlobalRedvisionPassPower crimson shift.
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
@@ -10,8 +11,11 @@ uniform float _HDRscale;
 #else
 #define _HDRscale 1.0
 #endif
-#ifdef HAS__Time
-uniform float4 _Time;
+#ifdef HAS__GlobalRegularPassPower
+uniform float _GlobalRegularPassPower;
+#endif
+#ifdef HAS__GlobalRedvisionPassPower
+uniform float _GlobalRedvisionPassPower;
 #endif
 #ifdef HAS__UseFog
 uniform float _UseFog;
@@ -28,25 +32,39 @@ uniform float _LocalFogScale;
 #ifdef HAS__LocalFogPower
 uniform float _LocalFogPower;
 #endif
+#ifdef HAS__LocalGroundFogColor
+uniform float4 _LocalGroundFogColor;
+#endif
 
-half4 main(float2 depth : TEXCOORD0) : COLOR {
+half4 main(
+#if defined(HAS__UseFog) && defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor) && defined(HAS__LocalFogScale) && defined(HAS__LocalFogPower)
+           float2 depth : TEXCOORD0
+#endif
+) : COLOR {
     half scale = max((half)_HDRscale, half(1.0));
-#if defined(HAS__Time) && !defined(HAS__HDRscale)
-    half pulse = (half)(0.75 + 0.25 * sin(_Time.y * 8.0));
-    half3 col = (half3)_Color.rgb * pulse;
-#else
     half3 col = (half3)_Color.rgb * scale;
+#ifdef HAS__GlobalRegularPassPower
+    col *= (half)_GlobalRegularPassPower;
+#endif
+#ifdef HAS__GlobalRedvisionPassPower
+    col += half3(0.6, 0.05, 0.1) * (half)_GlobalRedvisionPassPower;
 #endif
     // Pack full bloom_a = 1.0 for lit emissive lamps, neons, and beacons (0.0 for dark emissives).
     half em_luma = max(col.r, max(col.g, col.b));
     half bloom_a = saturate((em_luma - half(0.25)) * half(2.0));
 #if defined(HAS__UseFog) && defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor) && defined(HAS__LocalFogScale) && defined(HAS__LocalFogPower)
-    half fog_on = saturate((half)abs(_UseFog) * half(1000.0)) * saturate((half)abs(_LocalShowFog) * half(1000.0));
+    half use_fog = saturate((half)abs(_UseFog) * half(1000.0));
+    half fog_on = use_fog * saturate((half)abs(_LocalShowFog) * half(1000.0));
     half ft = saturate((half)(depth.x / max(_LocalFogScale, 1e-3)));
     half fcurve = saturate(ft * (half(2.5) - half(1.5) * ft));
     half fw = saturate(fcurve * max((half)_LocalFogPower, half(0.0)) * fog_on);
     col = lerp(col, (half3)_LocalFogColor.rgb, fw);
     bloom_a *= (half(1.0) - fw);
+#ifdef HAS__LocalGroundFogColor
+    half gfw = saturate((half)depth.y) * use_fog;
+    col = lerp(col, (half3)_LocalGroundFogColor.rgb, gfw);
+    bloom_a *= (half(1.0) - gfw);
+#endif
 #endif
     return half4(saturate(col), bloom_a);
 }
