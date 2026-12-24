@@ -1090,11 +1090,9 @@ namespace SHCompat
         static bool s_RecordDebrisShards = true;
         static float s_MaxShardConstantForceTime = 0.25f;
         static float s_DebrisGraceTime = 0.30f;
-        static float s_DebrisUnscaledGraceTime = 1.5f;
         static float s_DebrisAutoFreezeTime = 0.70f;
-        static float s_RagdollGraceTime = 0.25f;
-        static float s_RagdollUnscaledGraceTime = 1.5f;
-        static float s_RagdollAutoFreezeTime = 1.0f;
+        static float s_RagdollGraceTime = 0.55f;
+        static float s_RagdollAutoFreezeTime = 1.2f;
         static float s_VisibleDebrisGraceTime = 1.2f;
 
         // --- Vita combat update / replay / burst-particle budgets ---
@@ -2194,8 +2192,10 @@ namespace SHCompat
                         }
                         else
                         {
+                            // Never disable HDRChainReaction: it drives AnimHDRPhase(DestroyOnAnimEnd=true)
+                            // which is the sole despawn path for unparented body shards.
                             string tn = mb.GetType().Name;
-                            if (tn == "HDRChainReaction" || tn == "SimpleHDRAnim")
+                            if (tn == "SimpleHDRAnim")
                                 mb.enabled = false;
                         }
                     }
@@ -2206,6 +2206,21 @@ namespace SHCompat
 
         static void FreezeRagdollEntry(RagdollEntry entry)
         {
+            GameObject root = entry.Root;
+            if (root != null)
+            {
+                // For non-shattering kills (punch/bat/throw) that froze before hitting the floor,
+                // ensure BodyMeshCutter has attached HDRChainReaction BEFORE disabling colliders
+                // and freezing rigidbodies so the corpse still dissolves cleanly in ~1.5-2.5s.
+                // EnableBodyMeshCutting() is idempotent (early-returns if meshCuttingEnabled).
+                SHReplays.SHReplaysManager replayMgr = SHReplays.SHReplaysManager.Instance;
+                if (replayMgr == null || !replayMgr.Playback)
+                {
+                    BodyMeshCutter bmc = root.GetComponentInChildren<BodyMeshCutter>(false);
+                    if (bmc != null && bmc.isActiveAndEnabled && bmc.GetComponent<Animator>() != null)
+                        bmc.EnableBodyMeshCutting();
+                }
+            }
             Rigidbody[] bodies = entry.Bodies;
             if (bodies != null)
             {
@@ -2226,7 +2241,6 @@ namespace SHCompat
                         col.enabled = false;
                 }
             }
-            GameObject root = entry.Root;
             if (root != null)
             {
                 MonoBehaviour[] mbs = root.GetComponentsInChildren<MonoBehaviour>(false);
@@ -2248,8 +2262,10 @@ namespace SHCompat
                         }
                         else
                         {
+                            // Never disable HDRChainReaction: BodyMeshCutter.CheckHDRChainReaction()
+                            // requires every limb's HDRChainReaction to reach IsReady before dissolving.
                             string tn = mb.GetType().Name;
-                            if (tn == "HDRChainReaction" || tn == "SimpleHDRAnim")
+                            if (tn == "SimpleHDRAnim")
                                 mb.enabled = false;
                         }
                     }
@@ -2274,7 +2290,7 @@ namespace SHCompat
                 }
                 // Never call e.Go.SetActive(false) on frozen shards: that triggers PiotrThis.OnDisable()
                 // -> ReleaseMimic() and pops shards out of replays mid-flight. Only hide renderers
-                // while keeping their GameObject/replay intact:
+                // while keeping their GameObject/replay and AnimHDRPhase(DestroyOnAnimEnd) intact:
                 //   - Tier 1 (>softLimit): hide off-screen or far (>8 m) settled shards.
                 //   - Tier 2 (>s_MaxVisibleFrozenDebris or total visible active+frozen > cap+6):
                 //     unconditionally hide oldest settled shards to keep debris draw calls bounded.
@@ -2293,9 +2309,6 @@ namespace SHCompat
                     MeshRenderer mr = e.Go.GetComponent<MeshRenderer>();
                     if (mr != null && mr.enabled)
                         mr.enabled = false;
-                    AnimHDRPhase hdr = e.Go.GetComponent<AnimHDRPhase>();
-                    if (hdr != null && hdr.enabled)
-                        hdr.enabled = false;
                     s_FrozenDebris.RemoveAt(idx);
                     continue;
                 }
@@ -2314,17 +2327,17 @@ namespace SHCompat
                 if (s_FrozenRagdolls.Count > s_MaxVisibleFrozenRagdolls &&
                     ((now - e.SpawnTime) >= s_VisibleDebrisGraceTime || (unscaledNow - e.SpawnUnscaledTime) >= 2.5f))
                 {
-                    MeshRenderer[] mrs = e.Root.GetComponentsInChildren<MeshRenderer>(false);
-                    if (mrs != null)
+                    Renderer[] rs = e.Root.GetComponentsInChildren<Renderer>(false);
+                    if (rs != null)
                     {
-                        for (int i = 0; i < mrs.Length; i++)
+                        for (int i = 0; i < rs.Length; i++)
                         {
-                            MeshRenderer mr = mrs[i];
-                            if (mr == null || !mr.enabled)
+                            Renderer r = rs[i];
+                            if (r == null || !r.enabled)
                                 continue;
-                            if (mr.gameObject.GetComponentInParent<GunPickup>() != null)
+                            if (r.gameObject.GetComponentInParent<GunPickup>() != null)
                                 continue;
-                            mr.enabled = false;
+                            r.enabled = false;
                         }
                     }
                     s_FrozenRagdolls.RemoveAt(idx);
@@ -2447,19 +2460,18 @@ namespace SHCompat
                 }
                 int count = s_ActiveDebris.Count;
                 float age = now - e.SpawnTime;
-                float uAge = unscaledNow - e.SpawnUnscaledTime;
                 bool sleeping = e.Body.IsSleeping();
                 bool slow = sleeping || e.Body.velocity.sqrMagnitude < 0.25f;
                 bool minAirDone = age >= s_DebrisGraceTime;
                 bool settled = (age >= 0.30f && sleeping) ||
                     (age >= s_DebrisAutoFreezeTime && (slow || age >= s_DebrisAutoFreezeTime * 1.4f));
-                // Never freeze airborne debris/limbs with 0 grace time during a normal shatter;
-                // require minimum flight time or low velocity unless queue hits emergency cap (22).
+                // Never freeze airborne debris/limbs mid-flight during slow-mo; require scaled
+                // flight time or low velocity even when hitting the emergency cap (22).
                 int emergencyCap = s_HardMaxActiveDebris + 6;
                 bool overHard = count > s_HardMaxActiveDebris &&
-                    (minAirDone || (age >= 0.25f && slow) || count > emergencyCap);
+                    (minAirDone || (age >= 0.25f && slow) || (count > emergencyCap && (age >= 0.25f || slow)));
                 bool overSoft = enforceSoftCap && count > s_MaxActiveDebris &&
-                    minAirDone && (slow || uAge >= s_DebrisUnscaledGraceTime);
+                    minAirDone && slow;
                 if (settled || overHard || overSoft)
                 {
                     FreezeDebrisEntry(e);
@@ -2476,16 +2488,15 @@ namespace SHCompat
             while (idx < s_ActiveRagdolls.Count)
             {
                 RagdollEntry e = s_ActiveRagdolls[idx];
-                if (e.Bodies == null || e.Bodies.Length == 0)
+                if (e.Root == null || !e.Root.activeInHierarchy || e.Bodies == null || e.Bodies.Length == 0)
                 {
                     s_ActiveRagdolls.RemoveAt(idx);
                     continue;
                 }
                 float age = now - e.SpawnTime;
-                float uAge = unscaledNow - e.SpawnUnscaledTime;
                 bool settled = age >= s_RagdollAutoFreezeTime;
                 bool overCap = s_ActiveRagdolls.Count > s_MaxActiveRagdolls &&
-                    (age >= s_RagdollGraceTime || uAge >= s_RagdollUnscaledGraceTime);
+                    age >= s_RagdollGraceTime;
                 if (settled || overCap)
                 {
                     FreezeRagdollEntry(e);
@@ -3080,6 +3091,27 @@ namespace SHCompat
 
             s_CentralSinnerIndex[id] = s_CentralSinners.Count;
             s_CentralSinners.Add(entry);
+        }
+
+        public static void UnregisterObjectSinner(ObjectSinner os)
+        {
+            if (os == null || s_CentralSinners.Count == 0)
+                return;
+            int id = os.GetInstanceID();
+            int idx;
+            if (!s_CentralSinnerIndex.TryGetValue(id, out idx))
+                return;
+            s_CentralSinnerIndex.Remove(id);
+            int last = s_CentralSinners.Count - 1;
+            if (idx >= 0 && idx < last)
+            {
+                CentralizedSinner moved = s_CentralSinners[last];
+                s_CentralSinners[idx] = moved;
+                if (moved.Comp != null)
+                    s_CentralSinnerIndex[moved.Comp.GetInstanceID()] = idx;
+            }
+            if (last >= 0 && idx >= 0 && idx <= last)
+                s_CentralSinners.RemoveAt(last);
         }
 
         public static void ActivateObjectSinner(ObjectSinner os)

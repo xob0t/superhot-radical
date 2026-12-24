@@ -6452,7 +6452,8 @@ static class VitaScriptOpt
     {
         int sites = 0;
 
-        // 18a. SplineTrailRenderer.LateUpdate(): guard spline == null || spline.knots == null || spline.knots.Count < 4.
+        // 18a. SplineTrailRenderer.LateUpdate(): guard spline == null || spline.knots == null ||
+        //      spline.knots.Count < 4 || mesh == null || vertices == null || advancedParameters == null.
         TypeDefinition splineTrail = module.GetType("SplineTrailRenderer");
         MethodDefinition lateUpdate = splineTrail != null
             ? splineTrail.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0)
@@ -6460,14 +6461,25 @@ static class VitaScriptOpt
         FieldDefinition splineField = splineTrail != null
             ? splineTrail.Fields.SingleOrDefault(f => f.Name == "spline")
             : null;
+        FieldDefinition meshField = splineTrail != null
+            ? splineTrail.Fields.SingleOrDefault(f => f.Name == "mesh")
+            : null;
+        FieldDefinition verticesField = splineTrail != null
+            ? splineTrail.Fields.SingleOrDefault(f => f.Name == "vertices")
+            : null;
+        FieldDefinition advParamsField = splineTrail != null
+            ? splineTrail.Fields.SingleOrDefault(f => f.Name == "advancedParameters")
+            : null;
         TypeDefinition catmullType = module.GetType("CatmullRomSpline");
         FieldDefinition knotsField = catmullType != null
             ? catmullType.Fields.SingleOrDefault(f => f.Name == "knots")
             : null;
 
-        if (splineTrail == null || lateUpdate == null || splineField == null || catmullType == null || knotsField == null)
+        if (splineTrail == null || lateUpdate == null || splineField == null ||
+            meshField == null || verticesField == null || advParamsField == null ||
+            catmullType == null || knotsField == null)
         {
-            errors.Add("VitaScriptOpt: missing SplineTrailRenderer.LateUpdate() or CatmullRomSpline.knots");
+            errors.Add("VitaScriptOpt: missing SplineTrailRenderer.LateUpdate() or required SplineTrailRenderer/CatmullRomSpline fields");
         }
         else
         {
@@ -6514,6 +6526,15 @@ static class VitaScriptOpt
                     il.InsertBefore(first, il.Create(OpCodes.Callvirt, knotsGetCount));
                     il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_4));
                     il.InsertBefore(first, il.Create(OpCodes.Blt, earlyRet));
+                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(first, il.Create(OpCodes.Ldfld, meshField));
+                    il.InsertBefore(first, il.Create(OpCodes.Brfalse, earlyRet));
+                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(first, il.Create(OpCodes.Ldfld, verticesField));
+                    il.InsertBefore(first, il.Create(OpCodes.Brfalse, earlyRet));
+                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                    il.InsertBefore(first, il.Create(OpCodes.Ldfld, advParamsField));
+                    il.InsertBefore(first, il.Create(OpCodes.Brfalse, earlyRet));
                     il.InsertBefore(first, il.Create(OpCodes.Br, first));
                     il.InsertBefore(first, earlyRetPop);
                     il.InsertBefore(first, earlyRet);
