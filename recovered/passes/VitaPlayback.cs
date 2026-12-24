@@ -508,7 +508,489 @@ static class VitaPlayback
             }
         }
 
+        // --- Held weapon / PlayerHand / Melee / Throwable / Hotswitch replay recording fixes ---
+        AssemblyNameReference coreRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.CoreModule", System.StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference animRef = module.AssemblyReferences.FirstOrDefault(
+            a => string.Equals(a.Name, "UnityEngine.AnimationModule", System.StringComparison.OrdinalIgnoreCase));
+        if (coreRef == null || animRef == null)
+        {
+            errors.Add("VitaPlayback: missing UnityEngine.CoreModule or AnimationModule reference");
+        }
+        else
+        {
+            var goType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
+            var vec3Type = new TypeReference("UnityEngine", "Vector3", module, coreRef) { IsValueType = true };
+            var quatType = new TypeReference("UnityEngine", "Quaternion", module, coreRef) { IsValueType = true };
+            var animStateInfoType = new TypeReference("UnityEngine", "AnimatorStateInfo", module, animRef) { IsValueType = true };
+
+            // 1. Defer premature PiotrThis.OnEnable() during HandManager weapon Instantiate()
+            //    and normalize HotswitchWeapon/HandManager-held Simple recorders to Weapon (6).
+            if (piotrEnable != null)
+            {
+                Repairs.Cleanup.LongBranches(piotrEnable.Body);
+                var peIl = piotrEnable.Body.GetILProcessor();
+                var peFirst = piotrEnable.Body.Instructions[0];
+                var tryDefer = Hook(compat, "TryDeferPiotrOnEnable", ts.Boolean, piotr);
+                peIl.InsertBefore(peFirst, peIl.Create(OpCodes.Ldarg_0));
+                peIl.InsertBefore(peFirst, peIl.Create(OpCodes.Call, tryDefer));
+                peIl.InsertBefore(peFirst, peIl.Create(OpCodes.Brfalse, peFirst));
+                peIl.InsertBefore(peFirst, peIl.Create(OpCodes.Ret));
+                if (!changed.Contains(piotrEnable))
+                    changed.Add(piotrEnable);
+                ++count;
+            }
+            var piotrInit = piotr.Methods.SingleOrDefault(m => m.Name == "Initialize" && m.HasBody && m.Parameters.Count == 0);
+            if (piotrInit != null)
+            {
+                Repairs.Cleanup.LongBranches(piotrInit.Body);
+                var piIl = piotrInit.Body.GetILProcessor();
+                var piFirst = piotrInit.Body.Instructions[0];
+                var normMode = Hook(compat, "NormalizeHeldWeaponPiotrMode", ts.Void, piotr);
+                piIl.InsertBefore(piFirst, piIl.Create(OpCodes.Ldarg_0));
+                piIl.InsertBefore(piFirst, piIl.Create(OpCodes.Call, normMode));
+                changed.Add(piotrInit);
+                ++count;
+            }
+
+            // 2. HandManager.Pickup() and HandManager.GiveTakeDownWeapon():
+            //    Defer PiotrThis.OnEnable() during Instantiate, then flush after SetParent(Hand)
+            //    + UpdateHandPositionForWeapon() + Weapon.Pickup().
+            var handMgr = module.GetType("HandManager");
+            var instDeferred = Hook(compat, "InstantiateWeaponDeferred", goType, goType, vec3Type, quatType);
+            var flushDeferred = Hook(compat, "FlushDeferredWeaponPiotrs", ts.Void, goType);
+            if (handMgr != null)
+            {
+                var hmPickup = handMgr.Methods.SingleOrDefault(m => m.Name == "Pickup" && m.HasBody && m.Parameters.Count == 3);
+                if (hmPickup != null)
+                {
+                    bool patchedInst = false;
+                    Instruction afterPickup = null;
+                    foreach (var ins in hmPickup.Body.Instructions)
+                    {
+                        var gim = ins.Operand as GenericInstanceMethod;
+                        if (!patchedInst && ins.OpCode == OpCodes.Call && gim != null &&
+                            gim.Name == "Instantiate" && gim.Parameters.Count == 3 &&
+                            gim.GenericArguments.Count == 1 && gim.GenericArguments[0].FullName == "UnityEngine.GameObject")
+                        {
+                            ins.Operand = instDeferred;
+                            patchedInst = true;
+                        }
+                        var mr = ins.Operand as MethodReference;
+                        if (afterPickup == null && ins.OpCode == OpCodes.Callvirt && mr != null &&
+                            mr.Name == "Pickup" && mr.DeclaringType.FullName == "Weapon")
+                        {
+                            afterPickup = ins.Next;
+                        }
+                    }
+                    if (!patchedInst || afterPickup == null)
+                    {
+                        errors.Add("VitaPlayback: unexpected IL in HandManager.Pickup()");
+                    }
+                    else
+                    {
+                        Repairs.Cleanup.LongBranches(hmPickup.Body);
+                        var ilHm = hmPickup.Body.GetILProcessor();
+                        ilHm.InsertBefore(afterPickup, ilHm.Create(OpCodes.Ldloc_0));
+                        ilHm.InsertBefore(afterPickup, ilHm.Create(OpCodes.Call, flushDeferred));
+                        changed.Add(hmPickup);
+                        ++count;
+                    }
+                }
+
+                var hmGiveTd = handMgr.Methods.SingleOrDefault(m => m.Name == "GiveTakeDownWeapon" && m.HasBody && m.Parameters.Count == 1);
+                if (hmGiveTd != null)
+                {
+                    bool patchedInst = false;
+                    Instruction afterPickup = null;
+                    foreach (var ins in hmGiveTd.Body.Instructions)
+                    {
+                        var gim = ins.Operand as GenericInstanceMethod;
+                        if (!patchedInst && ins.OpCode == OpCodes.Call && gim != null &&
+                            gim.Name == "Instantiate" && gim.Parameters.Count == 3 &&
+                            gim.GenericArguments.Count == 1 && gim.GenericArguments[0].FullName == "UnityEngine.GameObject")
+                        {
+                            ins.Operand = instDeferred;
+                            patchedInst = true;
+                        }
+                        var mr = ins.Operand as MethodReference;
+                        if (afterPickup == null && ins.OpCode == OpCodes.Callvirt && mr != null &&
+                            mr.Name == "Pickup" && mr.DeclaringType.FullName == "TakedownWeapon")
+                        {
+                            afterPickup = ins.Next;
+                        }
+                    }
+                    if (!patchedInst || afterPickup == null)
+                    {
+                        errors.Add("VitaPlayback: unexpected IL in HandManager.GiveTakeDownWeapon()");
+                    }
+                    else
+                    {
+                        Repairs.Cleanup.LongBranches(hmGiveTd.Body);
+                        var ilTd = hmGiveTd.Body.GetILProcessor();
+                        ilTd.InsertBefore(afterPickup, ilTd.Create(OpCodes.Ldloc_0));
+                        ilTd.InsertBefore(afterPickup, ilTd.Create(OpCodes.Call, flushDeferred));
+                        changed.Add(hmGiveTd);
+                        ++count;
+                    }
+                }
+            }
+
+            // 3. PlayerHand.Throw() / Punch() / LateUpdate() / OnAnimatorStateExit():
+            //    Record Takedown/male in LateUpdate() post-Animator at full frame rate while animating.
+            var playerHand = module.GetType("PlayerHand");
+            if (playerHand != null)
+            {
+                var onAnimStart = Hook(compat, "OnPlayerHandAnimStart", ts.Void, playerHand);
+                var onAnimExit = Hook(compat, "OnPlayerHandAnimExit", ts.Void, playerHand, animStateInfoType);
+                var onLateUpdate = Hook(compat, "OnPlayerHandLateUpdate", ts.Boolean, playerHand);
+                var recAddField = playerHand.Fields.SingleOrDefault(f => f.Name == "recordAdditionalFrame");
+
+                foreach (string animMethodName in new[] { "Throw", "Punch" })
+                {
+                    var mAnim = playerHand.Methods.SingleOrDefault(m => m.Name == animMethodName && m.HasBody && m.Parameters.Count == 0);
+                    if (mAnim == null) continue;
+                    bool patchedRec = false;
+                    foreach (var ins in mAnim.Body.Instructions)
+                    {
+                        var mr = ins.Operand as MethodReference;
+                        if (ins.OpCode == OpCodes.Callvirt && mr != null &&
+                            mr.DeclaringType.FullName == "PiotrThis" && mr.Name == "Record" &&
+                            ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldfld &&
+                            ins.Previous.Operand is FieldReference && ((FieldReference)ins.Previous.Operand).Name == "Recorder")
+                        {
+                            ins.Previous.OpCode = OpCodes.Nop;
+                            ins.Previous.Operand = null;
+                            ins.OpCode = OpCodes.Call;
+                            ins.Operand = onAnimStart;
+                            patchedRec = true;
+                            break;
+                        }
+                    }
+                    if (!patchedRec)
+                        errors.Add("VitaPlayback: unexpected IL in PlayerHand." + animMethodName + "()");
+                    else
+                    {
+                        changed.Add(mAnim);
+                        ++count;
+                    }
+                }
+
+                var phLate = playerHand.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0);
+                if (phLate != null && recAddField != null)
+                {
+                    Repairs.Cleanup.LongBranches(phLate.Body);
+                    var ilPh = phLate.Body.GetILProcessor();
+                    var phFirst = phLate.Body.Instructions[0];
+                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Ldarg_0));
+                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Call, onLateUpdate));
+                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Brfalse, phFirst));
+                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Ldarg_0));
+                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Ldc_I4_0));
+                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Stfld, recAddField));
+                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Ret));
+                    changed.Add(phLate);
+                    ++count;
+                }
+
+                var phExit = playerHand.Methods.SingleOrDefault(m => m.Name == "OnAnimatorStateExit" && m.HasBody && m.Parameters.Count == 2);
+                if (phExit != null)
+                {
+                    Repairs.Cleanup.LongBranches(phExit.Body);
+                    var ilEx = phExit.Body.GetILProcessor();
+                    var exFirst = phExit.Body.Instructions[0];
+                    ilEx.InsertBefore(exFirst, ilEx.Create(OpCodes.Ldarg_0));
+                    ilEx.InsertBefore(exFirst, ilEx.Create(OpCodes.Ldarg_1));
+                    ilEx.InsertBefore(exFirst, ilEx.Create(OpCodes.Call, onAnimExit));
+                    changed.Add(phExit);
+                    ++count;
+                }
+            }
+
+            // 4. ShardsChunk.UseChunkAsMeleeWeapon(), SimpleMeleeWeapon.Pickup(), ThrowableItemWeapon.Pickup():
+            //    Release/clear/re-init recorder as mode=Weapon with OrigStride=0 and suppress premature OnEnable.
+            var prepHeld = Hook(compat, "PrepareRecorderAsHeldWeapon", ts.Void, piotr);
+            var setActSup = Hook(compat, "SetActiveSuppressPiotrOnEnable", ts.Void, goType, ts.Boolean);
+            var instSingleDef = Hook(compat, "InstantiateWeaponSingleDeferred", goType, goType);
+
+            var shardsChunk = module.GetType("ShardsChunk");
+            var useChunk = shardsChunk != null
+                ? shardsChunk.Methods.SingleOrDefault(m => m.Name == "UseChunkAsMeleeWeapon" && m.HasBody && m.Parameters.Count == 0)
+                : null;
+            var getChunkRec = shardsChunk != null ? shardsChunk.Methods.SingleOrDefault(m => m.Name == "get_Recorder") : null;
+            if (useChunk != null && getChunkRec != null)
+            {
+                bool patchedSetAct = false;
+                Instruction afterStMode = null;
+                foreach (var ins in useChunk.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if (!patchedSetAct && ins.OpCode == OpCodes.Callvirt && mr != null &&
+                        mr.DeclaringType.FullName == "UnityEngine.GameObject" && mr.Name == "SetActive")
+                    {
+                        ins.OpCode = OpCodes.Call;
+                        ins.Operand = setActSup;
+                        patchedSetAct = true;
+                    }
+                    if (afterStMode == null && ins.OpCode == OpCodes.Stfld &&
+                        ins.Operand is FieldReference && ((FieldReference)ins.Operand).Name == "mode")
+                    {
+                        afterStMode = ins.Next;
+                    }
+                }
+                if (!patchedSetAct || afterStMode == null)
+                {
+                    errors.Add("VitaPlayback: unexpected IL in ShardsChunk.UseChunkAsMeleeWeapon()");
+                }
+                else
+                {
+                    Repairs.Cleanup.LongBranches(useChunk.Body);
+                    var ilSc = useChunk.Body.GetILProcessor();
+                    ilSc.InsertBefore(afterStMode, ilSc.Create(OpCodes.Ldarg_0));
+                    ilSc.InsertBefore(afterStMode, ilSc.Create(OpCodes.Call, getChunkRec));
+                    ilSc.InsertBefore(afterStMode, ilSc.Create(OpCodes.Call, prepHeld));
+                    changed.Add(useChunk);
+                    ++count;
+                }
+            }
+
+            var simpleMelee = module.GetType("SimpleMeleeWeapon");
+            var smPickup = simpleMelee != null
+                ? simpleMelee.Methods.SingleOrDefault(m => m.Name == "Pickup" && m.HasBody && m.Parameters.Count == 2)
+                : null;
+            if (smPickup != null)
+            {
+                bool patchedToggle = false;
+                foreach (var ins in smPickup.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if (ins.OpCode == OpCodes.Callvirt && mr != null &&
+                        mr.DeclaringType.FullName == "UnityEngine.GameObject" && mr.Name == "SetActive" &&
+                        ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldc_I4_1 &&
+                        ins.Previous.Previous != null && ins.Previous.Previous.OpCode == OpCodes.Ldfld &&
+                        ins.Previous.Previous.Operand is FieldReference &&
+                        ((FieldReference)ins.Previous.Previous.Operand).Name == "shatteredInstance")
+                    {
+                        ins.OpCode = OpCodes.Call;
+                        ins.Operand = setActSup;
+                        patchedToggle = true;
+                        break;
+                    }
+                }
+                if (patchedToggle)
+                {
+                    changed.Add(smPickup);
+                    ++count;
+                }
+            }
+
+            var throwableWpn = module.GetType("ThrowableItemWeapon");
+            var tiPickup = throwableWpn != null
+                ? throwableWpn.Methods.SingleOrDefault(m => m.Name == "Pickup" && m.HasBody && m.Parameters.Count == 2)
+                : null;
+            if (tiPickup != null)
+            {
+                bool patchedInst = false;
+                bool patchedClear = false;
+                foreach (var ins in tiPickup.Body.Instructions)
+                {
+                    var gim = ins.Operand as GenericInstanceMethod;
+                    if (!patchedInst && ins.OpCode == OpCodes.Call && gim != null &&
+                        gim.Name == "Instantiate" && gim.Parameters.Count == 1 &&
+                        gim.GenericArguments.Count == 1 && gim.GenericArguments[0].FullName == "UnityEngine.GameObject")
+                    {
+                        ins.Operand = instSingleDef;
+                        patchedInst = true;
+                    }
+                    var mr = ins.Operand as MethodReference;
+                    if (!patchedClear && ins.OpCode == OpCodes.Callvirt && mr != null &&
+                        mr.DeclaringType.FullName == "PiotrThis" && mr.Name == "Clear")
+                    {
+                        ins.OpCode = OpCodes.Call;
+                        ins.Operand = prepHeld;
+                        patchedClear = true;
+                    }
+                }
+                if (!patchedInst || !patchedClear)
+                    errors.Add("VitaPlayback: unexpected IL in ThrowableItemWeapon.Pickup()");
+                else
+                {
+                    changed.Add(tiPickup);
+                    ++count;
+                }
+            }
+        }
+
+        // --- Loop #1 T_end camera/weapon vanish, Loop #2 stray shards, & StopPlayback typo fixes ---
+
+        // 5. SHCameraMimicObject.SetMimicObjectActive(bool): activate MimicObject before
+        //    ReplaceStandardCamera() and keep camera mimic alive across loop wrap near T_end.
+        var camMimicObj = module.GetType("SHReplays.SHCameraMimicObject");
+        var camSetActive = camMimicObj != null
+            ? camMimicObj.Methods.SingleOrDefault(m => m.Name == "SetMimicObjectActive" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        if (camSetActive != null)
+        {
+            var setCamSafe = Hook(compat, "SetCameraMimicActiveSafe", ts.Void, camMimicObj, ts.Boolean);
+            camSetActive.Body.Instructions.Clear();
+            camSetActive.Body.ExceptionHandlers.Clear();
+            camSetActive.Body.Variables.Clear();
+            var cIl = camSetActive.Body.GetILProcessor();
+            cIl.Emit(OpCodes.Ldarg_0);
+            cIl.Emit(OpCodes.Ldarg_1);
+            cIl.Emit(OpCodes.Call, setCamSafe);
+            cIl.Emit(OpCodes.Ret);
+            changed.Add(camSetActive);
+            ++count;
+        }
+
+        // 6. SHReplaysManager.CorrectPlaybackTime(float) & PiotreplaysPlayer.UpdateCurrentTimeAndCheckLooping():
+        //    Wrap strictly before ReplayTotalTime so playback never lands on the closing Visible=false frame.
+        var correctTime = replay.Methods.SingleOrDefault(m => m.Name == "CorrectPlaybackTime" && m.HasBody && m.Parameters.Count == 1);
+        if (correctTime != null)
+        {
+            var corrHook = Hook(compat, "CorrectPlaybackTime", ts.Single, replay, ts.Single);
+            correctTime.Body.Instructions.Clear();
+            correctTime.Body.ExceptionHandlers.Clear();
+            correctTime.Body.Variables.Clear();
+            var ctIl = correctTime.Body.GetILProcessor();
+            ctIl.Emit(OpCodes.Ldarg_0);
+            ctIl.Emit(OpCodes.Ldarg_1);
+            ctIl.Emit(OpCodes.Call, corrHook);
+            ctIl.Emit(OpCodes.Ret);
+            changed.Add(correctTime);
+            ++count;
+        }
+
+        var checkLoop = player.Methods.SingleOrDefault(m => m.Name == "UpdateCurrentTimeAndCheckLooping" && m.HasBody && m.Parameters.Count == 0);
+        if (checkLoop != null)
+        {
+            bool patchedLoop = false;
+            var shouldLoop = Hook(compat, "ShouldLoopAtEnd", ts.Boolean, ts.Single);
+            foreach (var ins in checkLoop.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if (ins.OpCode == OpCodes.Callvirt && mr != null && mr.Name == "get_ReplayTotalTime" &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Call &&
+                    ins.Next != null && (ins.Next.OpCode == OpCodes.Ble_Un || ins.Next.OpCode == OpCodes.Ble_Un_S))
+                {
+                    ins.Previous.OpCode = OpCodes.Nop;
+                    ins.Previous.Operand = null;
+                    ins.OpCode = OpCodes.Call;
+                    ins.Operand = shouldLoop;
+                    ins.Next.OpCode = OpCodes.Brfalse;
+                    patchedLoop = true;
+                    break;
+                }
+            }
+            if (!patchedLoop)
+                errors.Add("VitaPlayback: unexpected IL in PiotreplaysPlayer.UpdateCurrentTimeAndCheckLooping()");
+            else
+            {
+                Repairs.Cleanup.LongBranches(checkLoop.Body);
+                changed.Add(checkLoop);
+                ++count;
+            }
+        }
+
+        // 7. SHTimeline.UpdateMimicObject(SHMimicObject, float): at out-of-range tail (IL_022A),
+        //    force SetMimicObjectActive(false) when rewinding below kf[0].Time > 0f.
+        var updateMimic = timeline.Methods.SingleOrDefault(m => m.Name == "UpdateMimicObject" && m.HasBody && m.Parameters.Count == 2);
+        var tlIndexField = timeline.Fields.SingleOrDefault(f => f.Name == "index");
+        if (updateMimic != null && tlIndexField != null)
+        {
+            Repairs.Cleanup.LongBranches(updateMimic.Body);
+            Instruction tailCall = null;
+            var uInstrs = updateMimic.Body.Instructions;
+            for (int i = uInstrs.Count - 1; i >= 12; --i)
+            {
+                var mr = uInstrs[i].Operand as MethodReference;
+                if (uInstrs[i].OpCode == OpCodes.Callvirt && mr != null && mr.Name == "SetMimicObjectActive" &&
+                    uInstrs[i].Next != null && uInstrs[i].Next.OpCode == OpCodes.Ret &&
+                    uInstrs[i - 1].OpCode == OpCodes.Ldfld && uInstrs[i - 1].Operand is FieldReference &&
+                    ((FieldReference)uInstrs[i - 1].Operand).Name == "Visible" &&
+                    uInstrs[i - 2].OpCode == OpCodes.Ldelem_Ref)
+                {
+                    tailCall = uInstrs[i];
+                    break;
+                }
+            }
+            Instruction tailEntry = null;
+            if (tailCall != null)
+            {
+                // Walk back to `ldarg.0; ldarg.0; ldfld prevIndex; stfld index` right before `ldarg.1`.
+                for (Instruction cur = tailCall.Previous; cur != null; cur = cur.Previous)
+                {
+                    if (cur.OpCode == OpCodes.Stfld && cur.Operand is FieldReference &&
+                        ((FieldReference)cur.Operand).Name == "index" &&
+                        cur.Previous != null && cur.Previous.OpCode == OpCodes.Ldfld &&
+                        cur.Previous.Operand is FieldReference &&
+                        ((FieldReference)cur.Previous.Operand).Name == "prevIndex" &&
+                        cur.Previous.Previous != null && cur.Previous.Previous.OpCode == OpCodes.Ldarg_0 &&
+                        cur.Previous.Previous.Previous != null && cur.Previous.Previous.Previous.OpCode == OpCodes.Ldarg_0)
+                    {
+                        tailEntry = cur.Previous.Previous.Previous;
+                        break;
+                    }
+                }
+            }
+            if (tailCall == null || tailEntry == null)
+            {
+                errors.Add("VitaPlayback: unexpected out-of-range tail in SHTimeline.UpdateMimicObject()");
+            }
+            else
+            {
+                var applyOutOfRange = Hook(compat, "ApplyOutOfRangeVisibility", ts.Void, ts.Boolean, leaf, keyFrame, ts.Single);
+                var uIl = updateMimic.Body.GetILProcessor();
+                Instruction afterEntry = tailEntry.Next;
+                // tailEntry is `ldarg.0` (kept as branch target): compute `this.index < 0`, then re-push `ldarg.0`.
+                uIl.InsertBefore(afterEntry, uIl.Create(OpCodes.Ldfld, tlIndexField));
+                uIl.InsertBefore(afterEntry, uIl.Create(OpCodes.Ldc_I4_0));
+                uIl.InsertBefore(afterEntry, uIl.Create(OpCodes.Clt));
+                uIl.InsertBefore(afterEntry, uIl.Create(OpCodes.Ldarg_0));
+                tailCall.Previous.OpCode = OpCodes.Ldarg_2;
+                tailCall.Previous.Operand = null;
+                tailCall.OpCode = OpCodes.Call;
+                tailCall.Operand = applyOutOfRange;
+                changed.Add(updateMimic);
+                ++count;
+            }
+        }
+
+        // 8. PiotreplaysPlayer.StopPlayback(): fix stock typo checking replayAmbientForward
+        //    instead of replayRewindAmbient before fading out replayRewindAmbient.
+        var stopPb = player.Methods.SingleOrDefault(m => m.Name == "StopPlayback" && m.HasBody && m.Parameters.Count == 0);
+        var rewindAmbField = player.Fields.SingleOrDefault(f => f.Name == "replayRewindAmbient");
+        if (stopPb != null && rewindAmbField != null)
+        {
+            bool fixedTypo = false;
+            var sInstrs = stopPb.Body.Instructions;
+            for (int i = 0; i + 6 < sInstrs.Count; ++i)
+            {
+                if (sInstrs[i].OpCode == OpCodes.Ldfld && sInstrs[i].Operand is FieldReference &&
+                    ((FieldReference)sInstrs[i].Operand).Name == "replayRewindAmbient" &&
+                    sInstrs[i + 4].OpCode == OpCodes.Ldarg_0 &&
+                    sInstrs[i + 5].OpCode == OpCodes.Ldfld && sInstrs[i + 5].Operand is FieldReference &&
+                    ((FieldReference)sInstrs[i + 5].Operand).Name == "replayAmbientForward" &&
+                    sInstrs[i + 6].OpCode == OpCodes.Callvirt && sInstrs[i + 6].Operand is MethodReference &&
+                    ((MethodReference)sInstrs[i + 6].Operand).Name == "get_isActiveAndEnabled")
+                {
+                    sInstrs[i + 5].Operand = rewindAmbField;
+                    fixedTypo = true;
+                    break;
+                }
+            }
+            if (!fixedTypo)
+                errors.Add("VitaPlayback: unexpected IL in PiotreplaysPlayer.StopPlayback()");
+            else
+            {
+                changed.Add(stopPb);
+                ++count;
+            }
+        }
+
         log.Add("VitaPlayback: stagger all replay mimics, cap replay particle allocs, fast timeline copy, tracked handoff queries, disable Vita Killstagram edit prompt");
+        log.Add("VitaPlayback: deferred held-weapon/PlayerHand recording, melee/throwable/Hotswitch mode=Weapon promotion, loop wrap & Loop #2 out-of-range visibility fixes, StopPlayback rewind ambient typo fix");
         return count;
     }
 }

@@ -446,10 +446,100 @@ namespace SHCompat
 
         // --- PiotrThis centralized delayed-start queue ---
 
+        static bool s_SceneUnloadedHooked;
+
+        internal static void EnsureSceneUnloadedHook()
+        {
+            if (s_SceneUnloadedHooked)
+                return;
+            s_SceneUnloadedHooked = true;
+            SceneManager.sceneUnloaded += OnSceneUnloaded;
+        }
+
+        static bool ShouldDropForScene(Component comp, Scene unloadedScene, bool hasUnloadedScene)
+        {
+            if (comp == null)
+                return true;
+            if (!hasUnloadedScene)
+                return false;
+            GameObject go = comp.gameObject;
+            return go == null || go.scene == unloadedScene;
+        }
+
+        static void PrunePiotrList(List<PiotrThis> list, HashSet<int> ids, Scene unloadedScene, bool hasUnloadedScene)
+        {
+            int count = list.Count;
+            if (count == 0)
+                return;
+            int write = 0;
+            for (int i = 0; i < count; i++)
+            {
+                PiotrThis p = list[i];
+                if (ShouldDropForScene(p, unloadedScene, hasUnloadedScene))
+                    continue;
+                list[write++] = p;
+            }
+            if (write < count)
+            {
+                list.RemoveRange(write, count - write);
+                if (ids != null)
+                {
+                    ids.Clear();
+                    for (int i = 0; i < write; i++)
+                        ids.Add(list[i].GetInstanceID());
+                }
+            }
+        }
+
+        static void PruneActiveFixedPiotrs(Scene unloadedScene, bool hasUnloadedScene)
+        {
+            int count = s_ActiveFixedPiotrs.Count;
+            if (count == 0)
+                return;
+            int write = 0;
+            for (int i = 0; i < count; i++)
+            {
+                ActivePiotrFixedEntry e = s_ActiveFixedPiotrs[i];
+                if (ShouldDropForScene(e.Comp, unloadedScene, hasUnloadedScene))
+                    continue;
+                if (write != i)
+                {
+                    s_ActiveFixedPiotrs[write] = e;
+                    s_ActiveFixedCounters[write] = s_ActiveFixedCounters[i];
+                }
+                write++;
+            }
+            if (write < count)
+            {
+                s_ActiveFixedPiotrs.RemoveRange(write, count - write);
+                s_ActiveFixedCounters.RemoveRange(write, count - write);
+                s_ActiveFixedPiotrIndex.Clear();
+                for (int i = 0; i < write; i++)
+                    s_ActiveFixedPiotrIndex[s_ActiveFixedPiotrs[i].Id] = i;
+            }
+        }
+
+        static void OnSceneUnloaded(Scene unloadedScene)
+        {
+            PruneActiveFixedPiotrs(unloadedScene, true);
+            PrunePiotrList(s_PendingPiotrStarts, null, unloadedScene, true);
+            PrunePiotrList(s_PendingPiotrRecords, s_PendingPiotrRecordIds, unloadedScene, true);
+            PrunePiotrList(s_DeferredEnemyRecords, s_DeferredEnemyRecordIds, unloadedScene, true);
+            s_SettledRecorderIds.Clear();
+            s_PiotrWeaponRbCache.Clear();
+            s_PiotrFastProjCache.Clear();
+            s_PiotrStaggeredIds.Clear();
+            s_MeshMimicCache.Clear();
+            s_LastMeshMimicMgr = null;
+            VitaPlayback.ClearTrackedRegistries(unloadedScene);
+            VitaSpawnEffect.ClearForUnloadedScene(unloadedScene);
+        }
+
         public static void RegisterPendingPiotrStart(PiotrThis p)
         {
             if (p == null)
                 return;
+            EnsureSceneUnloadedHook();
             for (int i = 0; i < s_PendingPiotrStarts.Count; i++)
             {
                 if (object.ReferenceEquals(s_PendingPiotrStarts[i], p))
@@ -487,6 +577,7 @@ namespace SHCompat
 
         static int GetActiveSceneHandleCached()
         {
+            EnsureSceneUnloadedHook();
             int frame = Time.frameCount;
             if (frame != s_CachedFrameSceneFrame)
             {
@@ -525,6 +616,18 @@ namespace SHCompat
             s_DeadEnemyShatterCounts.Clear();
             s_DeferredEnemyRecords.Clear();
             s_DeferredEnemyRecordIds.Clear();
+            // Prune destroyed scene recorders from long-lived Piotr & replay registries
+            // (keeping any newly-enabled objects belonging to the newly active scene).
+            PruneActiveFixedPiotrs(default(Scene), false);
+            PrunePiotrList(s_PendingPiotrStarts, null, default(Scene), false);
+            PrunePiotrList(s_PendingPiotrRecords, s_PendingPiotrRecordIds, default(Scene), false);
+            s_SettledRecorderIds.Clear();
+            s_PiotrWeaponRbCache.Clear();
+            s_PiotrFastProjCache.Clear();
+            s_PiotrStaggeredIds.Clear();
+            s_MeshMimicCache.Clear();
+            s_LastMeshMimicMgr = null;
+            VitaPlayback.PruneTrackedRegistries();
         }
 
         public static void RegisterPendingPiotrRecord(PiotrThis p)
@@ -1173,7 +1276,7 @@ namespace SHCompat
                     rb = recorder.GetComponent<Rigidbody>();
                     s_PiotrWeaponRbCache[id] = rb;
                 }
-                if (rb == null)
+                if (rb == null || rb.isKinematic)
                     return 0;
                 if (rb.IsSleeping() || rb.velocity.sqrMagnitude < 0.01f)
                     return step30Hz ? 3 : 6;
@@ -4533,28 +4636,68 @@ namespace SHCompat
         static readonly List<int> s_ActiveFixedCounters = new List<int>();
         static readonly Dictionary<int, int> s_ActiveFixedPiotrIndex = new Dictionary<int, int>();
 
+        static int ComputePiotrOrigStride(PiotrThis p)
+        {
+            if (p.mode == PiotrThis.PiotringMode.Weapon || p.mode == PiotrThis.PiotringMode.WeaponSkinnedMesh)
+                return 0;
+            if (p.mode == PiotrThis.PiotringMode.Light)
+                return 6;
+            return 3;
+        }
+
         public static void RegisterActivePiotrFixed(PiotrThis p)
         {
-            if (p == null || !p.AutoRecording || p.mode == PiotrThis.PiotringMode.EnemySlave)
+            if (p == null || VitaPlayback.IsDeferringWeaponPiotr())
+                return;
+            EnsureSceneUnloadedHook();
+            VitaPlayback.NormalizeHeldWeaponPiotrMode(p);
+            if (!p.AutoRecording || p.mode == PiotrThis.PiotringMode.EnemySlave)
                 return;
             int id = p.GetInstanceID();
             if (s_SettledRecorderIds.Contains(id))
                 return;
+            int origStride = ComputePiotrOrigStride(p);
             int idx;
             if (s_ActiveFixedPiotrIndex.TryGetValue(id, out idx) && idx >= 0 && idx < s_ActiveFixedPiotrs.Count)
+            {
+                ActivePiotrFixedEntry cur = s_ActiveFixedPiotrs[idx];
+                if (cur.OrigStride != origStride)
+                {
+                    cur.OrigStride = origStride;
+                    s_ActiveFixedPiotrs[idx] = cur;
+                    s_ActiveFixedCounters[idx] = 0;
+                }
                 return;
+            }
             ActivePiotrFixedEntry entry;
             entry.Comp = p;
             entry.Id = id;
-            if (p.mode == PiotrThis.PiotringMode.Weapon || p.mode == PiotrThis.PiotringMode.WeaponSkinnedMesh)
-                entry.OrigStride = 0;
-            else if (p.mode == PiotrThis.PiotringMode.Light)
-                entry.OrigStride = 6;
-            else
-                entry.OrigStride = 3;
+            entry.OrigStride = origStride;
             s_ActiveFixedPiotrIndex[id] = s_ActiveFixedPiotrs.Count;
             s_ActiveFixedPiotrs.Add(entry);
             s_ActiveFixedCounters.Add(0);
+        }
+
+        public static void RefreshActivePiotrFixedStride(PiotrThis p)
+        {
+            if (p == null)
+                return;
+            int id = p.GetInstanceID();
+            s_SettledRecorderIds.Remove(id);
+            s_PiotrStaggeredIds.Remove(id);
+            s_PiotrWeaponRbCache.Remove(id);
+            int origStride = ComputePiotrOrigStride(p);
+            int idx;
+            if (s_ActiveFixedPiotrIndex.TryGetValue(id, out idx) && idx >= 0 && idx < s_ActiveFixedPiotrs.Count)
+            {
+                ActivePiotrFixedEntry entry = s_ActiveFixedPiotrs[idx];
+                entry.Comp = p;
+                entry.OrigStride = origStride;
+                s_ActiveFixedPiotrs[idx] = entry;
+                s_ActiveFixedCounters[idx] = 0;
+                return;
+            }
+            RegisterActivePiotrFixed(p);
         }
 
         static void UnregisterActivePiotrFixedById(int id)

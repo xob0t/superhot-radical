@@ -68,6 +68,27 @@ namespace SHCompat
             s_Entries.Clear();
         }
 
+        internal static void ClearForUnloadedScene(Scene unloadedScene)
+        {
+            for (int i = s_Entries.Count - 1; i >= 0; i--)
+            {
+                SpawnEntry e = s_Entries[i];
+                if (e.Renderer == null)
+                {
+                    DecrementParent(e.ParentFx);
+                    RemoveAtSwap(i);
+                    continue;
+                }
+                GameObject go = e.Renderer.gameObject;
+                if (go == null || go.scene == unloadedScene)
+                {
+                    e.Renderer.SetPropertyBlock(null);
+                    DecrementParent(e.ParentFx);
+                    RemoveAtSwap(i);
+                }
+            }
+        }
+
         static void ApplyMpb(Renderer r, float flag, float swap)
         {
             if (r == null)

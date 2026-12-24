@@ -14,7 +14,10 @@ FRAMES = 930
 LIVE = 505
 FALL = 800
 SETTLED = (810, 815, 820)
-SHOTS = (LIVE, FALL, *SETTLED)
+THROW_HAND = 860
+LOOP1_END = 865
+LOOP2_CLEAN = 900
+SHOTS = (LIVE, FALL, *SETTLED, THROW_HAND, LOOP1_END, LOOP2_CLEAN)
 VITA_SHOTS = (LIVE, 795, 805, 815, 825, 835)
 
 
@@ -87,15 +90,28 @@ def body_pixels(path, box=(510, 292, 630, 346)):
             if r - g >= 10 and r - b >= 4}
 
 
+def dark_pixels(path, box):
+    from PIL import Image
+
+    with Image.open(path) as image:
+        if image.size != (960, 544):
+            raise ValueError(f"expected 960x544, got {image.size} in {path}")
+        rgb = image.crop(box).convert("RGB").tobytes()
+    return sum(1 for r, g, b in zip(rgb[::3], rgb[1::3], rgb[2::3])
+               if r < 45 and g < 45 and b < 45)
+
+
 def check_body(render, shots=SHOTS):
-    masks = {f: body_pixels(render / f"shot-{f}-backbuffer.png") for f in shots}
+    body_shots = tuple(f for f in shots if f not in (THROW_HAND, LOOP2_CLEAN))
+    masks = {f: body_pixels(render / f"shot-{f}-backbuffer.png") for f in body_shots}
     print("Right-wall body pixels " + ", ".join(f"f{f}={len(m)}" for f, m in masks.items()))
     # The live and early playback controls both exceed 200. Releasing the mimic
     # on settle leaves only 78-99 pixels of debris, versus 288-428 with the body.
     for frame, mask in masks.items():
         if len(mask) < 150:
             raise ValueError(f"body missing at frame {frame} ({len(mask)} red pixels)")
-    if len(masks[shots[-1]] - masks[shots[1]]) < 75:
+    move_ref = SETTLED[-1] if SETTLED[-1] in masks else body_shots[-1]
+    if len(masks[move_ref] - masks[body_shots[1]]) < 75:
         raise ValueError("replay silhouette did not move during the fall")
     if 815 in shots:
         # The third enemy spawns mid-level with RendererWrapper disabled and then
@@ -105,6 +121,51 @@ def check_body(render, shots=SHOTS):
         print(f"Spawned third-enemy body pixels f815={len(spawned)}")
         if len(spawned) < 250:
             raise ValueError(f"spawned third enemy missing intact parts at frame 815 ({len(spawned)} red pixels)")
+
+
+def check_hands_and_loops(render, shots=SHOTS):
+    shot_set = set(shots)
+    # 1. Held weapon black-pixel presence across live gameplay, Loop #1, and Loop #2.
+    weapon_frames = [f for f in (LIVE, FALL, 815, LOOP2_CLEAN) if f in shot_set]
+    if weapon_frames:
+        counts = {}
+        for f in weapon_frames:
+            path = render / f"shot-{f}-backbuffer.png"
+            counts[f] = dark_pixels(path, (520, 320, 840, 544))
+            ul = dark_pixels(path, (0, 0, 320, 320))
+            if ul >= 500:
+                raise ValueError(f"giant black triangle or left-side stretched glitch at frame {f} ({ul} dark pixels)")
+        print("Held weapon dark pixels " + ", ".join(f"f{f}={c}" for f, c in counts.items()))
+        for f, c in counts.items():
+            if c < 2000:
+                raise ValueError(f"held weapon missing at frame {f} ({c} dark pixels)")
+
+    # 2. Unarmed throwing hand (Takedown/male) in Loop #1 without left-side/stretched glitch.
+    if THROW_HAND in shot_set:
+        path = render / f"shot-{THROW_HAND}-backbuffer.png"
+        hand = dark_pixels(path, (360, 280, 620, 544))
+        ul = dark_pixels(path, (0, 0, 320, 320))
+        print(f"Throwing hand dark pixels f{THROW_HAND}={hand}, ul={ul}")
+        if hand < 4000:
+            raise ValueError(f"throwing hand missing at frame {THROW_HAND} ({hand} dark pixels)")
+        if ul >= 500:
+            raise ValueError(f"left-side stretched hand glitch at frame {THROW_HAND} ({ul} dark pixels)")
+
+    # 3. Loop #1 T_end frame has no giant black triangle (camera/body continuity checked in check_body).
+    if LOOP1_END in shot_set:
+        path = render / f"shot-{LOOP1_END}-backbuffer.png"
+        ul = dark_pixels(path, (0, 0, 320, 320))
+        print(f"Loop #1 T_end upper-left dark pixels f{LOOP1_END}={ul}")
+        if ul >= 500:
+            raise ValueError(f"giant black triangle at Loop #1 T_end frame {LOOP1_END} ({ul} dark pixels)")
+
+    # 4. Loop #2 clean start has zero stray floating red shards.
+    if LOOP2_CLEAN in shot_set:
+        path = render / f"shot-{LOOP2_CLEAN}-backbuffer.png"
+        stray = len(body_pixels(path, (0, 120, 720, 480)))
+        print(f"Loop #2 clean start stray red pixels f{LOOP2_CLEAN}={stray}")
+        if stray > 50:
+            raise ValueError(f"stray floating red shards at Loop #2 frame {LOOP2_CLEAN} ({stray} red pixels)")
 
 
 def check_glyphs(render):
@@ -135,7 +196,9 @@ def check(root, vita=False):
     report = (run / "icall-report.txt").read_text(encoding="utf-8", errors="replace")
     check_route(log, report, shots)
     check_boot.check_frames(run / "frames.tsv", FRAMES)
-    check_body(root if vita else root / "render", shots)
+    render = root if vita else root / "render"
+    check_body(render, shots)
+    check_hands_and_loops(render, shots)
     if vita:
         check_glyphs(root)
 

@@ -407,6 +407,12 @@ namespace SHCompat
                 return true;
             if (cam != null && cam.targetTexture != null)
                 return true;
+            // During replay playback, StandardCamera renders through replay post-processing into a
+            // texture; returning true unconditionally prevents _CustomProjectionMatrix inversion
+            // and backface-culling of hands/weapons when SUPERHOT_VITA_BLOOM=0 on Vita.
+            SHReplays.SHReplaysManager replayMgr = SHReplays.SHReplaysManager.Instance;
+            if (replayMgr != null && replayMgr.Playback)
+                return true;
             // On PS Vita, the GPU has no HDR render targets (dev->hdr_targets() == false), so DirectBB
             // (effects == 0) renders StandardCamera straight to the hardware backbuffer (intoTexture = false).
             // On PC D3D11 (desktop tier HDR on), if Unity 2020's Camera.set_allowHDR is stubbed,

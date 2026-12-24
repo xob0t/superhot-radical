@@ -60,6 +60,295 @@ namespace SHCompat
         static readonly List<PejAiAnimator> trackedAnimators = new List<PejAiAnimator>();
         static readonly HashSet<int> trackedAnimatorIds = new HashSet<int>();
 
+        // Scoped deferral of PiotrThis.OnEnable() during HandManager weapon instantiation and
+        // throwable/melee setup so RecordFirstFrame() never captures unparented world-origin poses.
+        static int deferWeaponPiotrDepth;
+        static bool captureDeferredWeaponPiotrs;
+        static readonly List<PiotrThis> deferredWeaponPiotrs = new List<PiotrThis>();
+        static readonly HashSet<int> deferredPlayerHandRecorderIds = new HashSet<int>();
+        static readonly Dictionary<int, int> animatingPlayerHandStartFrame = new Dictionary<int, int>();
+
+        public static bool IsDeferringWeaponPiotr()
+        {
+            return deferWeaponPiotrDepth > 0;
+        }
+
+        public static bool TryDeferPiotrOnEnable(PiotrThis p)
+        {
+            if (deferWeaponPiotrDepth <= 0)
+                return false;
+            if (captureDeferredWeaponPiotrs && p != null)
+                deferredWeaponPiotrs.Add(p);
+            return true;
+        }
+
+        public static GameObject InstantiateWeaponDeferred(GameObject prefab, Vector3 pos, Quaternion rot)
+        {
+            bool prevCapture = captureDeferredWeaponPiotrs;
+            if (deferWeaponPiotrDepth == 0)
+                deferredWeaponPiotrs.Clear();
+            deferWeaponPiotrDepth++;
+            captureDeferredWeaponPiotrs = true;
+            try
+            {
+                return Object.Instantiate<GameObject>(prefab, pos, rot);
+            }
+            finally
+            {
+                captureDeferredWeaponPiotrs = prevCapture;
+                deferWeaponPiotrDepth--;
+            }
+        }
+
+        public static GameObject InstantiateWeaponSingleDeferred(GameObject prefab)
+        {
+            bool prevCapture = captureDeferredWeaponPiotrs;
+            deferWeaponPiotrDepth++;
+            captureDeferredWeaponPiotrs = false;
+            try
+            {
+                return Object.Instantiate<GameObject>(prefab);
+            }
+            finally
+            {
+                captureDeferredWeaponPiotrs = prevCapture;
+                deferWeaponPiotrDepth--;
+            }
+        }
+
+        public static void SetActiveSuppressPiotrOnEnable(GameObject go, bool active)
+        {
+            if (go == null)
+                return;
+            bool prevCapture = captureDeferredWeaponPiotrs;
+            deferWeaponPiotrDepth++;
+            captureDeferredWeaponPiotrs = false;
+            try
+            {
+                go.SetActive(active);
+            }
+            finally
+            {
+                captureDeferredWeaponPiotrs = prevCapture;
+                deferWeaponPiotrDepth--;
+            }
+        }
+
+        public static void NormalizeHeldWeaponPiotrMode(PiotrThis p)
+        {
+            if (p == null || p.mode != PiotrThis.PiotringMode.Simple)
+                return;
+            Transform tf = p.transform;
+            if (tf == null)
+                return;
+            bool promote = false;
+            string name = tf.name;
+            if (!string.IsNullOrEmpty(name) &&
+                name.IndexOf("Motorola", System.StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                promote = true;
+            }
+            else if (HandManager.THIS != null)
+            {
+                Transform hand = HandManager.GetHand();
+                if (hand != null && tf.IsChildOf(hand) &&
+                    p.GetComponent<ShardsChunk>() == null &&
+                    p.GetComponent<GunPickup>() == null)
+                {
+                    promote = true;
+                }
+            }
+            if (promote)
+                p.mode = PiotrThis.PiotringMode.Weapon;
+        }
+
+        public static void FlushDeferredWeaponPiotrs(GameObject weaponGo)
+        {
+            int count = deferredWeaponPiotrs.Count;
+            if (count == 0)
+                return;
+            try
+            {
+                for (int i = 0; i < count; ++i)
+                {
+                    PiotrThis p = deferredWeaponPiotrs[i];
+                    if (p == null || !p.isActiveAndEnabled)
+                        continue;
+                    NormalizeHeldWeaponPiotrMode(p);
+                    if (p.mode == PiotrThis.PiotringMode.WeaponSkinnedMesh &&
+                        p.GetComponentInParent<PlayerHand>() != null)
+                    {
+                        // Defer Takedown/male StartRecording() until PlayerHand.LateUpdate() on
+                        // this same frame so Animator evaluates Throw/Idle bones before RecordFirstFrame().
+                        deferredPlayerHandRecorderIds.Add(p.GetInstanceID());
+                        continue;
+                    }
+                    VitaScriptOpt.RegisterActivePiotrFixed(p);
+                    RegisterPiotr(p);
+                    if (p.StartRecordingMode == PiotrThis.EStartRecordingMode.OnEnable)
+                        p.StartRecording();
+                    else if (p.StartRecordingMode == PiotrThis.EStartRecordingMode.OnRendererEnable)
+                        p.StartRecordingOnRendererEnable();
+                }
+            }
+            finally
+            {
+                deferredWeaponPiotrs.Clear();
+            }
+        }
+
+        public static void PrepareRecorderAsHeldWeapon(PiotrThis recorder)
+        {
+            if (recorder == null)
+                return;
+            recorder.ReleaseMimic();
+            recorder.Clear();
+            recorder.mode = PiotrThis.PiotringMode.Weapon;
+            VitaScriptOpt.RefreshActivePiotrFixedStride(recorder);
+            RegisterPiotr(recorder);
+        }
+
+        public static void OnPlayerHandAnimStart(PlayerHand hand)
+        {
+            if (hand == null)
+                return;
+            animatingPlayerHandStartFrame[hand.GetInstanceID()] = Time.frameCount;
+        }
+
+        public static void OnPlayerHandAnimExit(PlayerHand hand, AnimatorStateInfo stateInfo)
+        {
+            if (hand == null)
+                return;
+            int id = hand.GetInstanceID();
+            int startFrame;
+            if (!animatingPlayerHandStartFrame.TryGetValue(id, out startFrame))
+                return;
+            if (Time.frameCount > startFrame && !stateInfo.IsName("Idle") && !stateInfo.IsName("Empty"))
+                animatingPlayerHandStartFrame.Remove(id);
+        }
+
+        public static bool OnPlayerHandLateUpdate(PlayerHand hand)
+        {
+            if (hand == null)
+                return false;
+            PiotrThis rec = hand.Recorder;
+            if (rec != null && deferredPlayerHandRecorderIds.Count > 0 &&
+                deferredPlayerHandRecorderIds.Remove(rec.GetInstanceID()))
+            {
+                if (rec.isActiveAndEnabled)
+                {
+                    VitaScriptOpt.RegisterActivePiotrFixed(rec);
+                    RegisterPiotr(rec);
+                    if (rec.StartRecordingMode == PiotrThis.EStartRecordingMode.OnEnable)
+                        rec.StartRecording();
+                    else if (rec.StartRecordingMode == PiotrThis.EStartRecordingMode.OnRendererEnable)
+                        rec.StartRecordingOnRendererEnable();
+                }
+                return true;
+            }
+            if (animatingPlayerHandStartFrame.Count == 0)
+                return false;
+            int id = hand.GetInstanceID();
+            int startFrame;
+            if (!animatingPlayerHandStartFrame.TryGetValue(id, out startFrame))
+                return false;
+            SHReplaysManager mgr = SHReplaysManager.Instance;
+            if (rec != null && rec.isActiveAndEnabled && mgr != null && mgr.IsRecording)
+                rec.Record();
+            int elapsed = Time.frameCount - startFrame;
+            if (elapsed > 180)
+            {
+                animatingPlayerHandStartFrame.Remove(id);
+            }
+            else if (elapsed > 1 && hand.Animator != null && !hand.Animator.IsInTransition(0))
+            {
+                AnimatorStateInfo st = hand.Animator.GetCurrentAnimatorStateInfo(0);
+                if (st.IsName("Idle") || st.IsName("Empty"))
+                    animatingPlayerHandStartFrame.Remove(id);
+            }
+            return true;
+        }
+
+        // Loop wrap & camera/timeline playback safety helpers.
+        public static float CorrectPlaybackTime(SHReplaysManager mgr, float playbackTime)
+        {
+            float total = mgr != null ? mgr.ReplayTotalTime : 0f;
+            if (total <= 0f)
+                return 0f;
+            float wrapEnd = total > 1e-3f ? (total - 1e-4f) : total;
+            if (playbackTime < 0f)
+            {
+                while (playbackTime < 0f)
+                    playbackTime += total;
+                if (playbackTime >= wrapEnd)
+                    playbackTime = total > 2e-3f ? (total - 1e-3f) : 0f;
+                return playbackTime;
+            }
+            while (playbackTime >= wrapEnd)
+                playbackTime -= total;
+            if (playbackTime < 0f)
+                playbackTime = 0f;
+            return playbackTime;
+        }
+
+        public static bool ShouldLoopAtEnd(float currentTime)
+        {
+            SHReplaysManager mgr = SHReplaysManager.Instance;
+            if (mgr == null)
+                return false;
+            float total = mgr.ReplayTotalTime;
+            if (total <= 0f)
+                return false;
+            float wrapEnd = total > 1e-3f ? (total - 1e-4f) : total;
+            return currentTime >= wrapEnd;
+        }
+
+        public static void SetCameraMimicActiveSafe(SHCameraMimicObject camMimic, bool active)
+        {
+            if (camMimic == null)
+                return;
+            GameObject go = camMimic.MimicObject;
+            if (go == null || go.activeSelf == active)
+                return;
+            if (active)
+            {
+                // Activate the mimic GameObject BEFORE ReplaceStandardCamera() reparents
+                // StandardCamera beneath it, so StandardCamera never momentarily deactivates
+                // and trips VitaDirectOverlay.OnDisable().
+                go.SetActive(true);
+                CameraManager.Instance.ReplaceStandardCamera(camMimic.MimicComponent.Camera);
+                SHCameraMimicObject.Current = camMimic;
+                return;
+            }
+            SHReplaysManager mgr = SHReplaysManager.Instance;
+            if (mgr != null && mgr.Playback && SHCameraMimicObject.Current == camMimic)
+            {
+                float total = mgr.ReplayTotalTime;
+                if (total > 0f && mgr.PlaybackTime >= total - 0.05f)
+                    return;
+            }
+            CameraManager.Instance.ReturnToStandardCamera();
+            SHCameraMimicObject.Current = null;
+            go.SetActive(false);
+        }
+
+        public static void ApplyOutOfRangeVisibility(bool wasBeforeStart, SHMimicObject mimicObj, SHKeyFrame kf, float time)
+        {
+            if (mimicObj == null || kf == null)
+                return;
+            if (wasBeforeStart)
+            {
+                // When rewinding before an object's first recorded timestamp (kf[0].Time > 0),
+                // force it inactive so Loop #2 starts with zero stray mid-level shards.
+                bool vis = kf.Time > 0f ? false : kf.Visible;
+                mimicObj.SetMimicObjectActive(vis);
+                if (vis)
+                    kf.ApplyKeyFrame(mimicObj.MimicComponent, null, 0f);
+                return;
+            }
+            mimicObj.SetMimicObjectActive(kf.Visible);
+        }
+
         public static bool ShouldTick(LevelFlowControl flow)
         {
             return VitaPostFX.Enabled() && flow.EndWithReplay && frame != Time.frameCount &&
@@ -847,10 +1136,56 @@ namespace SHCompat
 
         public static void RegisterPiotr(PiotrThis p)
         {
-            if (p == null) return;
+            if (p == null || deferWeaponPiotrDepth > 0) return;
+            VitaScriptOpt.EnsureSceneUnloadedHook();
             int id = p.GetInstanceID();
             if (trackedPiotrIds.Add(id))
                 trackedPiotrs.Add(p);
+        }
+
+        static void PruneTrackedList<T>(List<T> list, HashSet<int> ids, Scene unloadedScene, bool hasUnloadedScene) where T : Component
+        {
+            int count = list.Count;
+            if (count == 0)
+                return;
+            int write = 0;
+            for (int i = 0; i < count; ++i)
+            {
+                T c = list[i];
+                if (c == null)
+                    continue;
+                if (hasUnloadedScene)
+                {
+                    GameObject go = c.gameObject;
+                    if (go == null || go.scene == unloadedScene)
+                        continue;
+                }
+                list[write++] = c;
+            }
+            if (write < count)
+            {
+                list.RemoveRange(write, count - write);
+                ids.Clear();
+                for (int i = 0; i < write; ++i)
+                    ids.Add(list[i].GetInstanceID());
+            }
+        }
+
+        public static void ClearTrackedRegistries(Scene unloadedScene)
+        {
+            PruneTrackedList(trackedPiotrs, trackedPiotrIds, unloadedScene, true);
+            PruneTrackedList(trackedControllers, trackedControllerIds, unloadedScene, true);
+            PruneTrackedList(trackedAnimators, trackedAnimatorIds, unloadedScene, true);
+            deferredWeaponPiotrs.Clear();
+            deferredPlayerHandRecorderIds.Clear();
+            animatingPlayerHandStartFrame.Clear();
+        }
+
+        public static void PruneTrackedRegistries()
+        {
+            PruneTrackedList(trackedPiotrs, trackedPiotrIds, default(Scene), false);
+            PruneTrackedList(trackedControllers, trackedControllerIds, default(Scene), false);
+            PruneTrackedList(trackedAnimators, trackedAnimatorIds, default(Scene), false);
         }
 
         public static PiotrThis[] ActivePiotrThis()
@@ -879,6 +1214,7 @@ namespace SHCompat
         public static void RegisterAiController(PejAiController c)
         {
             if (c == null) return;
+            VitaScriptOpt.EnsureSceneUnloadedHook();
             int id = c.GetInstanceID();
             if (trackedControllerIds.Add(id))
                 trackedControllers.Add(c);
@@ -917,6 +1253,7 @@ namespace SHCompat
         public static void RegisterAiAnimator(PejAiAnimator a)
         {
             if (a == null) return;
+            VitaScriptOpt.EnsureSceneUnloadedHook();
             int id = a.GetInstanceID();
             if (trackedAnimatorIds.Add(id))
                 trackedAnimators.Add(a);

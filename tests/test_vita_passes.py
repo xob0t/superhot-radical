@@ -558,6 +558,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaMusic: limited death music lookup to audio source owners on Vita",
             "VitaSpawn: prewarm up to two inactive enemies for later factory spawns on Vita",
             "VitaPlayback: stagger all replay mimics, cap replay particle allocs, fast timeline copy, tracked handoff queries, disable Vita Killstagram edit prompt",
+            "VitaPlayback: deferred held-weapon/PlayerHand recording, melee/throwable/Hotswitch mode=Weapon promotion, loop wrap & Loop #2 out-of-range visibility fixes, StopPlayback rewind ambient typo fix",
             "VitaTextWarmup: sample gameplay font atlases after TextManager.LoadFonts on Vita",
             "VitaTextBounds: reuse projected box bounds within TypogenicText.GetScreenRect on Vita",
             "VitaScriptOpt: cached the hierarchy per PejAiAnimator.ChangeLayerToDead() call",
@@ -828,6 +829,67 @@ class VitaPackAndPassTests(unittest.TestCase):
             'blockReason = "asciiOverlay";',
         ):
             self.assertIn(sym, pfx_src, f"VitaPostFX.cs missing {sym}")
+
+    def test_vita_replay_hands_loops_and_registry_leaks_invariants(self):
+        pb_src = (REPO / "recovered" / "compat" / "VitaPlayback.cs").read_text(encoding="utf-8")
+        pb_pass = (REPO / "recovered" / "passes" / "VitaPlayback.cs").read_text(encoding="utf-8")
+        opt_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        pfx_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
+
+        # 1. HandManager.Pickup / GiveTakeDownWeapon defer PiotrThis.OnEnable via try/finally,
+        #    and PlayerHand records Takedown/male post-Animator at full frame rate in LateUpdate().
+        self.assertIn("InstantiateWeaponDeferred", pb_src)
+        self.assertIn("TryDeferPiotrOnEnable", pb_src)
+        self.assertIn("FlushDeferredWeaponPiotrs", pb_src)
+        self.assertIn("OnPlayerHandAnimStart", pb_src)
+        self.assertIn("OnPlayerHandAnimExit", pb_src)
+        self.assertIn("OnPlayerHandLateUpdate", pb_src)
+        inst_def = pb_src.split("public static GameObject InstantiateWeaponDeferred(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("try", inst_def)
+        self.assertIn("finally", inst_def)
+        self.assertIn("deferWeaponPiotrDepth--;", inst_def)
+        self.assertIn("GiveTakeDownWeapon", pb_pass)
+        self.assertIn('"PlayerHand"', pb_pass)
+
+        # 2. Melee chunk / throwable item / Hotswitch held-weapon mode=Weapon promotion & stride refresh.
+        self.assertIn("PrepareRecorderAsHeldWeapon", pb_src)
+        prep_held = pb_src.split("public static void PrepareRecorderAsHeldWeapon(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("recorder.ReleaseMimic();", prep_held)
+        self.assertIn("recorder.Clear();", prep_held)
+        self.assertIn("PiotrThis.PiotringMode.Weapon", prep_held)
+        self.assertIn("VitaScriptOpt.RefreshActivePiotrFixedStride(recorder);", prep_held)
+        self.assertIn("NormalizeHeldWeaponPiotrMode", pb_src)
+        self.assertIn('"Motorola"', pb_src)
+        self.assertIn("RefreshActivePiotrFixedStride", opt_src)
+        self.assertIn("if (rb == null || rb.isKinematic)", opt_src)
+        self.assertIn("UseChunkAsMeleeWeapon", pb_pass)
+        self.assertIn("ThrowableItemWeapon", pb_pass)
+        self.assertIn("SimpleMeleeWeapon", pb_pass)
+
+        # 3. Static registry cleanup on SceneManager.sceneUnloaded and scene transitions.
+        self.assertIn("SceneManager.sceneUnloaded += OnSceneUnloaded;", opt_src)
+        self.assertIn("PruneActiveFixedPiotrs", opt_src)
+        self.assertIn("VitaPlayback.ClearTrackedRegistries(unloadedScene);", opt_src)
+        self.assertIn("VitaPlayback.PruneTrackedRegistries();", opt_src)
+        self.assertIn("VitaSpawnEffect.ClearForUnloadedScene(unloadedScene);", opt_src)
+        self.assertIn("ClearTrackedRegistries", pb_src)
+        self.assertIn("PruneTrackedRegistries", pb_src)
+
+        # 4. Loop #1 T_end wrap, camera mimic activation order, Loop #2 out-of-range visibility,
+        #    StopPlayback rewind ambient typo fix, and Playback ShouldCustomProjRenderIntoTexture.
+        self.assertIn("CorrectPlaybackTime", pb_src)
+        self.assertIn("ShouldLoopAtEnd", pb_src)
+        self.assertIn("SetCameraMimicActiveSafe", pb_src)
+        set_cam = pb_src.split("public static void SetCameraMimicActiveSafe(", 1)[1].split("\n        }", 1)[0]
+        set_cam_code = "\n".join(line.split("//", 1)[0] for line in set_cam.splitlines())
+        self.assertLess(set_cam_code.index("go.SetActive(true);"), set_cam_code.index("ReplaceStandardCamera"))
+        self.assertIn("ApplyOutOfRangeVisibility", pb_src)
+        out_range = pb_src.split("public static void ApplyOutOfRangeVisibility(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("kf.Time > 0f ? false : kf.Visible", out_range)
+        self.assertIn("replayRewindAmbient", pb_pass)
+        self.assertIn("StopPlayback", pb_pass)
+        should_proj = pfx_src.split("internal static bool ShouldCustomProjRenderIntoTexture(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("replayMgr != null && replayMgr.Playback", should_proj)
 
 
 if __name__ == "__main__":
