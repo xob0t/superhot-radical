@@ -651,45 +651,53 @@ namespace SHCompat
             if (eligibleRenderers.Count < s_MinRenderers)
                 return;
 
-            // Only combine groups with >= 2 submeshes; track which source renderers had ALL their
-            // submeshes combined so we disable only completely absorbed renderers.
-            var rendererTotalSubs = new Dictionary<int, int>();
-            var rendererMergedSubs = new Dictionary<int, int>();
-            for (int i = 0; i < eligibleRenderers.Count; i++)
-            {
-                MeshRenderer mr = eligibleRenderers[i];
-                MeshFilter mf = mr.GetComponent<MeshFilter>();
-                rendererTotalSubs[mr.GetInstanceID()] = mf.sharedMesh.subMeshCount;
-            }
-
-            var activeGroups = new List<KeyValuePair<BatchKey, List<EligibleSubmesh>>>();
-            foreach (var kv in groups)
-            {
-                if (kv.Value.Count < 2)
-                    continue;
-                activeGroups.Add(kv);
-                for (int i = 0; i < kv.Value.Count; i++)
-                {
-                    int rid = kv.Value[i].Renderer.GetInstanceID();
-                    int c;
-                    rendererMergedSubs.TryGetValue(rid, out c);
-                    rendererMergedSubs[rid] = c + 1;
-                }
-            }
-
-            // Exclude any renderer that would only be partially combined (e.g. one submesh in a
-            // singleton group and another in a multi-submesh group).
+            // Iteratively prune any renderer that has a submesh in a group with < 2 surviving
+            // submeshes so we never partially combine and disable a multi-submesh renderer whose
+            // sibling group later shrank to 1.
             var fullyAbsorbedIds = new HashSet<int>();
             for (int i = 0; i < eligibleRenderers.Count; i++)
+                fullyAbsorbedIds.Add(eligibleRenderers[i].GetInstanceID());
+
+            bool pruned = true;
+            while (pruned && fullyAbsorbedIds.Count >= s_MinRenderers)
             {
-                int rid = eligibleRenderers[i].GetInstanceID();
-                int merged;
-                if (rendererMergedSubs.TryGetValue(rid, out merged) && merged == rendererTotalSubs[rid])
-                    fullyAbsorbedIds.Add(rid);
+                pruned = false;
+                foreach (var kv in groups)
+                {
+                    List<EligibleSubmesh> list = kv.Value;
+                    int alive = 0;
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        if (fullyAbsorbedIds.Contains(list[i].Renderer.GetInstanceID()))
+                            alive++;
+                    }
+                    if (alive > 0 && alive < 2)
+                    {
+                        for (int i = 0; i < list.Count; i++)
+                        {
+                            if (fullyAbsorbedIds.Remove(list[i].Renderer.GetInstanceID()))
+                                pruned = true;
+                        }
+                    }
+                }
             }
 
             if (fullyAbsorbedIds.Count < s_MinRenderers)
                 return;
+
+            var activeGroups = new List<KeyValuePair<BatchKey, List<EligibleSubmesh>>>();
+            foreach (var kv in groups)
+            {
+                List<EligibleSubmesh> list = kv.Value;
+                int alive = 0;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (fullyAbsorbedIds.Contains(list[i].Renderer.GetInstanceID()))
+                        alive++;
+                }
+                if (alive >= 2)
+                    activeGroups.Add(kv);
+            }
 
             var meshVertCache = new Dictionary<int, Vector3[]>();
             var meshNormCache = new Dictionary<int, Vector3[]>();
@@ -758,6 +766,7 @@ namespace SHCompat
                         }
 
                         int nv = srcV.Length;
+                        int nt = srcTris.Length;
                         bool compactVerts = m.subMeshCount > 1;
                         int usedVerts = nv;
                         if (compactVerts)
@@ -767,11 +776,16 @@ namespace SHCompat
                             for (int k = 0; k < nv; k++)
                                 vertRemap[k] = -1;
                             usedVerts = 0;
-                            for (int t = 0; t < srcTris.Length; t++)
+                            for (int t = 0; t + 2 < nt; t += 3)
                             {
-                                int vi = srcTris[t];
-                                if (vi >= 0 && vi < nv && vertRemap[vi] < 0)
-                                    vertRemap[vi] = usedVerts++;
+                                int i0 = srcTris[t];
+                                int i1 = srcTris[t + 1];
+                                int i2 = srcTris[t + 2];
+                                if (i0 < 0 || i0 >= nv || i1 < 0 || i1 >= nv || i2 < 0 || i2 >= nv)
+                                    continue;
+                                if (vertRemap[i0] < 0) vertRemap[i0] = usedVerts++;
+                                if (vertRemap[i1] < 0) vertRemap[i1] = usedVerts++;
+                                if (vertRemap[i2] < 0) vertRemap[i2] = usedVerts++;
                             }
                             if (usedVerts == 0)
                             {
@@ -834,20 +848,30 @@ namespace SHCompat
                                     outUv2s.Add(Vector2.zero);
                             }
 
-                            int nt = srcTris.Length;
-                            if (flipWinding)
+                            for (int t = 0; t + 2 < nt; t += 3)
                             {
-                                for (int t = 0; t + 2 < nt; t += 3)
+                                int i0 = srcTris[t];
+                                int i1 = srcTris[t + 1];
+                                int i2 = srcTris[t + 2];
+                                if (i0 < 0 || i0 >= nv || i1 < 0 || i1 >= nv || i2 < 0 || i2 >= nv)
+                                    continue;
+                                int r0 = vertRemap[i0];
+                                int r1 = vertRemap[i1];
+                                int r2 = vertRemap[i2];
+                                if (r0 < 0 || r1 < 0 || r2 < 0)
+                                    continue;
+                                if (flipWinding)
                                 {
-                                    outTris.Add(baseVert + vertRemap[srcTris[t]]);
-                                    outTris.Add(baseVert + vertRemap[srcTris[t + 2]]);
-                                    outTris.Add(baseVert + vertRemap[srcTris[t + 1]]);
+                                    outTris.Add(baseVert + r0);
+                                    outTris.Add(baseVert + r2);
+                                    outTris.Add(baseVert + r1);
                                 }
-                            }
-                            else
-                            {
-                                for (int t = 0; t < nt; t++)
-                                    outTris.Add(baseVert + vertRemap[srcTris[t]]);
+                                else
+                                {
+                                    outTris.Add(baseVert + r0);
+                                    outTris.Add(baseVert + r1);
+                                    outTris.Add(baseVert + r2);
+                                }
                             }
                         }
                         else
@@ -871,20 +895,25 @@ namespace SHCompat
                                     outUv2s.Add(Vector2.zero);
                             }
 
-                            int nt = srcTris.Length;
-                            if (flipWinding)
+                            for (int t = 0; t + 2 < nt; t += 3)
                             {
-                                for (int t = 0; t + 2 < nt; t += 3)
+                                int i0 = srcTris[t];
+                                int i1 = srcTris[t + 1];
+                                int i2 = srcTris[t + 2];
+                                if (i0 < 0 || i0 >= nv || i1 < 0 || i1 >= nv || i2 < 0 || i2 >= nv)
+                                    continue;
+                                if (flipWinding)
                                 {
-                                    outTris.Add(baseVert + srcTris[t]);
-                                    outTris.Add(baseVert + srcTris[t + 2]);
-                                    outTris.Add(baseVert + srcTris[t + 1]);
+                                    outTris.Add(baseVert + i0);
+                                    outTris.Add(baseVert + i2);
+                                    outTris.Add(baseVert + i1);
                                 }
-                            }
-                            else
-                            {
-                                for (int t = 0; t < nt; t++)
-                                    outTris.Add(baseVert + srcTris[t]);
+                                else
+                                {
+                                    outTris.Add(baseVert + i0);
+                                    outTris.Add(baseVert + i1);
+                                    outTris.Add(baseVert + i2);
+                                }
                             }
                         }
 
