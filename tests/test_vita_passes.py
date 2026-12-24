@@ -960,16 +960,26 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("GetComponentsInChildren<Renderer>(false)", prune_vis_code)
         self.assertNotIn("GetComponentsInChildren<MeshRenderer>(false)", prune_vis_code)
 
-        # 3. Scaled-time ragdoll/debris grace (no mid-air slow-mo unscaled freezing).
+        # 3. Slow-mo-safe scaled-OR-unscaled ragdoll/debris grace (avoids 5-14s real-time stalls
+        #    at SUPERHOT timeScale=0.05 while keeping normal-speed flight & ragdoll motion intact).
+        self.assertIn("s_DebrisGraceTime = 0.30f;", opt_src)
+        self.assertIn("s_DebrisUnscaledGraceTime = 0.80f;", opt_src)
+        self.assertIn("s_DebrisEmergencyUnscaledGraceTime = 0.35f;", opt_src)
+        self.assertIn("s_DebrisUnscaledAutoFreezeTime = 2.0f;", opt_src)
         self.assertIn("s_RagdollGraceTime = 0.55f;", opt_src)
+        self.assertIn("s_RagdollUnscaledGraceTime = 0.80f;", opt_src)
         self.assertIn("s_RagdollAutoFreezeTime = 1.2f;", opt_src)
-        self.assertNotIn("s_DebrisUnscaledGraceTime", opt_src)
-        self.assertNotIn("s_RagdollUnscaledGraceTime", opt_src)
+        self.assertIn("s_RagdollUnscaledAutoFreezeTime = 3.0f;", opt_src)
         prune_debris = opt_src.split("static void PruneDebrisQueue(", 1)[1].split("\n        static void PruneRagdollQueue(", 1)[0]
-        self.assertIn("count > emergencyCap && (age >= 0.25f || slow)", prune_debris)
+        self.assertIn("float uAge = unscaledNow - e.SpawnUnscaledTime;", prune_debris)
+        self.assertIn("age >= s_DebrisGraceTime || uAge >= s_DebrisUnscaledGraceTime", prune_debris)
+        self.assertIn("age >= 0.25f || uAge >= s_DebrisEmergencyUnscaledGraceTime", prune_debris)
         prune_rag = opt_src.split("static void PruneRagdollQueue(", 1)[1].split("\n        public static void RegisterVitaDebrisObjects(", 1)[0]
-        self.assertIn("age >= s_RagdollAutoFreezeTime", prune_rag)
-        self.assertIn("age >= s_RagdollGraceTime", prune_rag)
+        self.assertIn("float uAge = unscaledNow - e.SpawnUnscaledTime;", prune_rag)
+        self.assertIn("age >= s_RagdollAutoFreezeTime || uAge >= s_RagdollUnscaledAutoFreezeTime", prune_rag)
+        self.assertIn("age >= s_RagdollGraceTime || uAge >= s_RagdollUnscaledGraceTime", prune_rag)
+        self.assertIn("idx++;", prune_rag)
+        self.assertNotIn("break;", prune_rag)
 
         # 4. Extended SplineTrailRenderer.LateUpdate null guard (mesh, vertices, advancedParameters).
         nre_guard = opt_pass.split("// 18a. SplineTrailRenderer.LateUpdate()", 1)[1].split("// 18b. TirAlleyFlowControl", 1)[0]
@@ -1171,6 +1181,122 @@ class VitaPackAndPassTests(unittest.TestCase):
             "unguardedFadeOutAndDestroy > 0",
         ):
             self.assertIn(token, nre_pass)
+
+    def test_vita_crowd_combat_perf_invariants(self):
+        opt_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+
+        # 1. Slow-mo-safe debris & ragdoll pruning, no break; stall in ragdoll queues, and dynamic
+        #    s_MaxVisibleFrozenRagdolls (2 -> 1 when live enemies >= 5).
+        prune_vis = opt_src.split("static void PruneVisibleFrozenQueues(", 1)[1].split(
+            "\n        public static void DeactivateLiveDebrisForPlayback(", 1
+        )[0]
+        self.assertIn("int maxVisRagdolls = GetEffectiveMaxVisibleFrozenRagdolls();", prune_vis)
+        self.assertIn("s_FrozenRagdolls.Count > maxVisRagdolls", prune_vis)
+        self.assertNotIn("break;", prune_vis)
+
+        eff_vis = opt_src.split("static int GetEffectiveMaxVisibleFrozenRagdolls()", 1)[1].split(
+            "\n        static bool IsCrowdStaggerEligibleForAnimator(", 1
+        )[0]
+        self.assertIn("s_CrowdLiveCount >= s_CrowdEnemyThreshold ? 1 : s_MaxVisibleFrozenRagdolls", eff_vis)
+
+        tick_phys = opt_src.split("public static void TickVitaPhysicsBudgets(", 1)[1].split(
+            "\n        // --- ObjectSinner.Update()", 1
+        )[0]
+        self.assertIn("int maxVisRagdolls = GetEffectiveMaxVisibleFrozenRagdolls();", tick_phys)
+        self.assertIn("s_FrozenRagdolls.Count <= maxVisRagdolls", tick_phys)
+        self.assertIn("s_FrozenRagdolls.Count > maxVisRagdolls", tick_phys)
+
+        # 2. Enemy body-part shard cap (BodyMeshCutter + CustomEnemyHead) keeping largest shards by
+        #    bounds volume while preserving AnimHDRPhase / HDRChainReaction / replay recording.
+        self.assertIn("static int s_MaxBodyPartShards = 4;", opt_src)
+        self.assertIn('"SUPERHOT_VITA_MAX_BODY_SHARDS"', opt_src)
+        cap_sub = opt_src.split("public static BodyMeshCutter.SubMeshData[] CapBodyPartSubMeshes(", 1)[1].split(
+            "\n        static int s_GlassColSoundOwnerId", 1
+        )[0]
+        self.assertIn("if (!VitaPostFX.Enabled() || subMeshes == null)", cap_sub)
+        self.assertIn("MeasureSubMeshBoundsVolume(sm, verts)", cap_sub)
+        self.assertIn("s_SubMeshPruneBuf", cap_sub)
+        self.assertIn("s_SubMeshVolBuf", cap_sub)
+
+        prune_head = opt_src.split("public static void PruneCustomHeadShatterBeforeActivate(", 1)[1].split(
+            "\n        static readonly List<int> s_BodyShardIdxBuf", 1
+        )[0]
+        self.assertIn("if (!VitaPostFX.Enabled() || shatteredInstance == null)", prune_head)
+        self.assertIn("PruneShatterChildren(shatteredInstance, s_MaxBodyPartShards, detachAndDestroy: true);", prune_head)
+
+        prune_part = opt_src.split("public static void PruneBodyPartBeforeShatter(", 1)[1].split(
+            "\n        static readonly List<BodyMeshCutter.SubMeshData> s_SubMeshPruneBuf", 1
+        )[0]
+        self.assertIn("if (!VitaPostFX.Enabled() || part == null)", prune_part)
+        self.assertIn("MeasureGameObjectBoundsVolume(objs[i])", prune_part)
+        self.assertIn("MeasureSubMeshBoundsVolume(meshes[i], verts)", prune_part)
+        self.assertIn("part.ShatterObjects = keptObjs;", prune_part)
+        self.assertIn("part.ShatterMeshes = keptMeshes;", prune_part)
+
+        reg_rag = opt_src.split("public static void RegisterVitaRagdoll(", 1)[1].split(
+            "\n        public static void TickVitaPhysicsBudgets(", 1
+        )[0]
+        self.assertIn("root.GetComponentInParent<PejAiBody>()", reg_rag)
+
+        shatter_pass = opt_pass.split("static int PatchCombatShatterPhysics(", 1)[1].split(
+            "\n    // =========================================================================\n    // 11. Vita combat", 1
+        )[0]
+        for token in (
+            '"CollectSubmeshesByVertexColor"',
+            '"CapBodyPartSubMeshes"',
+            "VitaScriptOpt: capped BodyMeshCutter.CollectSubmeshesByVertexColor() shards on Vita",
+            '"RemoveBodyPart"',
+            '"PruneBodyPartBeforeShatter"',
+            "VitaScriptOpt: capped BodyPartMeshCutter.RemoveBodyPart() shards before activation on Vita",
+            '"PruneCustomHeadShatterBeforeActivate"',
+            "VitaScriptOpt: capped CustomEnemyHead.Shatter() shards before activation on Vita",
+        ):
+            self.assertIn(token, shatter_pass)
+
+        # 3. Crowd-adaptive Enemy Animator, FinalIK, and LOD budget (zero GC allocs, replay-safe,
+        #    protects closest 3 enemies + firing/grace/melee/grab/rotation).
+        self.assertIn("static int s_CrowdEnemyThreshold = 5;", opt_src)
+        self.assertIn("static int s_VitaMaxHighLodEnemies = 4;", opt_src)
+        self.assertIn('"SUPERHOT_VITA_CROWD_ENEMY_THRESHOLD"', opt_src)
+        self.assertIn('"SUPERHOT_VITA_MAX_HIGH_LOD_ENEMIES"', opt_src)
+
+        snap = opt_src.split("static void EnsureCrowdSnapshot()", 1)[1].split(
+            "\n        static int GetEffectiveMaxVisibleFrozenRagdolls()", 1
+        )[0]
+        self.assertIn("if (replayMgr != null && replayMgr.Playback)", snap)
+        self.assertIn("PejAiManager.CURRENT", snap)
+        self.assertIn("s_CrowdClosestAnimId0", snap)
+        self.assertIn("s_CrowdClosestAnimId1", snap)
+        self.assertIn("s_CrowdClosestAnimId2", snap)
+        self.assertIn("s_CrowdClosestLookAtTfId0", snap)
+        self.assertNotIn("new ", snap)
+
+        anim_lod = opt_src.split("public static bool PrepareEnemyAnimatorLateUpdate(", 1)[1].split(
+            "\n        // --- 3.", 1
+        )[0]
+        self.assertIn("bool crowdStagger = IsCrowdStaggerEligibleForAnimator(id);", anim_lod)
+        self.assertIn("wantStagger = behindCam || farVisible || crowdStagger;", anim_lod)
+        # Firing, grace, grab, body-rotation, aiming, and close melee must remain outside crowdStagger.
+        self.assertLess(anim_lod.index("bool critical ="), anim_lod.index("crowdStagger"))
+        self.assertLess(anim_lod.index("bool closeMelee ="), anim_lod.index("crowdStagger"))
+
+        look_ik = opt_src.split("public static void FastUpdateLookAtIK(", 1)[1].split(
+            "\n        // Per-WeaponSocket post-shot grace", 1
+        )[0]
+        self.assertIn("IsCrowdReducedIKForOwner(ownerTf, true)", look_ik)
+
+        ws_ik = opt_src.split("public static void FastUpdateWeaponSocketIK(", 1)[1].split(
+            "\n        // Exact cross-platform", 1
+        )[0]
+        self.assertIn("IsCrowdReducedIKForOwner(ownerTf, false)", ws_ik)
+        self.assertLess(ws_ik.index("bool inGrace ="), ws_ik.index("IsCrowdReducedIKForOwner(ownerTf, false)"))
+
+        lod_fn = opt_src.split("public static void UpdateEnemiesLODsFast(", 1)[1].split(
+            "\n        public static void CapVitaBurstParticles(", 1
+        )[0]
+        self.assertIn("maxHighLod = s_VitaMaxHighLodEnemies;", lod_fn)
+        self.assertIn("if (c == null || c.IsDead || c._animator == null)", lod_fn)
 
 
 if __name__ == "__main__":
