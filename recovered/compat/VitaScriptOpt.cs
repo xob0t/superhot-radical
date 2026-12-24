@@ -705,6 +705,18 @@ namespace SHCompat
             s_PendingBodyPartCollisions.Clear();
             s_PendingBodyPartCollisionIds.Clear();
             s_DeadEnemyShatterCounts.Clear();
+            s_CrowdFrame = -1;
+            s_CrowdLiveCount = 0;
+            s_CrowdTop3MaxSqrDist = float.MaxValue;
+            s_CrowdClosestAnimId0 = 0;
+            s_CrowdClosestAnimId1 = 0;
+            s_CrowdClosestAnimId2 = 0;
+            s_CrowdClosestTfId0 = 0;
+            s_CrowdClosestTfId1 = 0;
+            s_CrowdClosestTfId2 = 0;
+            s_CrowdClosestLookAtTfId0 = 0;
+            s_CrowdClosestLookAtTfId1 = 0;
+            s_CrowdClosestLookAtTfId2 = 0;
             // Prune destroyed scene recorders from long-lived Piotr & replay registries
             // (keeping any newly-enabled objects belonging to the newly active scene).
             PruneActiveFixedPiotrs(default(Scene), false);
@@ -1100,13 +1112,19 @@ namespace SHCompat
         static int s_MaxGlassShards = 8;
         static int s_MaxGunShards = 8;
         static int s_MaxShatterableShards = 8;
+        static int s_MaxBodyPartShards = 4;
         static bool s_KeepDebrisCCD;
         static bool s_RecordDebrisShards = true;
         static float s_MaxShardConstantForceTime = 0.25f;
         static float s_DebrisGraceTime = 0.30f;
+        static float s_DebrisUnscaledGraceTime = 0.80f;
+        static float s_DebrisEmergencyUnscaledGraceTime = 0.35f;
         static float s_DebrisAutoFreezeTime = 0.70f;
+        static float s_DebrisUnscaledAutoFreezeTime = 2.0f;
         static float s_RagdollGraceTime = 0.55f;
+        static float s_RagdollUnscaledGraceTime = 0.80f;
         static float s_RagdollAutoFreezeTime = 1.2f;
+        static float s_RagdollUnscaledAutoFreezeTime = 3.0f;
         static float s_VisibleDebrisGraceTime = 1.2f;
 
         // --- Vita combat update / replay / burst-particle budgets ---
@@ -1170,6 +1188,7 @@ namespace SHCompat
             s_MaxGlassShards = VitaEnv.GetIntIfAtLeast("SUPERHOT_VITA_MAX_GLASS_SHARDS", s_MaxGlassShards, 2);
             s_MaxGunShards = VitaEnv.GetIntIfAtLeast("SUPERHOT_VITA_MAX_GUN_SHARDS", s_MaxGunShards, 2);
             s_MaxShatterableShards = VitaEnv.GetIntIfAtLeast("SUPERHOT_VITA_MAX_SHATTERABLE_SHARDS", s_MaxShatterableShards, 2);
+            s_MaxBodyPartShards = VitaEnv.GetIntIfAtLeast("SUPERHOT_VITA_MAX_BODY_SHARDS", s_MaxBodyPartShards, 2);
         }
 
         static void EnsureCombatConfig()
@@ -2010,6 +2029,7 @@ namespace SHCompat
             if (object.ReferenceEquals(a, b)) return 0;
             if (a == null) return 1;
             if (b == null) return -1;
+            if (a.IsDead != b.IsDead) return a.IsDead ? 1 : -1;
             Vector3 da = a.transform.position - s_LodPlayerPos;
             Vector3 db = b.transform.position - s_LodPlayerPos;
             float sa = da.sqrMagnitude;
@@ -2018,6 +2038,8 @@ namespace SHCompat
         }
 
         // Exact single-pass replacement for PejAiManager.UpdateEnemiesLODs() (fixes O(N^2) FindClosestEnemies loop).
+        // On Vita, lowers the high-LOD enemy cap from 12 to s_VitaMaxHighLodEnemies (default 4) so indoor
+        // crowd waves keep full LOD for the closest threats while distant/secondary enemies step down to LOD2.
         public static void UpdateEnemiesLODsFast(List<PejAiController> controllers, Transform player)
         {
             if (controllers == null)
@@ -2026,7 +2048,14 @@ namespace SHCompat
             if (count == 0)
                 return;
 
-            if (count <= 12)
+            int maxHighLod = 12;
+            if (VitaPostFX.Enabled())
+            {
+                EnsureAnimConfigParsed();
+                maxHighLod = s_VitaMaxHighLodEnemies;
+            }
+
+            if (count <= maxHighLod)
             {
                 for (int i = 0; i < count; i++)
                 {
@@ -2051,12 +2080,14 @@ namespace SHCompat
             for (int i = 0; i < count; i++)
                 s_LodSorted.Add(controllers[i]);
             s_LodSorted.Sort(s_LodCompare);
-            int highCount = count < 12 ? count : 12;
-            for (int i = 0; i < highCount; i++)
+            int assigned = 0;
+            for (int i = 0; i < count && assigned < maxHighLod; i++)
             {
                 PejAiController c = s_LodSorted[i];
-                if (c != null && c._animator != null)
-                    c._animator.CurrentLOD = (PejAiAnimator.LODLevel)0;
+                if (c == null || c.IsDead || c._animator == null)
+                    continue;
+                c._animator.CurrentLOD = (PejAiAnimator.LODLevel)0;
+                assigned++;
             }
             s_LodSorted.Clear();
         }
@@ -2290,6 +2321,7 @@ namespace SHCompat
                 idx++;
             }
 
+            int maxVisRagdolls = GetEffectiveMaxVisibleFrozenRagdolls();
             idx = 0;
             while (idx < s_FrozenRagdolls.Count)
             {
@@ -2299,7 +2331,7 @@ namespace SHCompat
                     s_FrozenRagdolls.RemoveAt(idx);
                     continue;
                 }
-                if (s_FrozenRagdolls.Count > s_MaxVisibleFrozenRagdolls &&
+                if (s_FrozenRagdolls.Count > maxVisRagdolls &&
                     ((now - e.SpawnTime) >= s_VisibleDebrisGraceTime || (unscaledNow - e.SpawnUnscaledTime) >= 2.5f))
                 {
                     Renderer[] rs = e.Root.GetComponentsInChildren<Renderer>(false);
@@ -2318,7 +2350,7 @@ namespace SHCompat
                     s_FrozenRagdolls.RemoveAt(idx);
                     continue;
                 }
-                break;
+                idx++;
             }
         }
 
@@ -2435,16 +2467,20 @@ namespace SHCompat
                 }
                 int count = s_ActiveDebris.Count;
                 float age = now - e.SpawnTime;
+                float uAge = unscaledNow - e.SpawnUnscaledTime;
                 bool sleeping = e.Body.IsSleeping();
                 bool slow = sleeping || e.Body.velocity.sqrMagnitude < 0.25f;
-                bool minAirDone = age >= s_DebrisGraceTime;
-                bool settled = (age >= 0.30f && sleeping) ||
-                    (age >= s_DebrisAutoFreezeTime && (slow || age >= s_DebrisAutoFreezeTime * 1.4f));
-                // Never freeze airborne debris/limbs mid-flight during slow-mo; require scaled
-                // flight time or low velocity even when hitting the emergency cap (22).
+                // Gate pruning on either scaled OR unscaled age so slow-mo (timeScale=0.05) cannot
+                // stretch 0.25-0.70s game time into 5-14 real seconds while still letting bursts fly
+                // apart cleanly before freezing.
+                bool minAirDone = age >= s_DebrisGraceTime || uAge >= s_DebrisUnscaledGraceTime;
+                bool emergencyAirDone = age >= 0.25f || uAge >= s_DebrisEmergencyUnscaledGraceTime;
+                bool settled = ((age >= 0.30f || uAge >= s_DebrisUnscaledGraceTime) && sleeping) ||
+                    (age >= s_DebrisAutoFreezeTime && (slow || age >= s_DebrisAutoFreezeTime * 1.4f)) ||
+                    (uAge >= s_DebrisUnscaledAutoFreezeTime && (slow || uAge >= s_DebrisUnscaledAutoFreezeTime * 1.4f));
                 int emergencyCap = s_HardMaxActiveDebris + 6;
                 bool overHard = count > s_HardMaxActiveDebris &&
-                    (minAirDone || (age >= 0.25f && slow) || (count > emergencyCap && (age >= 0.25f || slow)));
+                    (minAirDone || emergencyAirDone || (count > emergencyCap && slow));
                 bool overSoft = enforceSoftCap && count > s_MaxActiveDebris &&
                     minAirDone && slow;
                 if (settled || overHard || overSoft)
@@ -2469,16 +2505,17 @@ namespace SHCompat
                     continue;
                 }
                 float age = now - e.SpawnTime;
-                bool settled = age >= s_RagdollAutoFreezeTime;
+                float uAge = unscaledNow - e.SpawnUnscaledTime;
+                bool settled = age >= s_RagdollAutoFreezeTime || uAge >= s_RagdollUnscaledAutoFreezeTime;
                 bool overCap = s_ActiveRagdolls.Count > s_MaxActiveRagdolls &&
-                    age >= s_RagdollGraceTime;
+                    (age >= s_RagdollGraceTime || uAge >= s_RagdollUnscaledGraceTime);
                 if (settled || overCap)
                 {
                     FreezeRagdollEntry(e);
                     s_ActiveRagdolls.RemoveAt(idx);
                     continue;
                 }
-                break;
+                idx++;
             }
         }
 
@@ -2689,6 +2726,241 @@ namespace SHCompat
             PruneShatterChildren(cachedFragments, s_MaxShatterableShards, detachAndDestroy: true);
         }
 
+        public static void PruneCustomHeadShatterBeforeActivate(GameObject shatteredInstance)
+        {
+            if (!VitaPostFX.Enabled() || shatteredInstance == null)
+                return;
+            EnsurePhysConfig();
+            PruneShatterChildren(shatteredInstance, s_MaxBodyPartShards, detachAndDestroy: true);
+        }
+
+        static readonly List<int> s_BodyShardIdxBuf = new List<int>(16);
+        static readonly List<float> s_BodyShardVolBuf = new List<float>(16);
+
+        static float MeasureGameObjectBoundsVolume(GameObject go)
+        {
+            if (go == null)
+                return 0f;
+            MeshFilter mf = go.GetComponent<MeshFilter>();
+            if (mf == null || mf.sharedMesh == null)
+                return 0f;
+            Vector3 sz = mf.sharedMesh.bounds.size;
+            Vector3 sc = go.transform.localScale;
+            float sx = Math.Abs(sz.x * sc.x);
+            float sy = Math.Abs(sz.y * sc.y);
+            float szz = Math.Abs(sz.z * sc.z);
+            if (sx < 1e-4f) sx = 1e-4f;
+            if (sy < 1e-4f) sy = 1e-4f;
+            if (szz < 1e-4f) szz = 1e-4f;
+            return sx * sy * szz;
+        }
+
+        // Caps pre-baked and runtime enemy body-part shatter shards on Vita right before
+        // BodyPartMeshCutter.RemoveBodyPart() activates ShatterParent (enemy prefabs store
+        // pre-baked ShatterObjects such as 10-shard heads and 7-shard thighs without calling
+        // Init() at runtime). Keeps the s_MaxBodyPartShards largest shards by bounds volume,
+        // detaches/destroys dropped pieces before activation so they never create Rigidbodies,
+        // PiotrThis mimics, or AnimHDRPhase components, and compacts ShatterObjects/ShatterMeshes.
+        public static void PruneBodyPartBeforeShatter(BodyPartMeshCutter part)
+        {
+            if (!VitaPostFX.Enabled() || part == null)
+                return;
+            EnsurePhysConfig();
+            int maxShards = s_MaxBodyPartShards;
+            GameObject[] objs = part.ShatterObjects;
+            if (maxShards <= 0 || objs == null || objs.Length <= maxShards)
+                return;
+
+            int n = objs.Length;
+            BodyMeshCutter.SubMeshData[] meshes = part.ShatterMeshes;
+            bool hasMatchingMeshes = meshes != null && meshes.Length == n;
+            Vector3[] verts = null;
+            if (!part.ReadyToShatter && hasMatchingMeshes && part.SkinnedMeshRenderer != null)
+            {
+                Mesh shared = part.SkinnedMeshRenderer.sharedMesh;
+                if (shared != null)
+                    verts = shared.vertices;
+            }
+
+            s_BodyShardIdxBuf.Clear();
+            s_BodyShardVolBuf.Clear();
+            for (int i = 0; i < n; i++)
+            {
+                float vol;
+                if (part.ReadyToShatter || !hasMatchingMeshes)
+                    vol = MeasureGameObjectBoundsVolume(objs[i]);
+                else
+                    vol = MeasureSubMeshBoundsVolume(meshes[i], verts);
+                s_BodyShardIdxBuf.Add(i);
+                s_BodyShardVolBuf.Add(vol);
+            }
+
+            // Partial selection: bubble the maxShards largest indices into [0..maxShards-1].
+            for (int i = 0; i < maxShards; i++)
+            {
+                int best = i;
+                float bestVol = s_BodyShardVolBuf[i];
+                for (int j = i + 1; j < n; j++)
+                {
+                    if (s_BodyShardVolBuf[j] > bestVol)
+                    {
+                        bestVol = s_BodyShardVolBuf[j];
+                        best = j;
+                    }
+                }
+                if (best != i)
+                {
+                    int tmpIdx = s_BodyShardIdxBuf[i];
+                    s_BodyShardIdxBuf[i] = s_BodyShardIdxBuf[best];
+                    s_BodyShardIdxBuf[best] = tmpIdx;
+                    float tmpV = s_BodyShardVolBuf[i];
+                    s_BodyShardVolBuf[i] = s_BodyShardVolBuf[best];
+                    s_BodyShardVolBuf[best] = tmpV;
+                }
+            }
+
+            for (int i = maxShards; i < n; i++)
+            {
+                GameObject dgo = objs[s_BodyShardIdxBuf[i]];
+                if (dgo == null)
+                    continue;
+                MeshRenderer mr = dgo.GetComponent<MeshRenderer>();
+                if (mr != null)
+                    mr.enabled = false;
+                Collider col = dgo.GetComponent<Collider>();
+                if (col != null)
+                    col.enabled = false;
+                Rigidbody rb = dgo.GetComponent<Rigidbody>();
+                if (rb != null)
+                    rb.isKinematic = true;
+                PiotrThis piotr = dgo.GetComponent<PiotrThis>();
+                if (piotr != null)
+                    piotr.enabled = false;
+                dgo.SetActive(false);
+                dgo.transform.SetParent(null, false);
+                UnityEngine.Object.Destroy(dgo);
+            }
+
+            var keptObjs = new GameObject[maxShards];
+            for (int i = 0; i < maxShards; i++)
+                keptObjs[i] = objs[s_BodyShardIdxBuf[i]];
+            part.ShatterObjects = keptObjs;
+
+            if (hasMatchingMeshes)
+            {
+                var keptMeshes = new BodyMeshCutter.SubMeshData[maxShards];
+                for (int i = 0; i < maxShards; i++)
+                    keptMeshes[i] = meshes[s_BodyShardIdxBuf[i]];
+                part.ShatterMeshes = keptMeshes;
+            }
+
+            s_BodyShardIdxBuf.Clear();
+            s_BodyShardVolBuf.Clear();
+        }
+
+        static readonly List<BodyMeshCutter.SubMeshData> s_SubMeshPruneBuf = new List<BodyMeshCutter.SubMeshData>(16);
+        static readonly List<float> s_SubMeshVolBuf = new List<float>(16);
+
+        static float MeasureSubMeshBoundsVolume(BodyMeshCutter.SubMeshData sm, Vector3[] verts)
+        {
+            if (sm == null)
+                return 0f;
+            int[] idx = sm.VertexIndices;
+            if (idx == null || idx.Length == 0)
+                idx = sm.Triangles;
+            if (idx == null || idx.Length == 0)
+                return 0f;
+            if (verts == null || verts.Length == 0)
+                return sm.Triangles != null ? (float)sm.Triangles.Length : (float)idx.Length;
+
+            int vLen = verts.Length;
+            float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
+            float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
+            bool any = false;
+            for (int i = 0; i < idx.Length; i++)
+            {
+                int vi = idx[i];
+                if ((uint)vi >= (uint)vLen)
+                    continue;
+                Vector3 v = verts[vi];
+                if (v.x < minX) minX = v.x;
+                if (v.y < minY) minY = v.y;
+                if (v.z < minZ) minZ = v.z;
+                if (v.x > maxX) maxX = v.x;
+                if (v.y > maxY) maxY = v.y;
+                if (v.z > maxZ) maxZ = v.z;
+                any = true;
+            }
+            if (!any)
+                return 0f;
+            float sx = maxX - minX;
+            float sy = maxY - minY;
+            float sz = maxZ - minZ;
+            if (sx < 1e-4f) sx = 1e-4f;
+            if (sy < 1e-4f) sy = 1e-4f;
+            if (sz < 1e-4f) sz = 1e-4f;
+            return sx * sy * sz;
+        }
+
+        // Caps enemy body-part shatter submeshes on Vita at BodyMeshCutter.CollectSubmeshesByVertexColor()
+        // time, keeping the largest shards by bounds volume so excess shard GameObjects, Rigidbodies,
+        // BoxColliders, PiotrThis recorders, and HDRChainReaction dissolve components are never created.
+        public static BodyMeshCutter.SubMeshData[] CapBodyPartSubMeshes(
+            BodyMeshCutter.SubMeshData[] subMeshes,
+            SkinnedMeshRenderer smr)
+        {
+            if (!VitaPostFX.Enabled() || subMeshes == null)
+                return subMeshes;
+            EnsurePhysConfig();
+            int maxShards = s_MaxBodyPartShards;
+            int n = subMeshes.Length;
+            if (maxShards <= 0 || n <= maxShards)
+                return subMeshes;
+
+            Mesh shared = smr != null ? smr.sharedMesh : null;
+            Vector3[] verts = shared != null ? shared.vertices : null;
+
+            s_SubMeshPruneBuf.Clear();
+            s_SubMeshVolBuf.Clear();
+            for (int i = 0; i < n; i++)
+            {
+                BodyMeshCutter.SubMeshData sm = subMeshes[i];
+                s_SubMeshPruneBuf.Add(sm);
+                s_SubMeshVolBuf.Add(MeasureSubMeshBoundsVolume(sm, verts));
+            }
+
+            // Partial selection: bubble the maxShards largest submeshes into [0..maxShards-1].
+            for (int i = 0; i < maxShards; i++)
+            {
+                int best = i;
+                float bestVol = s_SubMeshVolBuf[i];
+                for (int j = i + 1; j < n; j++)
+                {
+                    if (s_SubMeshVolBuf[j] > bestVol)
+                    {
+                        bestVol = s_SubMeshVolBuf[j];
+                        best = j;
+                    }
+                }
+                if (best != i)
+                {
+                    BodyMeshCutter.SubMeshData tmpSm = s_SubMeshPruneBuf[i];
+                    s_SubMeshPruneBuf[i] = s_SubMeshPruneBuf[best];
+                    s_SubMeshPruneBuf[best] = tmpSm;
+                    float tmpV = s_SubMeshVolBuf[i];
+                    s_SubMeshVolBuf[i] = s_SubMeshVolBuf[best];
+                    s_SubMeshVolBuf[best] = tmpV;
+                }
+            }
+
+            var kept = new BodyMeshCutter.SubMeshData[maxShards];
+            for (int i = 0; i < maxShards; i++)
+                kept[i] = s_SubMeshPruneBuf[i];
+            s_SubMeshPruneBuf.Clear();
+            s_SubMeshVolBuf.Clear();
+            return kept;
+        }
+
         static int s_GlassColSoundOwnerId = int.MinValue;
         static int s_GlassColSoundCount;
         const int VitaMaxGlassCollisionSoundShards = 4;
@@ -2725,11 +2997,18 @@ namespace SHCompat
                 return;
             EnsurePhysConfig();
             ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
-            int rootId = root.gameObject.GetInstanceID();
+            // Canonicalize BodyMeshCutter / child hooks to the owning PejAiBody GameObject so
+            // BodyMeshCutter.EnableBodyMeshCutting() and PejAiBody.Kill() never double-register
+            // the same dead enemy under two different instance IDs.
+            PejAiBody ownerBody = root as PejAiBody;
+            if (ownerBody == null)
+                ownerBody = root.GetComponentInParent<PejAiBody>();
+            GameObject rootGo = ownerBody != null ? ownerBody.gameObject : root.gameObject;
+            int rootId = rootGo.GetInstanceID();
             if (!s_TrackedRagdollIds.Add(rootId))
                 return;
 
-            Rigidbody[] all = root.GetComponentsInChildren<Rigidbody>(false);
+            Rigidbody[] all = rootGo.GetComponentsInChildren<Rigidbody>(false);
             if (all == null || all.Length == 0)
                 return;
 
@@ -2754,9 +3033,9 @@ namespace SHCompat
             float unscaledNow = Time.unscaledTime;
             RagdollEntry entry;
             entry.RootId = rootId;
-            entry.Root = root.gameObject;
+            entry.Root = rootGo;
             entry.Bodies = kept.ToArray();
-            entry.Recorder = root.GetComponent<PiotrThis>();
+            entry.Recorder = rootGo.GetComponent<PiotrThis>();
             if (entry.Recorder != null && entry.Recorder.AutoRecording && entry.Recorder.isActiveAndEnabled)
                 RegisterPendingPiotrRecord(entry.Recorder);
             entry.SpawnTime = now;
@@ -2774,10 +3053,11 @@ namespace SHCompat
             int softLimit = s_MaxVisibleFrozenDebris < s_SoftVisibleFrozenDebris
                 ? s_MaxVisibleFrozenDebris
                 : s_SoftVisibleFrozenDebris;
+            int maxVisRagdolls = GetEffectiveMaxVisibleFrozenRagdolls();
             if (s_ActiveDebris.Count == 0 &&
                 s_ActiveRagdolls.Count == 0 &&
                 s_FrozenDebris.Count <= softLimit &&
-                s_FrozenRagdolls.Count <= s_MaxVisibleFrozenRagdolls)
+                s_FrozenRagdolls.Count <= maxVisRagdolls)
                 return;
             float now = Time.time;
             float unscaledNow = Time.unscaledTime;
@@ -2786,7 +3066,7 @@ namespace SHCompat
             if (s_ActiveRagdolls.Count > 0)
                 PruneRagdollQueue(now, unscaledNow);
             if (s_FrozenDebris.Count > softLimit ||
-                s_FrozenRagdolls.Count > s_MaxVisibleFrozenRagdolls)
+                s_FrozenRagdolls.Count > maxVisRagdolls)
                 PruneVisibleFrozenQueues(now, unscaledNow);
         }
 
@@ -3520,6 +3800,8 @@ namespace SHCompat
                         iterCap = 1;
                     else if (sqrDist > 144f)
                         iterCap = 2;
+                    else if (IsCrowdReducedIKForOwner(ownerTf, true))
+                        iterCap = 1;
                 }
             }
 
@@ -3580,14 +3862,14 @@ namespace SHCompat
                             // Skip WeaponSocket IK for non-grace enemies strictly behind the camera past 5 m.
                             if (sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist))
                                 return;
-                            // Distance-adaptive iteration budget for visible non-grace enemies:
-                            //   <= 12 m (sqrDist <= 144): full 4 iterations
-                            //   12-18 m (sqrDist <= 324): 2 iterations
+                            // Distance- and crowd-adaptive iteration budget for visible non-grace enemies:
+                            //   <= 12 m & top-3 closest (or < 5 live): full 4 iterations
+                            //   12-18 m OR crowd non-top-3 (5+ live):  2 iterations
                             //   >  18 m (sqrDist >  324): 1 iteration (never hard-skip visible enemies,
                             //     so distant guns never snap back to raw Animator pose)
                             if (sqrDist > 324f)
                                 iterCap = 1;
-                            else if (sqrDist > 144f)
+                            else if (sqrDist > 144f || IsCrowdReducedIKForOwner(ownerTf, false))
                                 iterCap = 2;
                         }
                     }
@@ -3744,6 +4026,22 @@ namespace SHCompat
         // CPU without freezing bones. Set SUPERHOT_VITA_ANIM_CULL=1 to opt into CullUpdateTransforms.
         static bool s_EnableEnemyAnimCull = false;
         static bool s_EnableEnemyAnimLod = true;
+        static int s_CrowdEnemyThreshold = 5;
+        static int s_VitaMaxHighLodEnemies = 4;
+
+        // Zero-alloc per-frame live enemy crowd snapshot (count + top 3 closest enemy IDs).
+        static int s_CrowdFrame = -1;
+        static int s_CrowdLiveCount;
+        static float s_CrowdTop3MaxSqrDist = float.MaxValue;
+        static int s_CrowdClosestAnimId0;
+        static int s_CrowdClosestAnimId1;
+        static int s_CrowdClosestAnimId2;
+        static int s_CrowdClosestTfId0;
+        static int s_CrowdClosestTfId1;
+        static int s_CrowdClosestTfId2;
+        static int s_CrowdClosestLookAtTfId0;
+        static int s_CrowdClosestLookAtTfId1;
+        static int s_CrowdClosestLookAtTfId2;
 
         static void EnsureAnimConfigParsed()
         {
@@ -3752,6 +4050,135 @@ namespace SHCompat
             s_AnimCullConfigParsed = true;
             s_EnableEnemyAnimCull = VitaEnv.GetFlag("SUPERHOT_VITA_ANIM_CULL", s_EnableEnemyAnimCull);
             s_EnableEnemyAnimLod = VitaEnv.GetFlag("SUPERHOT_VITA_ANIM_LOD", s_EnableEnemyAnimLod);
+            s_CrowdEnemyThreshold = VitaEnv.GetInt("SUPERHOT_VITA_CROWD_ENEMY_THRESHOLD", s_CrowdEnemyThreshold, 2, 32);
+            s_VitaMaxHighLodEnemies = VitaEnv.GetInt("SUPERHOT_VITA_MAX_HIGH_LOD_ENEMIES", s_VitaMaxHighLodEnemies, 1, 12);
+        }
+
+        static void EnsureCrowdSnapshot()
+        {
+            int frame = Time.frameCount;
+            if (frame == s_CrowdFrame)
+                return;
+            s_CrowdFrame = frame;
+            s_CrowdLiveCount = 0;
+            s_CrowdTop3MaxSqrDist = float.MaxValue;
+            s_CrowdClosestAnimId0 = 0;
+            s_CrowdClosestAnimId1 = 0;
+            s_CrowdClosestAnimId2 = 0;
+            s_CrowdClosestTfId0 = 0;
+            s_CrowdClosestTfId1 = 0;
+            s_CrowdClosestTfId2 = 0;
+            s_CrowdClosestLookAtTfId0 = 0;
+            s_CrowdClosestLookAtTfId1 = 0;
+            s_CrowdClosestLookAtTfId2 = 0;
+
+            SHReplays.SHReplaysManager replayMgr = SHReplays.SHReplaysManager.Instance;
+            if (replayMgr != null && replayMgr.Playback)
+                return;
+
+            PejAiManager mgr = PejAiManager.CURRENT;
+            if (mgr == null)
+                return;
+            List<PejAiController> controllers = mgr.controllers;
+            if (controllers == null)
+                return;
+            int count = controllers.Count;
+            if (count == 0)
+                return;
+
+            EnsureAnimConfigParsed();
+            EnsureLookAtCam();
+            float d0 = float.MaxValue, d1 = float.MaxValue, d2 = float.MaxValue;
+            int a0 = 0, a1 = 0, a2 = 0;
+            int t0 = 0, t1 = 0, t2 = 0;
+            int l0 = 0, l1 = 0, l2 = 0;
+            int live = 0;
+
+            for (int i = 0; i < count; i++)
+            {
+                PejAiController c = controllers[i];
+                if (c == null || c.IsDead || !c.gameObject.activeInHierarchy)
+                    continue;
+                live++;
+                if (!s_LookAtHasCam)
+                    continue;
+                PejAiAnimator anim = c._animator;
+                Transform tf = anim != null ? anim.transform : c.transform;
+                if (tf == null)
+                    continue;
+                Vector3 d = tf.position - s_LookAtCamPos;
+                float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
+                if (sqrDist >= d2)
+                    continue;
+                int animId = anim != null ? anim.GetInstanceID() : 0;
+                int tfId = tf.GetInstanceID();
+                int lookAtTfId = (anim != null && anim.LookAtIK != null)
+                    ? anim.LookAtIK.transform.GetInstanceID()
+                    : 0;
+                if (sqrDist < d0)
+                {
+                    d2 = d1; a2 = a1; t2 = t1; l2 = l1;
+                    d1 = d0; a1 = a0; t1 = t0; l1 = l0;
+                    d0 = sqrDist; a0 = animId; t0 = tfId; l0 = lookAtTfId;
+                }
+                else if (sqrDist < d1)
+                {
+                    d2 = d1; a2 = a1; t2 = t1; l2 = l1;
+                    d1 = sqrDist; a1 = animId; t1 = tfId; l1 = lookAtTfId;
+                }
+                else
+                {
+                    d2 = sqrDist; a2 = animId; t2 = tfId; l2 = lookAtTfId;
+                }
+            }
+
+            s_CrowdLiveCount = live;
+            s_CrowdClosestAnimId0 = a0;
+            s_CrowdClosestAnimId1 = a1;
+            s_CrowdClosestAnimId2 = a2;
+            s_CrowdClosestTfId0 = t0;
+            s_CrowdClosestTfId1 = t1;
+            s_CrowdClosestTfId2 = t2;
+            s_CrowdClosestLookAtTfId0 = l0;
+            s_CrowdClosestLookAtTfId1 = l1;
+            s_CrowdClosestLookAtTfId2 = l2;
+            if (live >= s_CrowdEnemyThreshold)
+                s_CrowdTop3MaxSqrDist = d2;
+        }
+
+        static int GetEffectiveMaxVisibleFrozenRagdolls()
+        {
+            EnsurePhysConfig();
+            if (s_MaxVisibleFrozenRagdolls <= 1)
+                return s_MaxVisibleFrozenRagdolls;
+            EnsureAnimConfigParsed();
+            EnsureCrowdSnapshot();
+            return s_CrowdLiveCount >= s_CrowdEnemyThreshold ? 1 : s_MaxVisibleFrozenRagdolls;
+        }
+
+        static bool IsCrowdStaggerEligibleForAnimator(int animId)
+        {
+            EnsureCrowdSnapshot();
+            if (s_CrowdLiveCount < s_CrowdEnemyThreshold)
+                return false;
+            return animId != s_CrowdClosestAnimId0 &&
+                   animId != s_CrowdClosestAnimId1 &&
+                   animId != s_CrowdClosestAnimId2;
+        }
+
+        static bool IsCrowdReducedIKForOwner(Transform ownerTf, bool isLookAt)
+        {
+            if (ownerTf == null)
+                return false;
+            EnsureCrowdSnapshot();
+            if (s_CrowdLiveCount < s_CrowdEnemyThreshold)
+                return false;
+            int tfId = ownerTf.GetInstanceID();
+            if (tfId == s_CrowdClosestTfId0 || tfId == s_CrowdClosestTfId1 || tfId == s_CrowdClosestTfId2)
+                return false;
+            if (isLookAt && (tfId == s_CrowdClosestLookAtTfId0 || tfId == s_CrowdClosestLookAtTfId1 || tfId == s_CrowdClosestLookAtTfId2))
+                return false;
+            return true;
         }
 
         // --- 1b. Disable unused DebugText draws & Update loops once per scene on Vita ---
@@ -4454,12 +4881,14 @@ namespace SHCompat
                     if (!closeMelee)
                     {
                         // Stagger non-grace enemies at 15 Hz when strictly behind the camera (>123 deg)
-                        // past 5 m, or when mid/far visible (>11 m). On skipped frames anim.enabled==false and
+                        // past 5 m, when mid/far visible (>11 m), or under heavy crowd load (>=5 live
+                        // enemies) for non-top-3 closest enemies. On skipped frames anim.enabled==false and
                         // PejAiAnimator.LateUpdate returns before Poser/IK, holding the previous post-IK pose
                         // with zero snap; firing immediately exits ManualMode for full 30 Hz + 4-iter IK.
                         bool behindCam = sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist);
                         bool farVisible = sqrDist > 121f;
-                        wantStagger = behindCam || farVisible;
+                        bool crowdStagger = IsCrowdStaggerEligibleForAnimator(id);
+                        wantStagger = behindCam || farVisible || crowdStagger;
                     }
                 }
             }

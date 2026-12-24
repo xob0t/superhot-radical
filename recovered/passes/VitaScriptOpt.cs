@@ -2109,8 +2109,99 @@ static class VitaScriptOpt
             log.Add("VitaScriptOpt: added Vita ragdoll budget hook to " + target.Type + "." + target.Method + "()");
         }
 
-        // 10c. Register shattered body-part shards (BodyPartMeshCutter.AddForceToSlices(GameObject[]))
+        // 10c-pre. Cap enemy body-part shatter submeshes on Vita at BodyMeshCutter.CollectSubmeshesByVertexColor()
+        TypeDefinition bodyMeshCutter = module.GetType("BodyMeshCutter");
+        MethodDefinition collectSubmeshes = VitaIl.Method(bodyMeshCutter, "CollectSubmeshesByVertexColor", 2);
+        if (collectSubmeshes == null)
+        {
+            errors.Add("VitaScriptOpt: missing BodyMeshCutter.CollectSubmeshesByVertexColor()");
+        }
+        else if (!VitaIl.HasCallTo(collectSubmeshes, ScriptOptCompatType, "CapBodyPartSubMeshes"))
+        {
+            Instruction lastRet = collectSubmeshes.Body.Instructions[collectSubmeshes.Body.Instructions.Count - 1];
+            if (lastRet.OpCode != OpCodes.Ret || collectSubmeshes.Parameters.Count != 2)
+            {
+                errors.Add("VitaScriptOpt: BodyMeshCutter.CollectSubmeshesByVertexColor() unexpected layout");
+            }
+            else
+            {
+                var capSubMeshesRef = VitaIl.StaticRef(
+                    scriptOptType,
+                    collectSubmeshes.ReturnType,
+                    "CapBodyPartSubMeshes",
+                    collectSubmeshes.ReturnType,
+                    collectSubmeshes.Parameters[0].ParameterType);
+
+                Repairs.Cleanup.LongBranches(collectSubmeshes.Body);
+                ILProcessor il = collectSubmeshes.Body.GetILProcessor();
+                Instruction newRet = il.Create(OpCodes.Ret);
+                lastRet.OpCode = OpCodes.Call;
+                lastRet.Operand = enabledRef;
+                Instruction cur = lastRet;
+                Instruction br = il.Create(OpCodes.Brfalse, newRet);
+                il.InsertAfter(cur, br); cur = br;
+                Instruction ld0 = il.Create(OpCodes.Ldarg_0);
+                il.InsertAfter(cur, ld0); cur = ld0;
+                Instruction callCap = il.Create(OpCodes.Call, capSubMeshesRef);
+                il.InsertAfter(cur, callCap); cur = callCap;
+                il.InsertAfter(cur, newRet);
+
+                changed.Add(collectSubmeshes);
+                sites++;
+                log.Add("VitaScriptOpt: capped BodyMeshCutter.CollectSubmeshesByVertexColor() shards on Vita");
+            }
+        }
+
+        // 10c-mid. Cap pre-baked & runtime body-part shatter shards right before activation in
+        //          BodyPartMeshCutter.RemoveBodyPart() (enemy prefabs pre-bake ShatterObjects without Init()).
         TypeDefinition bpmc = module.GetType("BodyPartMeshCutter");
+        MethodDefinition removeBodyPart = VitaIl.Method(bpmc, "RemoveBodyPart", 5);
+        if (removeBodyPart == null)
+        {
+            errors.Add("VitaScriptOpt: missing BodyPartMeshCutter.RemoveBodyPart()");
+        }
+        else if (!VitaIl.HasCallTo(removeBodyPart, ScriptOptCompatType, "PruneBodyPartBeforeShatter"))
+        {
+            Instruction readyLoad = null;
+            foreach (Instruction ins in removeBodyPart.Body.Instructions)
+            {
+                if (ins.OpCode == OpCodes.Ldfld && ins.Operand is FieldReference &&
+                    ((FieldReference)ins.Operand).Name == "ReadyToShatter" &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldarg_0)
+                {
+                    readyLoad = ins.Previous;
+                    break;
+                }
+            }
+            if (readyLoad == null)
+            {
+                errors.Add("VitaScriptOpt: BodyPartMeshCutter.RemoveBodyPart() ReadyToShatter load not found");
+            }
+            else
+            {
+                var prunePartRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "PruneBodyPartBeforeShatter", bpmc);
+
+                Repairs.Cleanup.LongBranches(removeBodyPart.Body);
+                ILProcessor il = removeBodyPart.Body.GetILProcessor();
+                Instruction checkVita = il.Create(OpCodes.Call, enabledRef);
+                foreach (Instruction ins in removeBodyPart.Body.Instructions)
+                {
+                    if (ins.Operand == readyLoad)
+                        ins.Operand = checkVita;
+                }
+                VitaIl.EmitBefore(il, readyLoad,
+                    checkVita,
+                    il.Create(OpCodes.Brfalse, readyLoad),
+                    il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Call, prunePartRef));
+
+                changed.Add(removeBodyPart);
+                sites++;
+                log.Add("VitaScriptOpt: capped BodyPartMeshCutter.RemoveBodyPart() shards before activation on Vita");
+            }
+        }
+
+        // 10c. Register shattered body-part shards (BodyPartMeshCutter.AddForceToSlices(GameObject[]))
         MethodDefinition addForceToSlices = VitaIl.Method(bpmc, "AddForceToSlices", 1);
         if (addForceToSlices == null)
         {
@@ -2145,41 +2236,91 @@ static class VitaScriptOpt
             }
         }
 
-        // 10e. Register CustomEnemyHead.Shatter() return list (List<GameObject>)
+        // 10e. Cap CustomEnemyHead.Shatter() shards before SetActive(true) and register return list (List<GameObject>)
         TypeDefinition customHead = module.GetType("CustomEnemyHead");
+        FieldDefinition customHeadShatteredField = VitaIl.Field(customHead, "ShatteredInstance");
         MethodDefinition headShatter = VitaIl.Method(customHead, "Shatter", 0);
-        if (headShatter == null)
+        if (headShatter == null || customHeadShatteredField == null)
         {
-            errors.Add("VitaScriptOpt: missing CustomEnemyHead.Shatter()");
+            errors.Add("VitaScriptOpt: missing CustomEnemyHead.Shatter() or ShatteredInstance field");
         }
-        else if (!VitaIl.HasCallTo(headShatter, ScriptOptCompatType, "RegisterVitaDebrisList"))
+        else
         {
-            Instruction lastRet = headShatter.Body.Instructions[headShatter.Body.Instructions.Count - 1];
-            if (lastRet.OpCode != OpCodes.Ret || headShatter.ReturnType.MetadataType == MetadataType.Void)
+            if (!VitaIl.HasCallTo(headShatter, ScriptOptCompatType, "PruneCustomHeadShatterBeforeActivate"))
             {
-                errors.Add("VitaScriptOpt: CustomEnemyHead.Shatter() unexpected signature or end instruction");
+                Instruction activateStart = null;
+                foreach (Instruction ins in headShatter.Body.Instructions)
+                {
+                    if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                        ins.Operand is MethodReference &&
+                        ((MethodReference)ins.Operand).Name == "SetActive" &&
+                        ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldc_I4_1 &&
+                        ins.Previous.Previous != null && ins.Previous.Previous.OpCode == OpCodes.Ldfld &&
+                        ins.Previous.Previous.Operand is FieldReference &&
+                        ((FieldReference)ins.Previous.Previous.Operand).Name == "ShatteredInstance" &&
+                        ins.Previous.Previous.Previous != null &&
+                        ins.Previous.Previous.Previous.OpCode == OpCodes.Ldarg_0)
+                    {
+                        activateStart = ins.Previous.Previous.Previous;
+                        break;
+                    }
+                }
+                if (activateStart == null)
+                {
+                    errors.Add("VitaScriptOpt: CustomEnemyHead.Shatter() ShatteredInstance.SetActive(true) not found");
+                }
+                else
+                {
+                    var pruneHeadRef = VitaIl.StaticRef(
+                        scriptOptType,
+                        module.TypeSystem.Void,
+                        "PruneCustomHeadShatterBeforeActivate",
+                        gameObjectType);
+
+                    Repairs.Cleanup.LongBranches(headShatter.Body);
+                    ILProcessor il = headShatter.Body.GetILProcessor();
+                    VitaIl.EmitBefore(il, activateStart,
+                        il.Create(OpCodes.Call, enabledRef),
+                        il.Create(OpCodes.Brfalse, activateStart),
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldfld, customHeadShatteredField),
+                        il.Create(OpCodes.Call, pruneHeadRef));
+
+                    changed.Add(headShatter);
+                    sites++;
+                    log.Add("VitaScriptOpt: capped CustomEnemyHead.Shatter() shards before activation on Vita");
+                }
             }
-            else
+
+            if (!VitaIl.HasCallTo(headShatter, ScriptOptCompatType, "RegisterVitaDebrisList"))
             {
-                var regDebrisListRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterVitaDebrisList", headShatter.ReturnType);
+                Instruction lastRet = headShatter.Body.Instructions[headShatter.Body.Instructions.Count - 1];
+                if (lastRet.OpCode != OpCodes.Ret || headShatter.ReturnType.MetadataType == MetadataType.Void)
+                {
+                    errors.Add("VitaScriptOpt: CustomEnemyHead.Shatter() unexpected signature or end instruction");
+                }
+                else
+                {
+                    var regDebrisListRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterVitaDebrisList", headShatter.ReturnType);
 
-                Repairs.Cleanup.LongBranches(headShatter.Body);
-                ILProcessor il = headShatter.Body.GetILProcessor();
-                Instruction newRet = il.Create(OpCodes.Ret);
-                lastRet.OpCode = OpCodes.Call;
-                lastRet.Operand = enabledRef;
-                Instruction cur = lastRet;
-                Instruction br = il.Create(OpCodes.Brfalse, newRet);
-                il.InsertAfter(cur, br); cur = br;
-                Instruction dup = il.Create(OpCodes.Dup);
-                il.InsertAfter(cur, dup); cur = dup;
-                Instruction callReg = il.Create(OpCodes.Call, regDebrisListRef);
-                il.InsertAfter(cur, callReg); cur = callReg;
-                il.InsertAfter(cur, newRet);
+                    Repairs.Cleanup.LongBranches(headShatter.Body);
+                    ILProcessor il = headShatter.Body.GetILProcessor();
+                    Instruction newRet = il.Create(OpCodes.Ret);
+                    lastRet.OpCode = OpCodes.Call;
+                    lastRet.Operand = enabledRef;
+                    Instruction cur = lastRet;
+                    Instruction br = il.Create(OpCodes.Brfalse, newRet);
+                    il.InsertAfter(cur, br); cur = br;
+                    Instruction dup = il.Create(OpCodes.Dup);
+                    il.InsertAfter(cur, dup); cur = dup;
+                    Instruction callReg = il.Create(OpCodes.Call, regDebrisListRef);
+                    il.InsertAfter(cur, callReg); cur = callReg;
+                    il.InsertAfter(cur, newRet);
 
-                changed.Add(headShatter);
-                sites++;
-                log.Add("VitaScriptOpt: added Vita debris budget hook to CustomEnemyHead.Shatter()");
+                    changed.Add(headShatter);
+                    sites++;
+                    log.Add("VitaScriptOpt: added Vita debris budget hook to CustomEnemyHead.Shatter()");
+                }
             }
         }
 
