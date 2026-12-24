@@ -993,6 +993,62 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn('f.Name == "vertices"', nre_guard)
         self.assertIn('f.Name == "advancedParameters"', nre_guard)
 
+    def test_vita_menu_videos_and_pc_settings_invariants(self):
+        menu_compat = (REPO / "recovered" / "compat" / "VitaMenuCompat.cs").read_text(encoding="utf-8")
+        menu_pass = (REPO / "recovered" / "passes" / "VitaMenuCompat.cs").read_text(encoding="utf-8")
+        opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+
+        # 1. Wired from VitaScriptOpt.Run on Assembly-CSharp.
+        self.assertIn('VitaMenuCompat.Patch(module, FindOrMakeCompatType(module, "VitaMenuCompat")', opt_pass)
+
+        # 2. Compat runtime rules: VitaPostFX.Enabled()-gated menu filtering and video/progressbar fail-safes.
+        self.assertIn("public static bool ShouldTrimPcSettings()", menu_compat)
+        self.assertIn("public static bool ShouldSkipVideoPlayback()", menu_compat)
+        self.assertIn("public static bool ShouldHideMenuNode(string nodeName, string itemType, string appClass)", menu_compat)
+        hide_fn = menu_compat.split("public static bool ShouldHideMenuNode(", 1)[1].split("\n        }", 1)[0]
+        hide_code = "\n".join(line.split("//", 1)[0] for line in hide_fn.splitlines())
+        self.assertIn("if (!VitaPostFX.Enabled())", hide_code)
+        for hidden in ('"videos"', '"vid"', '"Physic"', '"web"', '"APPkillstagram"', '"APPrecruitredirect"'):
+            self.assertIn(hidden, hide_code)
+        # Never hide APPquit (required by SUPERHOT's story RestrictedAccess flow) or working ASCII apps.
+        for kept in ('"APPquit"', '"APPvr"', '"APPmore"', '"Controls"', '"Graphics"', '"Audio"'):
+            self.assertNotIn(kept, hide_code)
+
+        # 3. Progress bar NaN/Infinity clamp (fixes INT_MAX wrap-around infinite loop in SHGUIprogressbar.Redraw).
+        sanitize_fn = menu_compat.split("public static void SanitizeProgress(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("float.IsNaN(p)", sanitize_fn)
+        self.assertIn("float.IsPositiveInfinity(p)", sanitize_fn)
+        self.assertIn("float.IsNegativeInfinity(p)", sanitize_fn)
+        self.assertIn("bar.currentProgress = 0f;", sanitize_fn)
+        self.assertIn("bar.currentProgress = 1f;", sanitize_fn)
+
+        # 4. Standalone APPvideo exits cleanly without breaking APPcredits2 child subviews.
+        vid_upd = menu_compat.split("public static void OnSkippedVideoUpdate(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("video.drawVideo = false;", vid_upd)
+        self.assertIn("video.FinishedPlaying = true;", vid_upd)
+        self.assertIn("video.parent == null", vid_upd)
+        self.assertIn("gui.PopView()", vid_upd)
+
+        # 5. IL pass covers all required methods and retargets APPvideo.Kill branches safely.
+        for marker in (
+            'module.GetType("SHGUIprogressbar")',
+            'module.GetType("SHGUI")',
+            'm.Name == "ShowVideo"',
+            'module.GetType("APPvideo")',
+            'm.Name == "OnEnter"',
+            'm.Name == "Kill"',
+            'RetargetBranches(kill.Body, audioLoad, guardStart)',
+            'module.GetType("piOsMenu")',
+            'm.Name == "ShouldBeShown"',
+            'module.GetType("APPControlsSettings")',
+            '"------------│--------"',
+            'module.GetType("APPGraphicsSettings")',
+            '"Vsync"',
+            'm.Name == "PreApply"',
+            'm.Name == "Apply"',
+        ):
+            self.assertIn(marker, menu_pass)
+
 
 if __name__ == "__main__":
     unittest.main()
