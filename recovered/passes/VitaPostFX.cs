@@ -115,6 +115,7 @@ static class VitaPostFX
             sites += PatchMonitorCapture(module, compatType, enabledRef, setEnabledRef, blitRef, changed, log, errors);
             sites += PatchSHGUIPrint(module, compatType, changed, log, errors);
             sites += PatchGlobalShaderValueControl(module, compatType, enabledRef, changed, log, errors);
+            sites += PatchRuntimeMaterialCleanup(module, compatType, coreRef, changed, log, errors);
             sites += PatchAsciiTextFontFilter(module, compatType, changed, log, errors);
             sites += PatchCameraEffectsBloomTracking(module, compatType, coreRef, changed, log, errors);
             sites += PatchStandarizedFadeInKaszeta(module, compatType, changed, log, errors);
@@ -150,6 +151,7 @@ static class VitaPostFX
             return 0;
         }
         sites += GuardPostEffectsCheckSupport(postEffectsBase, enabledRef, changed, log, errors);
+        sites += PatchPostEffectsMaterialCleanup(module, postEffectsBase, compatType, coreRef, changed, log, errors);
 
         // 2. Patch every disabled base, subclass of a disabled base, or standalone disabled type.
         foreach (TypeDefinition type in AssemblyRefs.AllTypes(module.Types))
@@ -177,7 +179,189 @@ static class VitaPostFX
 
         // 3. Add Vita-only no-op culling to CustomMaterialOnScreen (keeps all active effects intact).
         sites += PatchCustomMaterialOnScreen(module, compatType, coreRef, enabledRef, setEnabledRef, changed, log, errors);
+        sites += PatchCustomMaterialOnScreenCleanup(module, compatType, coreRef, changed, log, errors);
 
+        return sites;
+    }
+
+    static int PatchCustomMaterialOnScreenCleanup(
+        ModuleDefinition module,
+        TypeReference compatType,
+        AssemblyNameReference coreRef,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        TypeDefinition cmos = module.GetType("CustomMaterialOnScreen");
+        FieldDefinition matField = VitaIl.Field(cmos, "material");
+        if (cmos == null || matField == null)
+        {
+            errors.Add("VitaPostFX: missing CustomMaterialOnScreen::material for OnDestroy cleanup");
+            return 0;
+        }
+        if (cmos.Methods.Any(m => m.Name == "OnDestroy" && m.Parameters.Count == 0 && !m.IsStatic))
+            return 0;
+
+        var unityObjType = new TypeReference("UnityEngine", "Object", module, coreRef);
+        var destroyRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "DestroyRuntimeObject", unityObjType);
+
+        var onDestroy = new MethodDefinition(
+            "OnDestroy",
+            MethodAttributes.Family | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig,
+            module.TypeSystem.Void);
+        onDestroy.Body.InitLocals = false;
+        ILProcessor il = onDestroy.Body.GetILProcessor();
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldfld, matField);
+        il.Emit(OpCodes.Call, destroyRef);
+        il.Emit(OpCodes.Ldarg_0);
+        il.Emit(OpCodes.Ldnull);
+        il.Emit(OpCodes.Stfld, matField);
+        il.Emit(OpCodes.Ret);
+        cmos.Methods.Add(onDestroy);
+        changed.Add(onDestroy);
+        log.Add("VitaPostFX: added CustomMaterialOnScreen::OnDestroy() HideAndDontSave Material cleanup");
+        return 1;
+    }
+
+    static int PatchPostEffectsMaterialCleanup(
+        ModuleDefinition module,
+        TypeDefinition postEffectsBase,
+        TypeReference compatType,
+        AssemblyNameReference coreRef,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        if (postEffectsBase.Fields.Any(f => f.Name == "__vitaOwnedMaterials"))
+            return 0;
+
+        int sites = 0;
+        var unityObjType = new TypeReference("UnityEngine", "Object", module, coreRef);
+        var materialType = new TypeReference("UnityEngine", "Material", module, coreRef);
+        var trackRef = VitaIl.StaticRef(
+            compatType, module.TypeSystem.Object, "TrackRuntimeMaterial",
+            module.TypeSystem.Object, materialType);
+        var destroyListRef = VitaIl.StaticRef(
+            compatType, module.TypeSystem.Void, "DestroyRuntimeMaterialList",
+            module.TypeSystem.Object);
+        var destroyObjRef = VitaIl.StaticRef(
+            compatType, module.TypeSystem.Void, "DestroyRuntimeObject",
+            unityObjType);
+
+        var ownedField = new FieldDefinition(
+            "__vitaOwnedMaterials",
+            FieldAttributes.Private,
+            module.TypeSystem.Object);
+        postEffectsBase.Fields.Add(ownedField);
+
+        foreach (string methodName in new[] { "CheckShaderAndCreateMaterial", "CreateMaterial" })
+        {
+            MethodDefinition m = postEffectsBase.Methods.SingleOrDefault(
+                x => x.Name == methodName && x.HasBody && x.Parameters.Count == 2 && !x.IsStatic);
+            if (m == null)
+            {
+                errors.Add("VitaPostFX: missing PostEffectsBase::" + methodName);
+                continue;
+            }
+            Instruction hideFlagsIns = m.Body.Instructions.FirstOrDefault(
+                ins => ins.Operand is MethodReference && ((MethodReference)ins.Operand).Name == "set_hideFlags");
+            if (hideFlagsIns == null)
+            {
+                errors.Add("VitaPostFX: missing set_hideFlags in PostEffectsBase::" + methodName);
+                continue;
+            }
+            Repairs.Cleanup.LongBranches(m.Body);
+            ILProcessor il = m.Body.GetILProcessor();
+            Instruction ld0a = il.Create(OpCodes.Ldarg_0);
+            Instruction ld0b = il.Create(OpCodes.Ldarg_0);
+            Instruction ldf = il.Create(OpCodes.Ldfld, ownedField);
+            Instruction ldMat = il.Create(OpCodes.Ldarg_2);
+            Instruction callTrack = il.Create(OpCodes.Call, trackRef);
+            Instruction stf = il.Create(OpCodes.Stfld, ownedField);
+            il.InsertAfter(hideFlagsIns, ld0a);
+            il.InsertAfter(ld0a, ld0b);
+            il.InsertAfter(ld0b, ldf);
+            il.InsertAfter(ldf, ldMat);
+            il.InsertAfter(ldMat, callTrack);
+            il.InsertAfter(callTrack, stf);
+            changed.Add(m);
+            sites++;
+        }
+
+        MethodDefinition baseOnDestroy = postEffectsBase.Methods.SingleOrDefault(
+            m => m.Name == "OnDestroy" && m.Parameters.Count == 0 && !m.IsStatic);
+        if (baseOnDestroy == null)
+        {
+            baseOnDestroy = new MethodDefinition(
+                "OnDestroy",
+                MethodAttributes.Family | MethodAttributes.Virtual | MethodAttributes.NewSlot | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            baseOnDestroy.Body.InitLocals = false;
+            ILProcessor il = baseOnDestroy.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, ownedField);
+            il.Emit(OpCodes.Call, destroyListRef);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Stfld, ownedField);
+            il.Emit(OpCodes.Ret);
+            postEffectsBase.Methods.Add(baseOnDestroy);
+            changed.Add(baseOnDestroy);
+            sites++;
+        }
+
+        // Chain PostEffectsBase.OnDestroy() into ColorCorrectionLookup.OnDestroy() (only existing override).
+        TypeDefinition ccl = module.GetType("UnityStandardAssets.ImageEffects.ColorCorrectionLookup");
+        MethodDefinition cclDestroy = VitaIl.Method(ccl, "OnDestroy", 0);
+        if (cclDestroy != null && !cclDestroy.Body.Instructions.Any(
+                ins => ins.Operand is MethodReference && ((MethodReference)ins.Operand).DeclaringType.FullName == postEffectsBase.FullName &&
+                       ((MethodReference)ins.Operand).Name == "OnDestroy"))
+        {
+            AppendInstanceCallBeforeAllRets(cclDestroy, baseOnDestroy);
+            changed.Add(cclDestroy);
+            sites++;
+        }
+
+        // ColorCorrectionCurves creates 3 HideFlags.DontSave Texture2Ds (rgbChannelTex, rgbDepthChannelTex, zCurveTex)
+        // with no OnDisable/OnDestroy. Destroy them alongside base.OnDestroy().
+        TypeDefinition ccc = module.GetType("UnityStandardAssets.ImageEffects.ColorCorrectionCurves");
+        if (ccc != null && !ccc.Methods.Any(m => m.Name == "OnDestroy" && m.Parameters.Count == 0 && !m.IsStatic))
+        {
+            FieldDefinition fRgb = VitaIl.Field(ccc, "rgbChannelTex");
+            FieldDefinition fRgbDepth = VitaIl.Field(ccc, "rgbDepthChannelTex");
+            FieldDefinition fZ = VitaIl.Field(ccc, "zCurveTex");
+            if (fRgb == null || fRgbDepth == null || fZ == null)
+            {
+                errors.Add("VitaPostFX: missing ColorCorrectionCurves Texture2D fields for OnDestroy cleanup");
+            }
+            else
+            {
+                var cccDestroy = new MethodDefinition(
+                    "OnDestroy",
+                    MethodAttributes.Family | MethodAttributes.Virtual | MethodAttributes.HideBySig,
+                    module.TypeSystem.Void);
+                cccDestroy.Body.InitLocals = false;
+                ILProcessor il = cccDestroy.Body.GetILProcessor();
+                foreach (FieldDefinition texField in new[] { fRgb, fRgbDepth, fZ })
+                {
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Ldfld, texField);
+                    il.Emit(OpCodes.Call, destroyObjRef);
+                    il.Emit(OpCodes.Ldarg_0);
+                    il.Emit(OpCodes.Ldnull);
+                    il.Emit(OpCodes.Stfld, texField);
+                }
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Call, baseOnDestroy);
+                il.Emit(OpCodes.Ret);
+                ccc.Methods.Add(cccDestroy);
+                changed.Add(cccDestroy);
+                sites++;
+            }
+        }
+
+        log.Add("VitaPostFX: added PostEffectsBase & ColorCorrectionCurves OnDestroy() HideFlags.DontSave cleanup");
         return sites;
     }
 
@@ -1463,6 +1647,118 @@ static class VitaPostFX
             changed.Add(lateUpdate);
             sites++;
             log.Add("VitaPostFX: hooked GlobalShaderValueControl.LateUpdate() UI overlay sync");
+        }
+
+        // 5. GlobalShaderValueControl.InitMenuTexture(): release any prior MenuTexture before allocating a new one.
+        MethodDefinition initMenu = VitaIl.Method(gsvc, "InitMenuTexture", 0);
+        var releaseOldMenuRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "ReleaseOldMenuTexture", gsvc);
+        if (initMenu == null)
+        {
+            errors.Add("VitaPostFX: GlobalShaderValueControl.InitMenuTexture() not found");
+        }
+        else if (!HasCompatCallTo(initMenu, "ReleaseOldMenuTexture"))
+        {
+            Repairs.Cleanup.LongBranches(initMenu.Body);
+            ILProcessor il = initMenu.Body.GetILProcessor();
+            Instruction first = initMenu.Body.Instructions[0];
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Call, releaseOldMenuRef));
+            changed.Add(initMenu);
+            sites++;
+            log.Add("VitaPostFX: hooked GlobalShaderValueControl.InitMenuTexture() old RenderTexture release");
+        }
+
+        // 6. Add GlobalShaderValueControl.OnDestroy() -> SHCompat.VitaPostFX.OnGlobalShaderValueControlDestroy(this)
+        //    to immediately release and destroy MenuTexture & GlobalMonitorTexture on scene unload.
+        MethodDefinition onDestroy = gsvc.Methods.SingleOrDefault(
+            m => m.Name == "OnDestroy" && m.Parameters.Count == 0 && !m.IsStatic);
+        var onGsvcDestroyRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "OnGlobalShaderValueControlDestroy", gsvc);
+        if (onDestroy == null)
+        {
+            onDestroy = new MethodDefinition(
+                "OnDestroy",
+                MethodAttributes.Private | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            onDestroy.Body.InitLocals = false;
+            ILProcessor il = onDestroy.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, onGsvcDestroyRef);
+            il.Emit(OpCodes.Ret);
+            gsvc.Methods.Add(onDestroy);
+            changed.Add(onDestroy);
+            sites++;
+            log.Add("VitaPostFX: added GlobalShaderValueControl.OnDestroy() RenderTexture cleanup");
+        }
+        else if (onDestroy.HasBody && !HasCompatCallTo(onDestroy, "OnGlobalShaderValueControlDestroy"))
+        {
+            Repairs.Cleanup.LongBranches(onDestroy.Body);
+            ILProcessor il = onDestroy.Body.GetILProcessor();
+            foreach (Instruction ins in onDestroy.Body.Instructions.ToArray())
+            {
+                if (ins.OpCode != OpCodes.Ret) continue;
+                ins.OpCode = OpCodes.Ldarg_0;
+                ins.Operand = null;
+                Instruction call = il.Create(OpCodes.Call, onGsvcDestroyRef);
+                Instruction ret = il.Create(OpCodes.Ret);
+                il.InsertAfter(ins, call);
+                il.InsertAfter(call, ret);
+            }
+            changed.Add(onDestroy);
+            sites++;
+            log.Add("VitaPostFX: hooked GlobalShaderValueControl.OnDestroy() RenderTexture cleanup");
+        }
+
+        return sites;
+    }
+
+    static int PatchRuntimeMaterialCleanup(
+        ModuleDefinition module,
+        TypeReference compatType,
+        AssemblyNameReference coreRef,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        int sites = 0;
+        var unityObjType = new TypeReference("UnityEngine", "Object", module, coreRef);
+        var destroyRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "DestroyRuntimeObject", unityObjType);
+
+        var targets = new[]
+        {
+            new { Type = "AsciiText", Field = "material" },
+            new { Type = "CameraDeAlpha", Field = "mat" },
+        };
+
+        foreach (var t in targets)
+        {
+            TypeDefinition td = module.GetType(t.Type);
+            FieldDefinition fd = VitaIl.Field(td, t.Field);
+            if (td == null || fd == null)
+            {
+                errors.Add("VitaPostFX: missing " + t.Type + "::" + t.Field + " for OnDestroy cleanup");
+                continue;
+            }
+            if (td.Methods.Any(m => m.Name == "OnDestroy" && m.Parameters.Count == 0 && !m.IsStatic))
+                continue;
+
+            var onDestroy = new MethodDefinition(
+                "OnDestroy",
+                MethodAttributes.Private | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            onDestroy.Body.InitLocals = false;
+            ILProcessor il = onDestroy.Body.GetILProcessor();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, fd);
+            il.Emit(OpCodes.Call, destroyRef);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldnull);
+            il.Emit(OpCodes.Stfld, fd);
+            il.Emit(OpCodes.Ret);
+            td.Methods.Add(onDestroy);
+            changed.Add(onDestroy);
+            sites++;
+            log.Add("VitaPostFX: added " + t.Type + "::OnDestroy() HideAndDontSave Material cleanup");
         }
 
         return sites;
