@@ -423,14 +423,39 @@ class VitaPackAndPassTests(unittest.TestCase):
         pb_pass = (REPO / "recovered" / "passes" / "VitaPlayback.cs").read_text(encoding="utf-8")
         pfx_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
 
-        # 1. Camera/weapon/bullet keyframe cadence & rebalanced bone rotation deadzone (~1.0 deg).
+        # 1. Camera/weapon/bullet keyframe cadence, +10800 Piotr flush driver, no FIFO deferral stall,
+        #    and rebalanced bone rotation deadzone (~1.0 deg).
         self.assertIn("recorder.mode == PiotrThis.PiotringMode.Cam", opt_src)
         self.assertIn("IsFastProjectileRecorder", opt_src)
         self.assertIn("0.99985f", opt_src)
         self.assertNotIn("0.9996f", opt_src)
         eff_stride = opt_src.split("public static int EffectivePiotrStride(", 1)[1].split("\n        static bool IsFarOrBehindCamera(", 1)[0]
-        self.assertIn("IsFarOrBehindCamera(recorder.Transform, 49f) ? 5 : 3", eff_stride)
+        self.assertIn("IsFarOrBehindCamera(recorder.Transform, 49f) ? 3 : 2", eff_stride)
+        self.assertNotIn("? 5 :", eff_stride)
         self.assertIn("stride = 4;", eff_stride)
+        # +10800 VitaPiotrFlushDriver runs Update/LateUpdate strictly after PejAiAnimator (-8),
+        # ResetPosition (0), and FinalIK (+9997..+9999); SHReplays.LateUpdate (-10650) is never hooked.
+        driver_cls = opt_src.split("[DefaultExecutionOrder(10800)]", 1)[1].split("public static class VitaScriptOpt", 1)[0]
+        self.assertIn("public sealed class VitaPiotrFlushDriver : MonoBehaviour", driver_cls)
+        self.assertIn("VitaScriptOpt.FlushPendingPiotrStarts();", driver_cls)
+        self.assertIn("VitaScriptOpt.FlushPendingPiotrRecords();", driver_cls)
+        self.assertIn("public static void EnsurePiotrFlushDriver(Component replays)", opt_src)
+        self.assertIn("public static void TickSHReplaysUpdate(Component replays)", opt_src)
+        tick_replays = opt_src.split("public static void TickSHReplaysUpdate(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("EnsurePiotrFlushDriver(replays);", tick_replays)
+        self.assertIn("VitaShatter.PrepareNextWrapper();", tick_replays)
+        flush_starts = opt_src.split("public static void FlushPendingPiotrStarts(", 1)[1].split("\n        }", 1)[0]
+        self.assertNotIn("VitaShatter.PrepareNextWrapper", flush_starts)
+        # No multi-frame FIFO deferral queue; HoldSettledPose always flushes immediately without deferral.
+        self.assertNotIn("s_DeferredEnemyRecords", opt_src)
+        self.assertNotIn("s_DeferredEnemyRecordIds", opt_src)
+        flush_recs = opt_src.split("public static void FlushPendingPiotrRecords(", 1)[1].split("\n        // --- Vita distance-adaptive", 1)[0]
+        self.assertIn("!s_SettledRecorderIds.Contains(id)", flush_recs)
+        patch_piotr = opt_pass.split("static int PatchPiotrThis(", 1)[1].split("// 9. Vita distance-adaptive", 1)[0]
+        self.assertIn('"EnsurePiotrFlushDriver"', patch_piotr)
+        self.assertIn('"TickSHReplaysUpdate"', patch_piotr)
+        self.assertNotIn('"FlushPendingPiotrRecords"', patch_piotr)
+        self.assertNotIn('"FlushPendingPiotrStarts"', patch_piotr)
 
         # 2. Replay particles re-enabled and capped to MaxBurstParticles.
         self.assertNotIn("bypassed SHParticleSystemTimeKeyFrame.ApplyKeyFrame()", opt_pass)
@@ -570,8 +595,8 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: eliminated duplicate Rigidbody.get_velocity() in GunPickup.Update()",
             "VitaScriptOpt: added Vita fast path to EasyLookAtPlayer.Update()",
             "VitaScriptOpt: clear settled replay poses on PiotrThis.OnDisable()",
-            "VitaScriptOpt: centralized PiotrThis.LateUpdate() recording into SHReplays.LateUpdate()",
-            "VitaScriptOpt: centralized PiotrThis.Update() delayed starts into SHReplays.Update()",
+            "VitaScriptOpt: centralized PiotrThis.LateUpdate() recording into +10800 VitaPiotrFlushDriver",
+            "VitaScriptOpt: centralized PiotrThis.Update() delayed starts into +10800 VitaPiotrFlushDriver",
             "VitaScriptOpt: added Vita distance-adaptive width scaling to TrailSimpleStretch.Update()",
             "VitaScriptOpt: added Vita distance-adaptive mesh scaling to Bullet.Update()",
             "VitaScriptOpt: added pooled scale reset to Bullet.ConfigureBullet()",

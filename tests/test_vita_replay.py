@@ -16,6 +16,7 @@ LOG = """I time     deterministic time (RADICAL_FIXED_DT): 0.033333 s per frame,
 I Debug    SHCompat.Pad: native PS Vita InControl device enabled
 I scene    LoadScene(3 'CezaryAddictIntro_P', mode=Single) -> handle 3 [frame 60]
 I Debug    SHCompat.VitaPostFX: fixedDeltaTime=0.0333
+I managed  SHCompat.VitaPiotrFlushDriver has [DefaultExecutionOrder(10800)]
 I input-script frame 374: button joystick1 5 down
 I input-script frame 420: button joystick1 5 down
 I input-script frame 450: button joystick1 5 down
@@ -68,7 +69,7 @@ class ReplayTests(unittest.TestCase):
 
     def test_rejects_incomplete_or_unrelated_runs(self):
         replay.check_route(LOG, REPORT)
-        for missing in (DEATH, "SHMimicComponent", "joystick1", "frame 60", "0.033333"):
+        for missing in (DEATH, "SHMimicComponent", "DefaultExecutionOrder(10800)", "joystick1", "frame 60", "0.033333"):
             with self.subTest(missing=missing), self.assertRaises(ValueError):
                 replay.check_route(LOG.replace(missing, "", 1), REPORT)
         for missing in ("shot-820", "Frames completed: 930", "Managed exceptions (0 distinct)"):
@@ -105,10 +106,13 @@ class ReplayTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp, redirect_stdout(StringIO()):
             render = Path(temp)
 
-            def shot(frame, x, width=20, spawned_width=20, size=(960, 544)):
+            def shot(frame, x, width=20, spawned_width=20, corridor_width=20, size=(960, 544)):
                 image = Image.new("RGB", size, "white")
-                image.paste("red", (510, 260, 630, 270))  # unrelated trail above the body
-                image.paste((130, 108, 119), (x, 300, x + width, 310))
+                if frame not in replay.CORRIDOR:
+                    image.paste("red", (510, 260, 630, 270))  # unrelated trail above the body
+                    image.paste((130, 108, 119), (x, 300, x + width, 310))
+                elif corridor_width > 0:
+                    image.paste((180, 40, 40), (515, 240, 515 + corridor_width, 260))
                 if frame == 815 and spawned_width > 0:
                     image.paste((130, 108, 119), (420, 220, 420 + spawned_width, 240))
                 image.save(render / f"shot-{frame}-backbuffer.png")
@@ -116,6 +120,10 @@ class ReplayTests(unittest.TestCase):
             for frame in replay.SHOTS:
                 shot(frame, 530 if frame == replay.FALL else 560)
             replay.check_body(render)
+            shot(replay.CORRIDOR[0], 560, corridor_width=0)
+            with self.assertRaisesRegex(ValueError, "wall-slide regression"):
+                replay.check_body(render)
+            shot(replay.CORRIDOR[0], 560)
             shot(815, 560, spawned_width=5)
             with self.assertRaisesRegex(ValueError, "spawned third enemy"):
                 replay.check_body(render)

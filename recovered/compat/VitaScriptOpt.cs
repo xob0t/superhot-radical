@@ -7,8 +7,10 @@
 //     (VitaPostFX.Enabled() only; override via SUPERHOT_VITA_IK_MAX_ITER).
 //   - EasyLookAtPlayer fast path on Vita (shared per-frame player position & deltaTime,
 //     direct Euler step without redundant Transform.Rotate/get_eulerAngles round-trips).
-//   - Pending PiotrThis delayed-recording queue drained by SHReplays.SHReplays.Update(),
-//     eliminating ~100 empty PiotrThis.Update() MonoBehaviour dispatches per frame.
+//   - Pending PiotrThis delayed-recording start & keyframe flush queues drained at stock
+//     PiotrThis execution order (+10800) by VitaPiotrFlushDriver (lazily attached to SHReplays),
+//     eliminating ~100 empty PiotrThis.Update()/LateUpdate() MonoBehaviour dispatches per frame
+//     while preserving exact post-PejAiAnimator/ResetPosition/FinalIK transform capture.
 //   - Vita-only distance-adaptive bullet and trail visual scale (TrailSimpleStretch, Bullet mesh,
 //     TrailFade/TrailRenderer) so sub-pixel bullets and trails remain continuous at 720x416
 //     without altering PC parity or physics colliders.
@@ -24,6 +26,26 @@ using UnityEngine.SceneManagement;
 
 namespace SHCompat
 {
+    // Runs centralized PiotrThis delayed starts (Update) and keyframe recording (LateUpdate)
+    // at stock PiotrThis execution order (+10800), strictly after PejAiAnimator (-8),
+    // ResetPosition/PlayerHand/HandManager/EnemyGunBase (0), and RootMotion.FinalIK (+9997..+9999).
+    [DefaultExecutionOrder(10800)]
+    [UnityEngine.Scripting.Preserve]
+    public sealed class VitaPiotrFlushDriver : MonoBehaviour
+    {
+        [UnityEngine.Scripting.Preserve]
+        void Update()
+        {
+            VitaScriptOpt.FlushPendingPiotrStarts();
+        }
+
+        [UnityEngine.Scripting.Preserve]
+        void LateUpdate()
+        {
+            VitaScriptOpt.FlushPendingPiotrRecords();
+        }
+    }
+
     public static class VitaScriptOpt
     {
         // --- AudioMixer.SetFloat value cache (fixed 16-slot flat array, zero GC alloc) ---
@@ -78,10 +100,10 @@ namespace SHCompat
         static readonly List<PiotrThis> s_PendingPiotrStarts = new List<PiotrThis>();
         static readonly List<PiotrThis> s_PendingPiotrRecords = new List<PiotrThis>();
         static readonly HashSet<int> s_PendingPiotrRecordIds = new HashSet<int>();
-        static readonly List<PiotrThis> s_DeferredEnemyRecords = new List<PiotrThis>();
-        static readonly HashSet<int> s_DeferredEnemyRecordIds = new HashSet<int>();
         static readonly HashSet<int> s_SettledRecorderIds = new HashSet<int>();
         static int s_PendingPiotrRecordScene = int.MinValue;
+        static VitaPiotrFlushDriver s_PiotrFlushDriver;
+        static Component s_PiotrFlushOwner;
 
         // Zero-alloc per-flush bone Transform pose cache (256-slot open-addressed table stamped by
         // s_BonePoseGen so shared skeleton bones across an enemy's 11 body parts read position/rotation
@@ -524,7 +546,11 @@ namespace SHCompat
             PruneActiveFixedPiotrs(unloadedScene, true);
             PrunePiotrList(s_PendingPiotrStarts, null, unloadedScene, true);
             PrunePiotrList(s_PendingPiotrRecords, s_PendingPiotrRecordIds, unloadedScene, true);
-            PrunePiotrList(s_DeferredEnemyRecords, s_DeferredEnemyRecordIds, unloadedScene, true);
+            if (ShouldDropForScene(s_PiotrFlushDriver, unloadedScene, true))
+            {
+                s_PiotrFlushDriver = null;
+                s_PiotrFlushOwner = null;
+            }
             s_SettledRecorderIds.Clear();
             s_PiotrWeaponRbCache.Clear();
             s_PiotrFastProjCache.Clear();
@@ -533,6 +559,37 @@ namespace SHCompat
             s_LastMeshMimicMgr = null;
             VitaPlayback.ClearTrackedRegistries(unloadedScene);
             VitaSpawnEffect.ClearForUnloadedScene(unloadedScene);
+        }
+
+        public static void EnsurePiotrFlushDriver(Component replays)
+        {
+            if (replays == null)
+                return;
+            if (object.ReferenceEquals(s_PiotrFlushOwner, replays) && s_PiotrFlushDriver != null)
+            {
+                if (!s_PiotrFlushDriver.enabled)
+                    s_PiotrFlushDriver.enabled = true;
+                return;
+            }
+            GameObject go = replays.gameObject;
+            if (go == null)
+                return;
+            VitaPiotrFlushDriver driver = go.GetComponent<VitaPiotrFlushDriver>();
+            if (driver == null)
+                driver = go.AddComponent<VitaPiotrFlushDriver>();
+            if (driver != null && !driver.enabled)
+                driver.enabled = true;
+            s_PiotrFlushDriver = driver;
+            s_PiotrFlushOwner = replays;
+        }
+
+        // Runs at SHReplays.SHReplays.Update() (-10650): keeps inactive shatter wrapper pre-warm
+        // at the start of the frame and ensures the +10800 flush driver is attached.
+        public static void TickSHReplaysUpdate(Component replays)
+        {
+            GetActiveSceneHandleCached();
+            EnsurePiotrFlushDriver(replays);
+            VitaShatter.PrepareNextWrapper();
         }
 
         public static void RegisterPendingPiotrStart(PiotrThis p)
@@ -551,7 +608,6 @@ namespace SHCompat
         public static void FlushPendingPiotrStarts()
         {
             GetActiveSceneHandleCached();
-            VitaShatter.PrepareNextWrapper();
             int count = s_PendingPiotrStarts.Count;
             if (count == 0)
                 return;
@@ -614,8 +670,6 @@ namespace SHCompat
             s_PendingBodyPartCollisions.Clear();
             s_PendingBodyPartCollisionIds.Clear();
             s_DeadEnemyShatterCounts.Clear();
-            s_DeferredEnemyRecords.Clear();
-            s_DeferredEnemyRecordIds.Clear();
             // Prune destroyed scene recorders from long-lived Piotr & replay registries
             // (keeping any newly-enabled objects belonging to the newly active scene).
             PruneActiveFixedPiotrs(default(Scene), false);
@@ -641,30 +695,19 @@ namespace SHCompat
                 s_PendingPiotrRecordScene = handle;
                 s_PendingPiotrRecords.Clear();
                 s_PendingPiotrRecordIds.Clear();
-                s_DeferredEnemyRecords.Clear();
-                s_DeferredEnemyRecordIds.Clear();
             }
             int id = p.GetInstanceID();
             if (s_SettledRecorderIds.Contains(id))
                 return;
-            // On Vita, spread heavy EnemyMaster skeleton recordings (11 body parts / ~180 bone
-            // timelines each) across frames (including fixed==0 frames) so fixed>=1 frames never
-            // stall flushing multiple enemies simultaneously, while Camera/Weapons/Bullets/Trails
-            // always flush immediately on the exact step they are queued.
-            if (VitaPostFX.Enabled() && p.mode == PiotrThis.PiotringMode.EnemyMaster)
-            {
-                if (s_DeferredEnemyRecordIds.Add(id))
-                    s_DeferredEnemyRecords.Add(p);
-                return;
-            }
             if (!s_PendingPiotrRecordIds.Add(id))
                 return;
             s_PendingPiotrRecords.Add(p);
         }
 
         // A frozen body is still visible. Disabling its recorder calls ReleaseMimic
-        // and writes a hidden key for every body part. Queue the settled pose once,
-        // then skip periodic samples until the real disable ends this lifetime.
+        // and writes a hidden key for every body part. Queue the settled pose once
+        // directly into s_PendingPiotrRecords (never deferred), then skip periodic
+        // samples until the real disable ends this lifetime.
         static void HoldSettledPose(PiotrThis p)
         {
             if (!p.AutoRecording || p.mode == PiotrThis.PiotringMode.EnemySlave)
@@ -704,8 +747,7 @@ namespace SHCompat
         public static void FlushPendingPiotrRecords()
         {
             int count = s_PendingPiotrRecords.Count;
-            int enemyCount = s_DeferredEnemyRecords.Count;
-            if (count == 0 && enemyCount == 0)
+            if (count == 0)
                 return;
 
             int handle = GetActiveSceneHandleCached();
@@ -714,8 +756,6 @@ namespace SHCompat
                 s_PendingPiotrRecordScene = handle;
                 s_PendingPiotrRecords.Clear();
                 s_PendingPiotrRecordIds.Clear();
-                s_DeferredEnemyRecords.Clear();
-                s_DeferredEnemyRecordIds.Clear();
                 return;
             }
 
@@ -724,8 +764,6 @@ namespace SHCompat
             {
                 s_PendingPiotrRecords.Clear();
                 s_PendingPiotrRecordIds.Clear();
-                s_DeferredEnemyRecords.Clear();
-                s_DeferredEnemyRecordIds.Clear();
                 return;
             }
 
@@ -741,56 +779,62 @@ namespace SHCompat
                 s_BonePoseGen = 1;
             }
 
+            // ApplyPiotrInitialPhaseStagger() already spreads EnemyMaster ticks across stride
+            // slots 1..stride. Flush due enemies on their staggered tick (up to 3 non-settled
+            // live EnemyMasters per frame on Vita so 8-enemy rooms cannot spike, while NEVER
+            // deferring HoldSettledPose() settled ragdolls or Camera/Weapons/Bullets/Trails).
+            int writeIdx = 0;
+            int enemyFlushed = 0;
+            bool capEnemies = s_FlushVita;
             s_InFlushPendingPiotrRecords = true;
             try
             {
                 for (int i = 0; i < count; i++)
                 {
                     PiotrThis p = s_PendingPiotrRecords[i];
-                    if (p != null && p.isActiveAndEnabled)
+                    if (p == null)
+                        continue;
+                    int id = p.GetInstanceID();
+                    bool isLiveEnemy = capEnemies &&
+                        p.mode == PiotrThis.PiotringMode.EnemyMaster &&
+                        !s_SettledRecorderIds.Contains(id);
+                    if (isLiveEnemy && enemyFlushed >= 3)
+                    {
+                        s_PendingPiotrRecords[writeIdx++] = p;
+                        continue;
+                    }
+                    s_PendingPiotrRecordIds.Remove(id);
+                    if (p.isActiveAndEnabled)
+                    {
                         p.Record();
-                }
-
-                if (enemyCount > 0)
-                {
-                    // Drain at most 1 EnemyMaster per LateUpdate frame normally (2 if backlog > 4
-                    // in dense 8-enemy rooms like CageFight) so skeleton recording cost is spread
-                    // smoothly across both fixed>=1 and fixed==0 frames.
-                    int enemyBudget = enemyCount > 4 ? 2 : 1;
-                    int flushed = 0;
-                    int consumed = 0;
-                    while (consumed < enemyCount && flushed < enemyBudget)
-                    {
-                        PiotrThis ep = s_DeferredEnemyRecords[consumed++];
-                        if (ep != null)
-                        {
-                            s_DeferredEnemyRecordIds.Remove(ep.GetInstanceID());
-                            if (ep.isActiveAndEnabled)
-                            {
-                                ep.Record();
-                                flushed++;
-                            }
-                        }
-                    }
-                    if (consumed >= enemyCount)
-                    {
-                        s_DeferredEnemyRecords.Clear();
-                        s_DeferredEnemyRecordIds.Clear();
-                    }
-                    else if (consumed > 0)
-                    {
-                        s_DeferredEnemyRecords.RemoveRange(0, consumed);
+                        if (isLiveEnemy)
+                            enemyFlushed++;
                     }
                 }
             }
             finally
             {
                 s_InFlushPendingPiotrRecords = false;
-            }
-            if (count > 0)
-            {
-                s_PendingPiotrRecords.Clear();
-                s_PendingPiotrRecordIds.Clear();
+                int curCount = s_PendingPiotrRecords.Count;
+                for (int j = count; j < curCount; j++)
+                    s_PendingPiotrRecords[writeIdx++] = s_PendingPiotrRecords[j];
+                if (writeIdx == 0)
+                {
+                    s_PendingPiotrRecords.Clear();
+                    s_PendingPiotrRecordIds.Clear();
+                }
+                else
+                {
+                    if (writeIdx < curCount)
+                        s_PendingPiotrRecords.RemoveRange(writeIdx, curCount - writeIdx);
+                    s_PendingPiotrRecordIds.Clear();
+                    for (int j = 0; j < writeIdx; j++)
+                    {
+                        PiotrThis rem = s_PendingPiotrRecords[j];
+                        if (rem != null)
+                            s_PendingPiotrRecordIds.Add(rem.GetInstanceID());
+                    }
+                }
             }
         }
 
@@ -1297,8 +1341,8 @@ namespace SHCompat
             }
 
             // Vita fixedDeltaTime is already 0.0333s (30 Hz = 4x slower than stock 120 Hz):
-            //   - EnemyMaster close: stride 3 (10 Hz interpolated)
-            //   - EnemyMaster far/behind: stride 5 (6 Hz)
+            //   - EnemyMaster close (<= 7m, in front): stride 2 (15 Hz = 66.7ms)
+            //   - EnemyMaster far (> 7m) or behind (> 2.5m): stride 3 (10 Hz = 100ms)
             //   - Debris/shards/other Simple: stride 4 (7.5 Hz, auto-settled on FreezeDebrisEntry)
             //   - Lights (originalStride >= 6): stride 3 (10 Hz)
             int stride;
@@ -1310,7 +1354,7 @@ namespace SHCompat
                 }
                 else if (recorder != null && recorder.mode == PiotrThis.PiotringMode.EnemyMaster)
                 {
-                    stride = IsFarOrBehindCamera(recorder.Transform, 49f) ? 5 : 3;
+                    stride = IsFarOrBehindCamera(recorder.Transform, 49f) ? 3 : 2;
                 }
                 else
                 {

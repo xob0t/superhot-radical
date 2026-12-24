@@ -36,10 +36,15 @@
 //       7. EasyLookAtPlayer.Update() (Vita-gated via VitaPostFX.Enabled()):
 //          - Delegates to SHCompat.VitaScriptOpt.FastEasyLookAt().
 //       8. PiotrThis & SHReplays.SHReplays (exact on PC + Vita):
-//          - PiotrThis.LateUpdate(): checks recordKey first before SHReplaysManager.Instance.IsRecording.
+//          - PiotrThis.FixedUpdate() / LateUpdate(): registers pending records and renames
+//            PiotrThis.LateUpdate() to __VitaRemovedLateUpdate(); flushed at stock +10800
+//            order by VitaPiotrFlushDriver.LateUpdate() (strictly after PejAiAnimator,
+//            ResetPosition, and FinalIK).
 //          - PiotrThis.StartRecording() / Update(): registers deferred starts when !IsRecording,
 //            renames PiotrThis.Update() to __VitaRemovedUpdate() so Unity does not dispatch ~100
-//            empty Update() callbacks per frame, and flushes pending starts from SHReplays.Update().
+//            empty Update() callbacks per frame, and flushes pending starts at stock +10800
+//            order in VitaPiotrFlushDriver.Update(), while SHReplays.Update() (-10650) calls
+//            TickSHReplaysUpdate(this) to ensure the flush driver & run VitaShatter pre-warm.
 //       9. Vita bullet & trail visibility (Vita-gated via VitaPostFX.Enabled()):
 //          - TrailSimpleStretch.Update(): adjusts trail width via VitaScriptOpt.AdjustTrailStretchScale()
 //            so PentaTrailMesh trails stay continuous at 720x416.
@@ -107,7 +112,7 @@ static class VitaScriptOpt
             sites += PatchCameraEffectsManager(module, coreRef, changed, log, errors);
             sites += PatchGunPickup(module, changed, log, errors);
             sites += PatchEasyLookAtPlayer(module, scriptOptType, enabledRef, changed, log, errors);
-            sites += PatchPiotrThis(module, scriptOptType, changed, log, errors);
+            sites += PatchPiotrThis(module, coreRef, scriptOptType, changed, log, errors);
             sites += PatchBulletAndTrailVisibility(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += CacheDeathHierarchy(module, changed, log, errors);
             sites += PatchCombatShatterPhysics(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
@@ -1635,6 +1640,7 @@ static class VitaScriptOpt
 
     static int PatchPiotrThis(
         ModuleDefinition module,
+        AssemblyNameReference coreRef,
         TypeReference scriptOptType,
         List<MethodDefinition> changed,
         List<string> log,
@@ -1666,6 +1672,41 @@ static class VitaScriptOpt
             return 0;
         }
 
+        var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
+        var ensureDriverRef = new MethodReference("EnsurePiotrFlushDriver", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+        ensureDriverRef.Parameters.Add(new ParameterDefinition(componentType));
+        var tickReplaysUpdateRef = new MethodReference("TickSHReplaysUpdate", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+        tickReplaysUpdateRef.Parameters.Add(new ParameterDefinition(componentType));
+
+        // Attach the +10800 VitaPiotrFlushDriver when SHReplays enables so its Update() and
+        // LateUpdate() are already registered before frame 0's script passes begin.
+        MethodDefinition replaysEnable = replays.Methods.SingleOrDefault(m => m.Name == "OnEnable" && m.HasBody && m.Parameters.Count == 0);
+        if (replaysEnable == null)
+        {
+            replaysEnable = new MethodDefinition(
+                "OnEnable",
+                MethodAttributes.Private | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            replaysEnable.Body.InitLocals = false;
+            ILProcessor eil = replaysEnable.Body.GetILProcessor();
+            eil.Emit(OpCodes.Ldarg_0);
+            eil.Emit(OpCodes.Call, ensureDriverRef);
+            eil.Emit(OpCodes.Ret);
+            replays.Methods.Add(replaysEnable);
+            changed.Add(replaysEnable);
+            sites++;
+        }
+        else if (!HasCallTo(replaysEnable, ScriptOptCompatType, "EnsurePiotrFlushDriver"))
+        {
+            Repairs.Cleanup.LongBranches(replaysEnable.Body);
+            ILProcessor eil = replaysEnable.Body.GetILProcessor();
+            Instruction eFirst = replaysEnable.Body.Instructions[0];
+            eil.InsertBefore(eFirst, eil.Create(OpCodes.Ldarg_0));
+            eil.InsertBefore(eFirst, eil.Create(OpCodes.Call, ensureDriverRef));
+            changed.Add(replaysEnable);
+            sites++;
+        }
+
         // Retire the settled-pose marker on a real disable, preserving the
         // original ReleaseMimic() and allowing pooled objects to record again.
         if (!HasCallTo(piotrDisable, ScriptOptCompatType, "ForgetSettledPose"))
@@ -1681,12 +1722,14 @@ static class VitaScriptOpt
             log.Add("VitaScriptOpt: clear settled replay poses on PiotrThis.OnDisable()");
         }
 
-        // 8a. Centralize PiotrThis.LateUpdate() into SHReplays.SHReplays.LateUpdate():
+        // 8a. Centralize PiotrThis.LateUpdate() into +10800 VitaPiotrFlushDriver.LateUpdate():
         //     - In PiotrThis.FixedUpdate(), right after `this.recordKey = true;`, call
         //       VitaScriptOpt.RegisterPendingPiotrRecord(this).
         //     - Rename PiotrThis.LateUpdate() -> __VitaRemovedLateUpdate() so Unity does not
         //       dispatch ~100 empty LateUpdate() callbacks per frame.
-        //     - Add/hook SHReplays.SHReplays.LateUpdate() to call VitaScriptOpt.FlushPendingPiotrRecords().
+        //     - FlushPendingPiotrRecords() runs in VitaPiotrFlushDriver.LateUpdate() at stock
+        //       +10800 order (NOT in SHReplays.LateUpdate() at -10650), strictly after
+        //       PejAiAnimator (-8), ResetPosition (0), and FinalIK (+9997..+9999).
         if (lateUpdate != null && !HasCallTo(piotrFixed, ScriptOptCompatType, "RegisterPendingPiotrRecord"))
         {
             Instruction stRecordKey = null;
@@ -1707,7 +1750,6 @@ static class VitaScriptOpt
             {
                 var regRecRef = new MethodReference("RegisterPendingPiotrRecord", module.TypeSystem.Void, scriptOptType) { HasThis = false };
                 regRecRef.Parameters.Add(new ParameterDefinition(piotr));
-                var flushRecRef = new MethodReference("FlushPendingPiotrRecords", module.TypeSystem.Void, scriptOptType) { HasThis = false };
 
                 Repairs.Cleanup.LongBranches(piotrFixed.Body);
                 ILProcessor fil = piotrFixed.Body.GetILProcessor();
@@ -1719,35 +1761,12 @@ static class VitaScriptOpt
                 lateUpdate.Name = "__VitaRemovedLateUpdate";
                 changed.Add(lateUpdate);
 
-                MethodDefinition replaysLate = replays.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0);
-                if (replaysLate == null)
-                {
-                    replaysLate = new MethodDefinition(
-                        "LateUpdate",
-                        MethodAttributes.Private | MethodAttributes.HideBySig,
-                        module.TypeSystem.Void);
-                    replaysLate.Body.InitLocals = false;
-                    ILProcessor rlil = replaysLate.Body.GetILProcessor();
-                    rlil.Emit(OpCodes.Call, flushRecRef);
-                    rlil.Emit(OpCodes.Ret);
-                    replays.Methods.Add(replaysLate);
-                    changed.Add(replaysLate);
-                }
-                else if (!HasCallTo(replaysLate, ScriptOptCompatType, "FlushPendingPiotrRecords"))
-                {
-                    Repairs.Cleanup.LongBranches(replaysLate.Body);
-                    ILProcessor rlil = replaysLate.Body.GetILProcessor();
-                    Instruction rFirst = replaysLate.Body.Instructions[0];
-                    rlil.InsertBefore(rFirst, rlil.Create(OpCodes.Call, flushRecRef));
-                    changed.Add(replaysLate);
-                }
-
                 sites += 2;
-                log.Add("VitaScriptOpt: centralized PiotrThis.LateUpdate() recording into SHReplays.LateUpdate()");
+                log.Add("VitaScriptOpt: centralized PiotrThis.LateUpdate() recording into +10800 VitaPiotrFlushDriver");
             }
         }
 
-        // 8b. Centralize PiotrThis.Update() delayed recording start into SHReplays.SHReplays.Update():
+        // 8b. Centralize PiotrThis.Update() delayed recording start into +10800 VitaPiotrFlushDriver.Update():
         //     - In PiotrThis.StartRecording():
         //         Original:
         //           this.startRecording = true;
@@ -1763,7 +1782,9 @@ static class VitaScriptOpt
         //           }
         //     - Rename PiotrThis.Update() -> __VitaRemovedUpdate() so Unity does not dispatch ~100 empty
         //       Update() calls per frame.
-        //     - Call VitaScriptOpt.FlushPendingPiotrStarts() at the start of SHReplays.SHReplays.Update().
+        //     - Call VitaScriptOpt.TickSHReplaysUpdate(this) at the start of SHReplays.SHReplays.Update()
+        //       (-10650) to keep VitaShatter.PrepareNextWrapper() and ensure the +10800 driver is attached;
+        //       VitaPiotrFlushDriver.Update() (+10800) calls VitaScriptOpt.FlushPendingPiotrStarts().
         if (piotrUpdate != null && !HasCallTo(startRecording, ScriptOptCompatType, "RegisterPendingPiotrStart"))
         {
             // Find the branch instruction `brfalse` after `get_IsRecording()` in StartRecording().
@@ -1787,8 +1808,6 @@ static class VitaScriptOpt
             {
                 var regRef = new MethodReference("RegisterPendingPiotrStart", module.TypeSystem.Void, scriptOptType) { HasThis = false };
                 regRef.Parameters.Add(new ParameterDefinition(piotr));
-
-                var flushRef = new MethodReference("FlushPendingPiotrStarts", module.TypeSystem.Void, scriptOptType) { HasThis = false };
 
                 Repairs.Cleanup.LongBranches(startRecording.Body);
                 ILProcessor il = startRecording.Body.GetILProcessor();
@@ -1814,18 +1833,19 @@ static class VitaScriptOpt
                 piotrUpdate.Name = "__VitaRemovedUpdate";
                 changed.Add(piotrUpdate);
 
-                // Flush pending starts from SHReplays.SHReplays.Update().
-                if (!HasCallTo(replaysUpdate, ScriptOptCompatType, "FlushPendingPiotrStarts"))
+                // Keep VitaShatter.PrepareNextWrapper() and ensure +10800 flush driver from SHReplays.Update().
+                if (!HasCallTo(replaysUpdate, ScriptOptCompatType, "TickSHReplaysUpdate"))
                 {
                     Repairs.Cleanup.LongBranches(replaysUpdate.Body);
                     ILProcessor ril = replaysUpdate.Body.GetILProcessor();
                     Instruction rFirst = replaysUpdate.Body.Instructions[0];
-                    ril.InsertBefore(rFirst, ril.Create(OpCodes.Call, flushRef));
+                    ril.InsertBefore(rFirst, ril.Create(OpCodes.Ldarg_0));
+                    ril.InsertBefore(rFirst, ril.Create(OpCodes.Call, tickReplaysUpdateRef));
                     changed.Add(replaysUpdate);
                 }
 
                 sites += 2;
-                log.Add("VitaScriptOpt: centralized PiotrThis.Update() delayed starts into SHReplays.Update()");
+                log.Add("VitaScriptOpt: centralized PiotrThis.Update() delayed starts into +10800 VitaPiotrFlushDriver");
             }
         }
 
