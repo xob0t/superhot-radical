@@ -1,0 +1,25 @@
+// Cleanroom PS Vita dual-scale menu & fullscreen-ASCII CRT bloom composite pass.
+// Bound to Hidden/Dof/DepthOfFieldHdr pass 9 (960x544 -> Hardware Backbuffer):
+//   - _MainTex:      960x544 crisp post-BlitSHGUI source (never blurred)
+//   - _LowRez:       240x136 near-field phosphor halo (m_BloomQ)
+//   - _FgOverlap:    120x68 wide horizontal CRT halo (m_BloomE)
+//   - _FgOverlap_ST: (nearWeight, wideWeight, 0, 0)
+// 3 non-dependent texture fetches & ~8 FP16 instructions, skipping the 3D filmic S-curve so
+// subtle outer phosphor halos stay luminous and 1px ASCII strokes remain 100% razor sharp.
+uniform sampler2D _MainTex;
+uniform sampler2D _LowRez;
+uniform sampler2D _FgOverlap;
+#ifdef HAS__FgOverlap_ST
+uniform float4 _FgOverlap_ST;
+#else
+#define _FgOverlap_ST float4(0.58, 1.15, 0.0, 0.0)
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half3 scene = (half3)tex2D(_MainTex, uv).rgb;
+    half3 near_bloom = (half3)tex2D(_LowRez, uv).rgb;
+    half3 wide_bloom = (half3)tex2D(_FgOverlap, uv).rgb;
+    half3 glow = near_bloom * (half)_FgOverlap_ST.x + wide_bloom * (half)_FgOverlap_ST.y;
+    half3 col = saturate(scene + glow * (half(1.0) - half(0.18) * scene));
+    return half4(col, half(1.0));
+}

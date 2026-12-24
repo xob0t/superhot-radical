@@ -3,18 +3,20 @@
 //   - 3D mode (_Saturation < 0.5): multiplies each tap's RGB by its packed HDR bloom
 //     weight in .a and applies a 1.6x pre-blur energy boost so sunlit windows, skies,
 //     lamps, and crystal bevel glints carry vivid energy through the 60x34 Kawase pyramid.
-//   - Menu mode (_Saturation >= 0.5): applies soft-knee RGB threshold (_Threshhold.rgb,
-//     knee = _Threshhold.w) + optional red boost (_TintColor.r) for SHMenu CRT glow.
+//   - Menu / fullscreen-ASCII mode (_Saturation >= 0.5): peak-preserving downsample
+//     (lerp(avg, peak, 0.85)) so 1px ASCII strokes keep full energy, emulates PC BlitSHGUI
+//     _HDRBump (white text > 0.85 pops with cyan-white glow while mid-grey borders stay soft),
+//     and emulates PC TerminalRedBloom smoothly per tap for vivid ruby-crimson highlights.
 uniform sampler2D _MainTex;
 #ifdef HAS__Threshhold
 uniform float4 _Threshhold;
 #else
-#define _Threshhold float4(0.35, 0.35, 0.35, 0.15)
+#define _Threshhold float4(0.04, 0.04, 0.04, 0.04)
 #endif
 #ifdef HAS__TintColor
 uniform float4 _TintColor;
 #else
-#define _TintColor float4(0.85, 0.55, 0.0, 0.0)
+#define _TintColor float4(1.0, 1.0, 0.0, 0.0)
 #endif
 #ifdef HAS__Saturation
 uniform float _Saturation;
@@ -43,13 +45,22 @@ half4 main(float2 uv0 : TEXCOORD0,
 
     half3 avg = (s0.rgb + s1.rgb + s2.rgb + s3.rgb) * half(0.25);
     half3 peak = max(max(s0.rgb, s1.rgb), max(s2.rgb, s3.rgb));
-    half3 m = lerp(avg, peak, half(0.45));
+    half3 m = lerp(avg, peak, half(0.85));
     half3 thr = (half3)_Threshhold.rgb;
-    half knee = max((half)_Threshhold.w, half(0.01));
-    half3 soft = clamp(m - thr + knee, half3(0.0, 0.0, 0.0), half3(knee * half(2.0), knee * half(2.0), knee * half(2.0)));
-    soft = (soft * soft) * (half(0.25) / knee);
-    half3 c = max(m - thr, soft) * (half3(0.55, 0.92, 1.05) * (half)_TintColor.g);
-    half red_ex = max(m.r - max(m.g, m.b), half(0.0));
-    c.r += red_ex * (half)_TintColor.r;
-    return half4(c, half(1.0));
+
+    // Emulate PC BlitSHGUI _HDRBump: bright white ASCII text (>0.85) carries strong
+    // cyan-white phosphor energy while mid-grey borders (~0.53) stay softer and cleaner.
+    half luma = max(m.r, max(m.g, m.b));
+    half hdr_boost = half(0.24) + half(0.76) * saturate((luma - half(0.65)) * half(3.5));
+    half3 c = max(m - thr, half3(0.0, 0.0, 0.0)) * (half3(0.48, 0.90, 1.00) * ((half)_TintColor.g * hdr_boost));
+
+    // Emulate PC TerminalRedBloom (r > 0.08 && g < 0.05) smoothly per tap so BlitSHGUI's
+    // desaturated red highlight bar (~0.30, 0.00, 0.10) blooms with a vivid ruby-crimson glow.
+    half r0 = saturate((s0.r - max(s0.g, s0.b) - half(0.04)) * half(6.0));
+    half r1 = saturate((s1.r - max(s1.g, s1.b) - half(0.04)) * half(6.0));
+    half r2 = saturate((s2.r - max(s2.g, s2.b) - half(0.04)) * half(6.0));
+    half r3 = saturate((s3.r - max(s3.g, s3.b) - half(0.04)) * half(6.0));
+    half red_hit = saturate((r0 + r1 + r2 + r3) * half(0.50));
+    c += half3(0.42, 0.05, 0.10) * (red_hit * (half)_TintColor.r);
+    return half4(saturate(c), half(1.0));
 }

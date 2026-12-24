@@ -1934,6 +1934,17 @@ namespace SHCompat
             return s_CachedSceneIsMenu;
         }
 
+        internal static bool IsAsciiOverlayActive()
+        {
+            return CyberspaceFlowControl.IsInAsciiOverlay || s_LastAsciiOverlay;
+        }
+
+        internal static bool IsBlacknessCameraEnabled()
+        {
+            CameraManager cm = CameraManager.Instance;
+            return cm != null && cm.BlacknessCamera != null && cm.BlacknessCamera.enabled;
+        }
+
         internal static bool IsDirectBBOverlayReadyForScene(out string blockReason)
         {
             blockReason = null;
@@ -3026,9 +3037,13 @@ namespace SHCompat
             bool camReady = m_Camera != null &&
                             (sameFrameActive || (m_Camera.enabled && m_Camera.gameObject.activeInHierarchy && m_Camera.targetTexture == null));
 
-            // 2D menu scenes (SHMenu / PCFirst): no DirectBB overlay canvas, but enable cheap
-            // Vita menu bloom after BlitSHGUI to preserve the subtle cyan-white CRT + red glow.
-            if (VitaPostFX.IsCachedSceneMenu())
+            // 2D menu scenes (SHMenu / PCFirst) and fullscreen black ASCII overlay cutscenes
+            // (chat, piOS, "they cracked the system", BootScreen, Credits, ApproachingBase,
+            // SHGUItempview blackouts): no DirectBB overlay canvas, but enable cheap 3-pass
+            // Vita menu bloom after BlitSHGUI to preserve cyan-white CRT + ruby-crimson glow.
+            bool isMenu = VitaPostFX.IsCachedSceneMenu();
+            bool isAsciiOverlay = !isMenu && VitaPostFX.IsAsciiOverlayActive() && !VitaPostFX.IsBlacknessCameraEnabled();
+            if (isMenu || isAsciiOverlay)
             {
                 if (s_OverlayCanvas != null && s_OverlayCanvasEnabled)
                 {
@@ -3059,6 +3074,8 @@ namespace SHCompat
                     DisableBloomEffect();
                 }
 
+                if (!isMenu && updateOverlayWidgets)
+                    VitaPostFX.DiagRecordDirectBBFrame(false, "asciiOverlay");
                 VitaPostFX.SetDirectBBActiveState(false, menuBloomOn, false, m_Camera);
                 VitaPostFX.SyncCustomProjectionMatrix(true);
                 return;
@@ -3880,10 +3897,13 @@ namespace SHCompat
     }
 
     // Ultra-cheap Dual-Kawase bloom attached to StandardCamera when VitaPostFX.BloomEnabled().
-    // Uses 2 tiny persistent RTs (quarter 240x136 + eighth 120x68, ~163 KB total CDRAM on Vita,
-    // reusing bloomQ for the tent upsample pass) and 4 lightweight blits:
-    //   - On PS Vita: down0 (HDR-in-alpha 3D or soft-knee RGB + red boost SHMenu) -> down1 -> up
-    //     -> composite (fused scene + bloom*intensity + analytical radial vignette + darken/fade).
+    // Reuses tiny persistent RTs (quarter 240x136 + eighth 120x68 + sixteenth 60x34, ~171 KB total CDRAM):
+    //   - On PS Vita (3D gameplay, 6 passes): down0 (HDR-in-alpha) -> down1 -> down2 (60x34) ->
+    //     up -> up -> composite pass 12 (fused scene + bloom + vignette + darken/fade).
+    //   - On PS Vita (SHMenu & fullscreen ASCII overlays, 3 passes): down0 (peak-preserving
+    //     cyan-white _HDRBump + ruby-crimson TerminalRedBloom) -> down1 (120x68 horizontal CRT
+    //     stretch) -> menu-composite pass 9 (dual-scale _MainTex + _LowRez=240x136 + _FgOverlap=120x68,
+    //     no S-curve, eliminating the 120x68 -> 240x136 upsample pass).
     //   - On PC D3D11 (SUPERHOT_VITA_POSTFX=1): runs the matching quarter/eighth-res budget with
     //     SUPERHOT's shipped DXBC passes (BrightPassFilter2 -> BlurAndFlares -> BlendForBloom) so
     //     headless PC verification captures real bloom and exercises the exact RT/projection lifecycle.
@@ -3894,6 +3914,8 @@ namespace SHCompat
         static int s_SaturationId;
         static int s_OffsetsId;
         static int s_LowRezId;
+        static int s_FgOverlapId;
+        static int s_FgOverlapSTId;
         static int s_RedOnlyId;
         static int s_ColorBufferId;
         static int s_IntensityId;
@@ -3930,6 +3952,8 @@ namespace SHCompat
             s_SaturationId = Shader.PropertyToID("_Saturation");
             s_OffsetsId = Shader.PropertyToID("_Offsets");
             s_LowRezId = Shader.PropertyToID("_LowRez");
+            s_FgOverlapId = Shader.PropertyToID("_FgOverlap");
+            s_FgOverlapSTId = Shader.PropertyToID("_FgOverlap_ST");
             s_RedOnlyId = Shader.PropertyToID("_RedOnly");
             s_ColorBufferId = Shader.PropertyToID("_ColorBuffer");
             s_IntensityId = Shader.PropertyToID("_Intensity");
@@ -4116,7 +4140,7 @@ namespace SHCompat
                     : 0.35f;
                 if (m_TerminalRedBloom != null && m_TerminalRedBloom.bloomIntensity > 0.01f)
                     tb += m_TerminalRedBloom.bloomIntensity * 0.50f;
-                return Mathf.Clamp(tb * 0.80f, 0.15f, 0.65f);
+                return Mathf.Clamp(tb * 2.35f, 0.70f, 1.30f);
             }
 
             float intensity = (m_MainBloom != null && m_MainBloom.bloomIntensity > 0.001f)
@@ -4164,42 +4188,45 @@ namespace SHCompat
             m_BlurMat.SetVector(s_OffsetsId, new Vector4(1.0f / (float)source.width, 1.0f / (float)source.height, 0.0f, 0.0f));
             if (m_MenuMode)
             {
+                // 3-pass dual-scale CRT menu & fullscreen-ASCII glow (-1 pass vs 4-pass upsample):
+                //   Pass 1: 960x544 -> 240x136 (m_BloomQ, peak-preserving cyan-white + ruby-crimson near halo)
+                //   Pass 2: 240x136 -> 120x68  (m_BloomE, smooth horizontal CRT anamorphic stretch)
+                //   Pass 3: 960x544 -> dest    (DepthOfFieldHdr pass 9: _MainTex + _LowRez=m_BloomQ + _FgOverlap=m_BloomE)
                 m_BlurMat.SetFloat(s_SaturationId, 1.0f);
-                m_BlurMat.SetVector(s_ThreshholdId, new Vector4(0.05f, 0.05f, 0.05f, 0.08f));
-                m_BlurMat.SetVector(s_TintColorId, new Vector4(1.60f, 0.95f, 0.0f, 0.0f));
+                m_BlurMat.SetVector(s_ThreshholdId, new Vector4(0.04f, 0.04f, 0.04f, 0.04f));
+                m_BlurMat.SetVector(s_TintColorId, new Vector4(1.00f, 1.00f, 0.0f, 0.0f));
+                Graphics.Blit(source, m_BloomQ, m_BlurMat, 2);
+
+                // Keep horizontal tap offset <= 1.70 texels so bilinear footprints overlap cleanly
+                // with zero bimodal double-edge ghosting on 1px vertical ASCII box borders.
+                m_BlurMat.SetVector(s_OffsetsId, new Vector4(1.70f / (float)m_BloomQ.width, 1.05f / (float)m_BloomQ.height, 0.0f, 0.0f));
+                Graphics.Blit(m_BloomQ, m_BloomE, m_BlurMat, 3);
+
+                m_CompositeMat.SetTexture(s_LowRezId, m_BloomQ);
+                m_CompositeMat.SetTexture(s_FgOverlapId, m_BloomE);
+                m_CompositeMat.SetVector(s_FgOverlapSTId, new Vector4(0.58f * intensity, 1.15f * intensity, 0.0f, 0.0f));
+                Graphics.Blit(source, destination, m_CompositeMat, 9);
+                return;
             }
-            else
-            {
-                m_BlurMat.SetFloat(s_SaturationId, 0.0f);
-            }
+
+            m_BlurMat.SetFloat(s_SaturationId, 0.0f);
             Graphics.Blit(source, m_BloomQ, m_BlurMat, 2);
 
             // Pass 2: 240x136 -> 120x68 (vita-bloom-down1.frag.cg via Hidden/BlurAndFlares pass 3).
-            // Subtle 1.35x horizontal anamorphic stretch in 3D; keep tap spacing <= 1.75 texels
-            // so bilinear 2x2 footprints overlap cleanly with zero striping on 1px SHMenu text.
-            float d1x = m_MenuMode ? 1.60f : 1.65f;
-            float d1y = m_MenuMode ? 1.15f : 1.22f;
-            m_BlurMat.SetVector(s_OffsetsId, new Vector4(d1x / (float)m_BloomQ.width, d1y / (float)m_BloomQ.height, 0.0f, 0.0f));
+            // Subtle 1.35x horizontal anamorphic stretch in 3D.
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(1.65f / (float)m_BloomQ.width, 1.22f / (float)m_BloomQ.height, 0.0f, 0.0f));
             Graphics.Blit(m_BloomQ, m_BloomE, m_BlurMat, 3);
 
-            float upRx = m_MenuMode ? 1.00f : 1.15f;
-            float upRy = m_MenuMode ? 0.75f : 0.85f;
-            if (!m_MenuMode)
-            {
-                // Pass 3: 120x68 -> 60x34 (extra wide octave, 2,040 pixels / ~8 KB CDRAM) for 30 Hz 3D gameplay.
-                // Skipped in 60 Hz SHMenu so menu bloom stays 4 passes (down0 -> down1 -> up -> composite).
-                float d2x = 1.55f;
-                float d2y = 1.15f;
-                m_BlurMat.SetVector(s_OffsetsId, new Vector4(d2x / (float)m_BloomE.width, d2y / (float)m_BloomE.height, 0.0f, 0.0f));
-                Graphics.Blit(m_BloomE, m_BloomS, m_BlurMat, 3);
+            // Pass 3: 120x68 -> 60x34 (extra wide octave, 2,040 pixels / ~8 KB CDRAM) for 30 Hz 3D gameplay.
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(1.55f / (float)m_BloomE.width, 1.15f / (float)m_BloomE.height, 0.0f, 0.0f));
+            Graphics.Blit(m_BloomE, m_BloomS, m_BlurMat, 3);
 
-                // Pass 4: 60x34 -> 120x68 reusing bloomE (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
-                m_BlurMat.SetVector(s_OffsetsId, new Vector4(upRx / (float)m_BloomS.width, upRy / (float)m_BloomS.height, 0.0f, 0.0f));
-                Graphics.Blit(m_BloomS, m_BloomE, m_BlurMat, 4);
-            }
+            // Pass 4: 60x34 -> 120x68 reusing bloomE (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(1.15f / (float)m_BloomS.width, 0.85f / (float)m_BloomS.height, 0.0f, 0.0f));
+            Graphics.Blit(m_BloomS, m_BloomE, m_BlurMat, 4);
 
-            // Pass 5 (or 3 in SHMenu): 120x68 -> 240x136 reusing bloomQ (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
-            m_BlurMat.SetVector(s_OffsetsId, new Vector4(upRx / (float)m_BloomE.width, upRy / (float)m_BloomE.height, 0.0f, 0.0f));
+            // Pass 5: 120x68 -> 240x136 reusing bloomQ (vita-bloom-up.frag.cg via Hidden/BlurAndFlares pass 4).
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(1.15f / (float)m_BloomE.width, 0.85f / (float)m_BloomE.height, 0.0f, 0.0f));
             Graphics.Blit(m_BloomE, m_BloomQ, m_BlurMat, 4);
 
             // Pass 6: 960x544 -> backbuffer (vita-bloom-composite.frag.cg via Hidden/Dof/DepthOfFieldHdr pass 12).
@@ -4216,7 +4243,7 @@ namespace SHCompat
                     blackFade = pfa;
             }
             // Balanced with down0's 1.6x pre-blur boost + composite soft bloom rolloff (1.15 - 0.35 * scene).
-            float compIntensity = intensity * (m_MenuMode ? 1.55f : 2.0f);
+            float compIntensity = intensity * 2.0f;
             m_CompositeMat.SetTexture(s_LowRezId, m_BloomQ);
             m_CompositeMat.SetVector(s_OffsetsId, new Vector4(compIntensity, vigPower, gradDark, blackFade));
             Graphics.Blit(source, destination, m_CompositeMat, 12);
@@ -4224,38 +4251,59 @@ namespace SHCompat
 
         void RenderPcEquivalent(RenderTexture source, RenderTexture destination, float intensity)
         {
-            // Quarter-res bright-pass filter using stock MainBloom threshold ratio (1.87, 1.017, 1.017)
-            // in 3D scenes, or near-zero CRT threshold in SHMenu (matching TerminalBloom).
             if (m_MenuMode)
             {
+                // PC D3D11 equivalent of Vita's dual-scale cyan-white + ruby-crimson menu bloom:
+                //   1) White/cyan CRT glow via BrightPassFilter2 (_RedOnly=0) + horizontal-stretched blur
+                //   2) Red highlight glow via BrightPassFilter2 (_RedOnly=1) + wide horizontal CRT flare
+                //   3) Additive combine + composite onto full-res sharp source.
                 m_BrightMat.SetVector(s_ThreshholdId, new Vector4(0.04f, 0.04f, 0.04f, 1.0f));
                 m_BrightMat.SetVector(s_RedOnlyId, Vector4.zero);
+                Graphics.Blit(source, m_BloomQ, m_BrightMat, 1);
+
+                m_BlurMat.SetVector(s_OffsetsId, new Vector4(1.65f / (float)m_BloomQ.width, 0.0f, 0.0f, 0.0f));
+                Graphics.Blit(m_BloomQ, m_BloomE, m_BlurMat, 4);
+                m_BlurMat.SetVector(s_OffsetsId, new Vector4(0.0f, 1.05f / (float)m_BloomE.height, 0.0f, 0.0f));
+                Graphics.Blit(m_BloomE, m_BloomQ, m_BlurMat, 4);
+
+                m_BrightMat.SetVector(s_ThreshholdId, new Vector4(0.04f, 0.04f, 0.04f, 1.0f));
+                m_BrightMat.SetVector(s_RedOnlyId, new Vector4(1.0f, 0.0f, 0.0f, 0.0f));
+                Graphics.Blit(source, m_BloomE, m_BrightMat, 1);
+                m_BlurMat.SetVector(s_OffsetsId, new Vector4(2.40f / (float)m_BloomE.width, 0.0f, 0.0f, 0.0f));
+                Graphics.Blit(m_BloomE, m_BloomS, m_BlurMat, 4);
+
+                m_BlendMat.SetFloat(s_IntensityId, 0.45f);
+                m_BlendMat.SetTexture(s_ColorBufferId, m_BloomQ);
+                Graphics.Blit(m_BloomS, m_BloomE, m_BlendMat, 1);
+
+                m_BlendMat.SetFloat(s_IntensityId, intensity * 1.45f);
+                m_BlendMat.SetTexture(s_ColorBufferId, source);
+                Graphics.Blit(m_BloomE, destination, m_BlendMat, 1);
+                return;
             }
-            else
-            {
-                float thr = (m_MainBloom != null && m_MainBloom.bloomThreshold > 0.01f)
-                    ? m_MainBloom.bloomThreshold
-                    : 1.87f;
-                Color tc = (m_MainBloom != null)
-                    ? m_MainBloom.bloomThresholdColor
-                    : new Color(1.0f, 0.544f, 0.544f, 1.0f);
-                m_BrightMat.SetVector(s_ThreshholdId, new Vector4(thr * tc.r * 0.85f, thr * tc.g * 0.85f, thr * tc.b * 0.85f, 1.0f));
-                m_BrightMat.SetVector(s_RedOnlyId, Vector4.zero);
-            }
+
+            // Quarter-res bright-pass filter using stock MainBloom threshold ratio (1.87, 1.017, 1.017)
+            // in 3D scenes.
+            float thr = (m_MainBloom != null && m_MainBloom.bloomThreshold > 0.01f)
+                ? m_MainBloom.bloomThreshold
+                : 1.87f;
+            Color tc = (m_MainBloom != null)
+                ? m_MainBloom.bloomThresholdColor
+                : new Color(1.0f, 0.544f, 0.544f, 1.0f);
+            m_BrightMat.SetVector(s_ThreshholdId, new Vector4(thr * tc.r * 0.85f, thr * tc.g * 0.85f, thr * tc.b * 0.85f, 1.0f));
+            m_BrightMat.SetVector(s_RedOnlyId, Vector4.zero);
             Graphics.Blit(source, m_BloomQ, m_BrightMat, 1);
 
             // Quarter -> eighth horizontal blur + eighth -> quarter vertical blur (reuses bloomQ).
             // Keep 5-tap Gaussian offset <= 1.8 texels so sharp 1px text never echoes into bands.
-            float spreadX = m_MenuMode ? 1.35f : 1.80f;
-            float spreadY = m_MenuMode ? 1.05f : 1.80f;
-            m_BlurMat.SetVector(s_OffsetsId, new Vector4(spreadX / (float)m_BloomQ.width, 0.0f, 0.0f, 0.0f));
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(1.80f / (float)m_BloomQ.width, 0.0f, 0.0f, 0.0f));
             Graphics.Blit(m_BloomQ, m_BloomE, m_BlurMat, 4);
-            m_BlurMat.SetVector(s_OffsetsId, new Vector4(0.0f, spreadY / (float)m_BloomE.height, 0.0f, 0.0f));
+            m_BlurMat.SetVector(s_OffsetsId, new Vector4(0.0f, 1.80f / (float)m_BloomE.height, 0.0f, 0.0f));
             Graphics.Blit(m_BloomE, m_BloomQ, m_BlurMat, 4);
 
             // Additive composite onto destination (compensates for BrightPassFilter2's 0.574 544p
             // height factor and single-octave vs stock 2-octave accumulated blur).
-            m_BlendMat.SetFloat(s_IntensityId, intensity * (m_MenuMode ? 3.2f : 3.0f));
+            m_BlendMat.SetFloat(s_IntensityId, intensity * 3.0f);
             m_BlendMat.SetTexture(s_ColorBufferId, source);
             Graphics.Blit(m_BloomQ, destination, m_BlendMat, 1);
         }
