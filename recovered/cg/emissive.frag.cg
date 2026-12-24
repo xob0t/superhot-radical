@@ -53,14 +53,15 @@ half4 main(
     half em_luma = max(col.r, max(col.g, col.b));
     half bloom_a = saturate((em_luma - half(0.25)) * half(2.0));
 #if defined(HAS__UseFog) && defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor) && defined(HAS__LocalFogScale) && defined(HAS__LocalFogPower)
-    half fog_on = saturate((half)abs(_UseFog) * half(1000.0)) * saturate((half)abs(_LocalShowFog) * half(1000.0));
+    half use_fog = saturate((half)abs(_UseFog) * half(1000.0));
+    half fog_on = use_fog * saturate((half)abs(_LocalShowFog) * half(1000.0));
     half ft = saturate((half)(depth.x / max(_LocalFogScale, 1e-3)));
     half fcurve = saturate(ft * (half(2.5) - half(1.5) * ft));
     half fw = saturate(fcurve * max((half)_LocalFogPower, half(0.0)) * fog_on);
     col = lerp(col, (half3)_LocalFogColor.rgb, fw);
     bloom_a *= (half(1.0) - fw);
 #ifdef HAS__LocalGroundFogColor
-    half gfw = saturate((half)depth.y) * fog_on;
+    half gfw = saturate((half)depth.y) * use_fog;
     col = lerp(col, (half3)_LocalGroundFogColor.rgb, gfw);
     bloom_a *= (half(1.0) - gfw);
 #endif

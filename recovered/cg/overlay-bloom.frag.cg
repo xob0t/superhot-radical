@@ -36,10 +36,11 @@ half4 main(float2 uv0 : TEXCOORD0,
             + (half4)tex2D(_MainTex, uv4)
             + half4(1.2, 1.2, 1.2, 1.2);
 
-    half exp_s = (half)(_MiddleGrey / max(_Luminance + 0.001, 1e-4));
-    half inv_wc2 = (half)(1.0 / max(_WhiteCutoff * _WhiteCutoff, 1e-4));
-    half4 t = s * (exp_s * half(0.33333334));
-    half4 b = max(t * (half4(1.0, 1.0, 1.0, 1.0) + t * inv_wc2) - half4(5.0, 5.0, 5.0, 5.0),
+    half exp_s = (half)min(max(_MiddleGrey, 0.0) / max(_Luminance + 0.001, 1e-4), 100.0);
+    half inv_wc2 = (half)min(1.0 / max(_WhiteCutoff * _WhiteCutoff, 1e-4), 100.0);
+    half4 t = min(s * (exp_s * half(0.33333334)), half4(64.0, 64.0, 64.0, 64.0));
+    half4 t2 = min(t * inv_wc2, half4(256.0, 256.0, 256.0, 256.0));
+    half4 b = max(t * (half4(1.0, 1.0, 1.0, 1.0) + t2) - half4(5.0, 5.0, 5.0, 5.0),
                   half4(0.0, 0.0, 0.0, 0.0));
     half4 bloom = b / (b + half4(10.0, 10.0, 10.0, 10.0));
     return (base + bloom) * (half4)_MainColor * color;

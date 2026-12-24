@@ -35,7 +35,8 @@ half4 main(float2 uv0 : TEXCOORD0,
     half3 albedo = (half3)tex2D(_MainTex, uv0).rgb * color.rgb;
     half3 n = wnormal.xyz;
 #ifdef HAS__WorldSpaceLightPos0
-    half3 ldir = normalize((half3)_WorldSpaceLightPos0.xyz);
+    float3 lp = _WorldSpaceLightPos0.xyz;
+    half3 ldir = (half3)(lp * rsqrt(max(dot(lp, lp), 1e-12)));
 #else
     const half3 ldir = half3(0.45, 0.78, 0.43);
 #endif

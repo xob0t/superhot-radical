@@ -91,7 +91,7 @@ half4 main(float2 uv0 : TEXCOORD0,
     albedo = (albedo - half3(0.5, 0.5, 0.5)) * contrast + half3(0.5, 0.5, 0.5)
            + (half)(_Brightness + _GlobalBrightness);
 
-    half ramp_k = (_RampSize > 1e-4) ? saturate(half(1.0) - wnormal_camdot.w / (half)_RampSize) : half(0.0);
+    half ramp_k = (_RampSize > 1e-4) ? saturate(half(1.0) - wnormal_camdot.w / (half)max(_RampSize, 1e-4)) : half(0.0);
     half3 ramp = saturate((half3)_RampColor.rgb * (ramp_k * (half)_RampPower));
     half diff_pow = (half)_DiffusePower;
     half refl_pow = (half)_ReflectionPower;
