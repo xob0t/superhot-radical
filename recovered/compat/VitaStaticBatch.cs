@@ -5,11 +5,18 @@
 // At runtime, VitaStaticBatch handles any remaining unbatched readable static opaque MeshRenderers
 // when a 3D gameplay scene has >= threshold eligible renderers (default 16, overridable via
 // SUPERHOT_VITA_STATIC_COMBINE=0|1 and SUPERHOT_VITA_STATIC_COMBINE_MIN=<N>).
-// Also consolidates decorative HideInDisconnect+ObjectRotator background props (e.g. hallOfFame's
-// 44 server tape-reel Cylinders) into their own HideInDisconnect batch so Disconnect hiding stays
-// intact while saving 43 draws + 44 HideInDisconnect/ObjectRotator updates per frame, and
-// consolidates non-colliding micro-amplitude decorative ObjectSinner props (<= 2 cm jitter, zero
-// rotation, AnimateOnStart && !unscaledTime) while unregistering their absorbed ObjectSinners.
+// Also consolidates:
+//   - Decorative HideInDisconnect+ObjectRotator background props into their own HideInDisconnect
+//     batch so Disconnect hiding stays intact while saving draws + ObjectRotator updates.
+//   - Large non-colliding decorative ObjectRotator swarms (>= 16 scene-wide with >= 8 sharing the
+//     rotator's parent Transform, randomized axis, !unscaledTime, overridedTarget == null),
+//     unregistering & disabling absorbed ObjectRotators once zero enabled child renderers remain.
+//   - Non-colliding micro-amplitude decorative ObjectSinner props (<= 2 cm jitter, zero rotation,
+//     AnimateOnStart && !unscaledTime).
+//   - Non-colliding decorative ObjectSinner swarms (>= 8 sharing a spinning ObjectRotator ancestor
+//     batched into that ObjectRotator's local space so the parent still spins; or >= 8 sharing a
+//     common parent Transform inside a >= 32 scene-wide decorative ObjectSinner swarm batched into
+//     static world meshes), unregistering absorbed ObjectSinners once zero child renderers remain.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -24,8 +31,14 @@ namespace SHCompat
         const int DefaultMinRenderers = 16;
         const float MaxMicroSinnerMove = 0.02f;
         const float MaxMicroSinnerRot = 1e-4f;
+        const int MinDecorativeRotatorSwarm = 16;
+        const int MinRotatorParentCluster = 8;
+        const int MinSinnerUnderRotatorCluster = 8;
+        const int MinSinnerParentCluster = 8;
+        const int MinDecorativeSinnerSwarm = 32;
 
         static readonly List<Component> s_TempHierarchyComps = new List<Component>(16);
+        static readonly List<ObjectRotator> s_TempLeafRotators = new List<ObjectRotator>(4);
         static readonly List<ObjectSinner> s_TempLeafSinners = new List<ObjectSinner>(4);
 
         static bool s_ConfigParsed;
@@ -91,6 +104,7 @@ namespace SHCompat
             "XULM/Emissive",
             "XULM/Generic Crystal",
             "XULM/Self illumin",
+            "SUPERHOT/Phong",
             "Standard",
             "Legacy Shaders/Diffuse",
             "Diffuse",
@@ -120,19 +134,31 @@ namespace SHCompat
             "Decal",
         };
 
+        enum CandidateKind
+        {
+            Static,
+            HideInDisconnectRotator,
+            MicroSinner,
+            RotatorSwarm,
+            SinnerUnderRotator,
+            SinnerSwarm,
+        }
+
         struct BatchKey : IEquatable<BatchKey>
         {
             public Material Mat;
             public int LightmapIndex;
             public int Layer;
             public bool HideInDisconnect;
+            public Transform AttachParent;
 
             public bool Equals(BatchKey other)
             {
                 return object.ReferenceEquals(Mat, other.Mat) &&
                        LightmapIndex == other.LightmapIndex &&
                        Layer == other.Layer &&
-                       HideInDisconnect == other.HideInDisconnect;
+                       HideInDisconnect == other.HideInDisconnect &&
+                       object.ReferenceEquals(AttachParent, other.AttachParent);
             }
 
             public override bool Equals(object obj)
@@ -146,8 +172,27 @@ namespace SHCompat
                 h = (h * 397) ^ LightmapIndex;
                 h = (h * 397) ^ Layer;
                 h = (h * 397) ^ (HideInDisconnect ? 1 : 0);
+                h = (h * 397) ^ (AttachParent != null ? AttachParent.GetInstanceID() : 0);
                 return h;
             }
+        }
+
+        struct CandidateRenderer
+        {
+            public MeshRenderer Renderer;
+            public Mesh Mesh;
+            public Material[] Materials;
+            public int SubMeshCount;
+            public int LightmapIndex;
+            public int Layer;
+            public Matrix4x4 LocalToWorld;
+            public Vector4 LightmapST;
+            public bool HideInDisconnect;
+            public CandidateKind Kind;
+            public Transform ClusterKey;
+            public Transform AttachParent;
+            public ObjectRotator[] Rotators;
+            public ObjectSinner[] Sinners;
         }
 
         struct EligibleSubmesh
@@ -210,19 +255,38 @@ namespace SHCompat
                    Math.Abs(os.moveZ) <= MaxMicroSinnerMove;
         }
 
-        static bool HasExcludedComponentInHierarchy(
+        static bool IsDecorativeObjectRotator(ObjectRotator rot)
+        {
+            if (rot == null || rot.unscaledTime || rot.overridedTarget != null)
+                return false;
+            return rot.randomizeX || rot.randomizeY || rot.randomizeZ;
+        }
+
+        static bool ClassifyHierarchy(
             Transform leaf,
+            out CandidateKind kind,
             out bool hasHideInDisconnect,
-            out bool hasObjectRotator,
-            out bool hasMicroObjectSinner,
+            out Transform clusterKey,
+            out Transform attachParent,
+            List<ObjectRotator> leafRotators,
             List<ObjectSinner> leafSinners)
         {
+            kind = CandidateKind.Static;
             hasHideInDisconnect = false;
-            hasObjectRotator = false;
-            hasMicroObjectSinner = false;
+            clusterKey = null;
+            attachParent = null;
+            leafRotators.Clear();
             leafSinners.Clear();
+
             bool leafHasCollider = false;
-            for (Transform cur = leaf; cur != null; cur = cur.parent)
+            bool anyCollider = false;
+            bool hasMicroObjectSinner = false;
+            bool allSinnersMicro = true;
+            int firstRotatorDepth = -1;
+            int maxSinnerDepth = -1;
+            int depth = 0;
+
+            for (Transform cur = leaf; cur != null; cur = cur.parent, depth++)
             {
                 s_TempHierarchyComps.Clear();
                 cur.GetComponents<Component>(s_TempHierarchyComps);
@@ -239,51 +303,146 @@ namespace SHCompat
                         hasHideInDisconnect = true;
                         continue;
                     }
-                    if (c is ObjectRotator)
+                    ObjectRotator rot = c as ObjectRotator;
+                    if (rot != null)
                     {
-                        hasObjectRotator = true;
+                        if (rot.unscaledTime || rot.overridedTarget != null)
+                            return false;
+                        if (leafRotators.Count == 0)
+                            firstRotatorDepth = depth;
+                        leafRotators.Add(rot);
                         continue;
                     }
                     ObjectSinner sinner = c as ObjectSinner;
                     if (sinner != null)
                     {
-                        if (!IsMicroDecorativeObjectSinner(sinner))
-                            return true;
-                        hasMicroObjectSinner = true;
-                        curHasMicroSinner = true;
+                        if (!sinner.AnimateOnStart || sinner.unscaledTime)
+                            return false;
+                        if (IsMicroDecorativeObjectSinner(sinner))
+                        {
+                            hasMicroObjectSinner = true;
+                            curHasMicroSinner = true;
+                        }
+                        else
+                        {
+                            allSinnersMicro = false;
+                        }
+                        maxSinnerDepth = depth;
                         leafSinners.Add(sinner);
                         continue;
                     }
                     if (c is Collider)
                     {
+                        anyCollider = true;
                         curHasCollider = true;
                         if (cur == leaf)
                             leafHasCollider = true;
                         continue;
                     }
                     if (c is Camera)
-                        return true;
+                        return false;
                     Animator anim = c as Animator;
                     if (anim != null)
                     {
                         if (anim.runtimeAnimatorController != null)
-                            return true;
+                            return false;
                         continue;
                     }
                     string tname = c.GetType().Name;
                     if (s_ExcludedTypeNames.Contains(tname))
-                        return true;
+                        return false;
                 }
                 if (curHasMicroSinner && curHasCollider)
+                    return false;
+            }
+
+            if (hasMicroObjectSinner && leafHasCollider)
+                return false;
+
+            bool hasRotator = leafRotators.Count > 0;
+            bool hasSinner = leafSinners.Count > 0;
+
+            if (!hasRotator && !hasSinner)
+            {
+                kind = CandidateKind.Static;
+                return true;
+            }
+
+            if (hasRotator && !hasSinner)
+            {
+                if (hasHideInDisconnect && !leafHasCollider)
+                {
+                    kind = CandidateKind.HideInDisconnectRotator;
+                    return true;
+                }
+                if (!hasHideInDisconnect && !anyCollider && leafRotators.Count == 1)
+                {
+                    ObjectRotator r0 = leafRotators[0];
+                    if (IsDecorativeObjectRotator(r0) && r0.transform.parent != null)
+                    {
+                        kind = CandidateKind.RotatorSwarm;
+                        clusterKey = r0.transform.parent;
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            if (!hasRotator && hasSinner)
+            {
+                if (allSinnersMicro && !leafHasCollider)
+                {
+                    kind = CandidateKind.MicroSinner;
+                    return true;
+                }
+                if (!hasHideInDisconnect && !anyCollider && leaf.parent != null)
+                {
+                    kind = CandidateKind.SinnerSwarm;
+                    clusterKey = leaf.parent;
+                    return true;
+                }
+                return false;
+            }
+
+            // Both ObjectRotator and ObjectSinner in hierarchy: allow parent-local batching
+            // ONLY when every ObjectSinner sits strictly below a single spinning ObjectRotator
+            // ancestor with zero colliders anywhere in the chain. The parent ObjectRotator
+            // keeps spinning while the absorbed child ObjectSinners are unregistered.
+            if (!hasHideInDisconnect && !anyCollider && leafRotators.Count == 1 && firstRotatorDepth > maxSinnerDepth)
+            {
+                Transform rotTf = leafRotators[0].transform;
+                kind = CandidateKind.SinnerUnderRotator;
+                clusterKey = rotTf;
+                attachParent = rotTf;
+                return true;
+            }
+
+            return false;
+        }
+
+        static void IncrementTransformCount(Dictionary<int, int> counts, Transform tf)
+        {
+            if (tf == null)
+                return;
+            int id = tf.GetInstanceID();
+            int c;
+            counts.TryGetValue(id, out c);
+            counts[id] = c + 1;
+        }
+
+        static bool HasAnyEnabledChildRenderer(Component comp)
+        {
+            if (comp == null)
+                return false;
+            Renderer[] childRenderers = comp.GetComponentsInChildren<Renderer>(false);
+            if (childRenderers == null)
+                return false;
+            for (int i = 0; i < childRenderers.Length; i++)
+            {
+                Renderer cr = childRenderers[i];
+                if (cr != null && cr.enabled)
                     return true;
             }
-            // Keep hero/clock/carousel/gameplay ObjectRotators dynamic; only allow combining
-            // non-colliding decorative ObjectRotators tagged HideInDisconnect (e.g. server tape reels).
-            if (hasObjectRotator && (!hasHideInDisconnect || leafHasCollider))
-                return true;
-            // Only combine decorative micro-amplitude ObjectSinner leaves that carry no Collider.
-            if (hasMicroObjectSinner && leafHasCollider)
-                return true;
             return false;
         }
 
@@ -301,10 +460,12 @@ namespace SHCompat
             if (all == null || all.Length < s_MinRenderers)
                 return;
 
-            var groups = new Dictionary<BatchKey, List<EligibleSubmesh>>();
-            var eligibleRenderers = new List<MeshRenderer>();
-            var hideInDisconnectIds = new HashSet<int>();
-            var rendererSinners = new Dictionary<int, ObjectSinner[]>();
+            var candidates = new List<CandidateRenderer>(all.Length);
+            var rotatorParentCounts = new Dictionary<int, int>();
+            var sinnerUnderRotatorCounts = new Dictionary<int, int>();
+            var sinnerParentCounts = new Dictionary<int, int>();
+            int rotatorSwarmTotal = 0;
+            int sinnerSwarmTotal = 0;
 
             for (int i = 0; i < all.Length; i++)
             {
@@ -347,34 +508,128 @@ namespace SHCompat
                 if (!allShadersOk)
                     continue;
 
+                CandidateKind kind;
                 bool hasHideInDisconnect;
-                bool hasObjectRotator;
-                bool hasMicroObjectSinner;
-                if (HasExcludedComponentInHierarchy(go.transform, out hasHideInDisconnect, out hasObjectRotator, out hasMicroObjectSinner, s_TempLeafSinners))
+                Transform clusterKey;
+                Transform attachParent;
+                if (!ClassifyHierarchy(
+                        go.transform,
+                        out kind,
+                        out hasHideInDisconnect,
+                        out clusterKey,
+                        out attachParent,
+                        s_TempLeafRotators,
+                        s_TempLeafSinners))
                     continue;
 
                 int lmIndex = mr.lightmapIndex;
                 if (lmIndex >= 0xFFFE || lmIndex < 0)
                     lmIndex = -1;
-                int layer = go.layer;
-                Matrix4x4 l2w = go.transform.localToWorldMatrix;
                 Vector4 lmSt = lmIndex >= 0 ? mr.lightmapScaleOffset : new Vector4(1f, 1f, 0f, 0f);
 
+                ObjectRotator[] rots = null;
+                if (kind == CandidateKind.HideInDisconnectRotator || kind == CandidateKind.RotatorSwarm)
+                    rots = s_TempLeafRotators.Count > 0 ? s_TempLeafRotators.ToArray() : null;
+
+                ObjectSinner[] sins = null;
+                if (kind == CandidateKind.MicroSinner ||
+                    kind == CandidateKind.SinnerUnderRotator ||
+                    kind == CandidateKind.SinnerSwarm)
+                    sins = s_TempLeafSinners.Count > 0 ? s_TempLeafSinners.ToArray() : null;
+
+                if (kind == CandidateKind.RotatorSwarm)
+                {
+                    rotatorSwarmTotal++;
+                    IncrementTransformCount(rotatorParentCounts, clusterKey);
+                }
+                else if (kind == CandidateKind.SinnerUnderRotator)
+                {
+                    IncrementTransformCount(sinnerUnderRotatorCounts, clusterKey);
+                }
+                else if (kind == CandidateKind.SinnerSwarm)
+                {
+                    sinnerSwarmTotal++;
+                    IncrementTransformCount(sinnerParentCounts, clusterKey);
+                }
+
+                candidates.Add(new CandidateRenderer
+                {
+                    Renderer = mr,
+                    Mesh = mesh,
+                    Materials = mats,
+                    SubMeshCount = subCount,
+                    LightmapIndex = lmIndex,
+                    Layer = go.layer,
+                    LocalToWorld = go.transform.localToWorldMatrix,
+                    LightmapST = lmSt,
+                    HideInDisconnect = hasHideInDisconnect,
+                    Kind = kind,
+                    ClusterKey = clusterKey,
+                    AttachParent = attachParent,
+                    Rotators = rots,
+                    Sinners = sins,
+                });
+            }
+
+            if (candidates.Count < s_MinRenderers)
+                return;
+
+            var groups = new Dictionary<BatchKey, List<EligibleSubmesh>>();
+            var eligibleRenderers = new List<MeshRenderer>(candidates.Count);
+            var hideInDisconnectIds = new HashSet<int>();
+            var rendererRotators = new Dictionary<int, ObjectRotator[]>();
+            var rendererSinners = new Dictionary<int, ObjectSinner[]>();
+
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                CandidateRenderer cand = candidates[i];
+                if (cand.Kind == CandidateKind.RotatorSwarm)
+                {
+                    int parentCount;
+                    if (rotatorSwarmTotal < MinDecorativeRotatorSwarm ||
+                        cand.ClusterKey == null ||
+                        !rotatorParentCounts.TryGetValue(cand.ClusterKey.GetInstanceID(), out parentCount) ||
+                        parentCount < MinRotatorParentCluster)
+                        continue;
+                }
+                else if (cand.Kind == CandidateKind.SinnerUnderRotator)
+                {
+                    int rotChildCount;
+                    if (cand.ClusterKey == null ||
+                        !sinnerUnderRotatorCounts.TryGetValue(cand.ClusterKey.GetInstanceID(), out rotChildCount) ||
+                        rotChildCount < MinSinnerUnderRotatorCluster)
+                        continue;
+                }
+                else if (cand.Kind == CandidateKind.SinnerSwarm)
+                {
+                    int parentCount;
+                    if (sinnerSwarmTotal < MinDecorativeSinnerSwarm ||
+                        cand.ClusterKey == null ||
+                        !sinnerParentCounts.TryGetValue(cand.ClusterKey.GetInstanceID(), out parentCount) ||
+                        parentCount < MinSinnerParentCluster)
+                        continue;
+                }
+
+                MeshRenderer mr = cand.Renderer;
                 eligibleRenderers.Add(mr);
                 int rid = mr.GetInstanceID();
-                if (hasHideInDisconnect)
+                if (cand.HideInDisconnect)
                     hideInDisconnectIds.Add(rid);
-                if (hasMicroObjectSinner && s_TempLeafSinners.Count > 0)
-                    rendererSinners[rid] = s_TempLeafSinners.ToArray();
-                for (int s = 0; s < subCount; s++)
+                if (cand.Rotators != null)
+                    rendererRotators[rid] = cand.Rotators;
+                if (cand.Sinners != null)
+                    rendererSinners[rid] = cand.Sinners;
+
+                for (int s = 0; s < cand.SubMeshCount; s++)
                 {
-                    Material mat = s < mats.Length ? mats[s] : mats[0];
+                    Material mat = s < cand.Materials.Length ? cand.Materials[s] : cand.Materials[0];
                     BatchKey key = new BatchKey
                     {
                         Mat = mat,
-                        LightmapIndex = lmIndex,
-                        Layer = layer,
-                        HideInDisconnect = hasHideInDisconnect,
+                        LightmapIndex = cand.LightmapIndex,
+                        Layer = cand.Layer,
+                        HideInDisconnect = cand.HideInDisconnect,
+                        AttachParent = cand.AttachParent,
                     };
                     List<EligibleSubmesh> list;
                     if (!groups.TryGetValue(key, out list))
@@ -385,10 +640,10 @@ namespace SHCompat
                     list.Add(new EligibleSubmesh
                     {
                         Renderer = mr,
-                        Mesh = mesh,
+                        Mesh = cand.Mesh,
                         SubmeshIndex = s,
-                        LocalToWorld = l2w,
-                        LightmapST = lmSt,
+                        LocalToWorld = cand.LocalToWorld,
+                        LightmapST = cand.LightmapST,
                     });
                 }
             }
@@ -396,52 +651,63 @@ namespace SHCompat
             if (eligibleRenderers.Count < s_MinRenderers)
                 return;
 
-            // Only combine groups with >= 2 submeshes; track which source renderers had ALL their
-            // submeshes combined so we disable only completely absorbed renderers.
-            var rendererTotalSubs = new Dictionary<int, int>();
-            var rendererMergedSubs = new Dictionary<int, int>();
-            for (int i = 0; i < eligibleRenderers.Count; i++)
-            {
-                MeshRenderer mr = eligibleRenderers[i];
-                MeshFilter mf = mr.GetComponent<MeshFilter>();
-                rendererTotalSubs[mr.GetInstanceID()] = mf.sharedMesh.subMeshCount;
-            }
-
-            var activeGroups = new List<KeyValuePair<BatchKey, List<EligibleSubmesh>>>();
-            foreach (var kv in groups)
-            {
-                if (kv.Value.Count < 2)
-                    continue;
-                activeGroups.Add(kv);
-                for (int i = 0; i < kv.Value.Count; i++)
-                {
-                    int rid = kv.Value[i].Renderer.GetInstanceID();
-                    int c;
-                    rendererMergedSubs.TryGetValue(rid, out c);
-                    rendererMergedSubs[rid] = c + 1;
-                }
-            }
-
-            // Exclude any renderer that would only be partially combined (e.g. one submesh in a
-            // singleton group and another in a multi-submesh group).
+            // Iteratively prune any renderer that has a submesh in a group with < 2 surviving
+            // submeshes so we never partially combine and disable a multi-submesh renderer whose
+            // sibling group later shrank to 1.
             var fullyAbsorbedIds = new HashSet<int>();
             for (int i = 0; i < eligibleRenderers.Count; i++)
+                fullyAbsorbedIds.Add(eligibleRenderers[i].GetInstanceID());
+
+            bool pruned = true;
+            while (pruned && fullyAbsorbedIds.Count >= s_MinRenderers)
             {
-                int rid = eligibleRenderers[i].GetInstanceID();
-                int merged;
-                if (rendererMergedSubs.TryGetValue(rid, out merged) && merged == rendererTotalSubs[rid])
-                    fullyAbsorbedIds.Add(rid);
+                pruned = false;
+                foreach (var kv in groups)
+                {
+                    List<EligibleSubmesh> list = kv.Value;
+                    int alive = 0;
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        if (fullyAbsorbedIds.Contains(list[i].Renderer.GetInstanceID()))
+                            alive++;
+                    }
+                    if (alive > 0 && alive < 2)
+                    {
+                        for (int i = 0; i < list.Count; i++)
+                        {
+                            if (fullyAbsorbedIds.Remove(list[i].Renderer.GetInstanceID()))
+                                pruned = true;
+                        }
+                    }
+                }
             }
 
             if (fullyAbsorbedIds.Count < s_MinRenderers)
                 return;
 
+            var activeGroups = new List<KeyValuePair<BatchKey, List<EligibleSubmesh>>>();
+            foreach (var kv in groups)
+            {
+                List<EligibleSubmesh> list = kv.Value;
+                int alive = 0;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (fullyAbsorbedIds.Contains(list[i].Renderer.GetInstanceID()))
+                        alive++;
+                }
+                if (alive >= 2)
+                    activeGroups.Add(kv);
+            }
+
             var meshVertCache = new Dictionary<int, Vector3[]>();
             var meshNormCache = new Dictionary<int, Vector3[]>();
             var meshUvCache = new Dictionary<int, Vector2[]>();
             var meshUv2Cache = new Dictionary<int, Vector2[]>();
+            int[] vertRemap = null;
+            int[] vertOrder = null;
 
             int batchesCreated = 0;
+            int submeshesCombined = 0;
             var disabledRenderers = new HashSet<MeshRenderer>();
 
             for (int gi = 0; gi < activeGroups.Count; gi++)
@@ -456,6 +722,9 @@ namespace SHCompat
                 }
                 if (items.Count < 2)
                     continue;
+
+                bool hasAttachParent = key.AttachParent != null;
+                Matrix4x4 parentW2L = hasAttachParent ? key.AttachParent.worldToLocalMatrix : Matrix4x4.identity;
 
                 int idx = 0;
                 while (idx < items.Count)
@@ -474,10 +743,6 @@ namespace SHCompat
                     {
                         EligibleSubmesh item = items[idx];
                         Mesh m = item.Mesh;
-                        int vc = m.vertexCount;
-                        if (outVerts.Count > 0 && outVerts.Count + vc > MaxChunkVertices)
-                            break;
-
                         int mid = m.GetInstanceID();
                         Vector3[] srcV;
                         if (!meshVertCache.TryGetValue(mid, out srcV))
@@ -500,11 +765,43 @@ namespace SHCompat
                             continue;
                         }
 
+                        int nv = srcV.Length;
+                        int nt = srcTris.Length;
+                        bool compactVerts = m.subMeshCount > 1;
+                        int usedVerts = nv;
+                        if (compactVerts)
+                        {
+                            if (vertRemap == null || vertRemap.Length < nv)
+                                vertRemap = new int[nv];
+                            for (int k = 0; k < nv; k++)
+                                vertRemap[k] = -1;
+                            usedVerts = 0;
+                            for (int t = 0; t + 2 < nt; t += 3)
+                            {
+                                int i0 = srcTris[t];
+                                int i1 = srcTris[t + 1];
+                                int i2 = srcTris[t + 2];
+                                if (i0 < 0 || i0 >= nv || i1 < 0 || i1 >= nv || i2 < 0 || i2 >= nv)
+                                    continue;
+                                if (vertRemap[i0] < 0) vertRemap[i0] = usedVerts++;
+                                if (vertRemap[i1] < 0) vertRemap[i1] = usedVerts++;
+                                if (vertRemap[i2] < 0) vertRemap[i2] = usedVerts++;
+                            }
+                            if (usedVerts == 0)
+                            {
+                                idx++;
+                                continue;
+                            }
+                        }
+
+                        if (outVerts.Count > 0 && outVerts.Count + usedVerts > MaxChunkVertices)
+                            break;
+
                         Vector3[] srcN = meshNormCache[mid];
                         Vector2[] srcUv = meshUvCache[mid];
                         Vector2[] srcUv2 = meshUv2Cache[mid];
 
-                        Matrix4x4 l2w = item.LocalToWorld;
+                        Matrix4x4 l2w = hasAttachParent ? (parentW2L * item.LocalToWorld) : item.LocalToWorld;
                         Matrix4x4 normMat = l2w.inverse.transpose;
                         float det3 =
                             l2w.m00 * (l2w.m11 * l2w.m22 - l2w.m12 * l2w.m21) -
@@ -513,7 +810,6 @@ namespace SHCompat
                         bool flipWinding = det3 < 0f;
 
                         int baseVert = outVerts.Count;
-                        int nv = srcV.Length;
                         bool hasN = srcN != null && srcN.Length == nv;
                         bool hasUv = srcUv != null && srcUv.Length == nv;
                         bool hasUv2 = srcUv2 != null && srcUv2.Length == nv;
@@ -522,39 +818,103 @@ namespace SHCompat
                         if (hasUv2 || key.LightmapIndex >= 0) anyUv2s = true;
 
                         Vector4 st = item.LightmapST;
-                        for (int v = 0; v < nv; v++)
+                        if (compactVerts)
                         {
-                            outVerts.Add(l2w.MultiplyPoint3x4(srcV[v]));
-                            if (hasN)
-                                outNorms.Add(normMat.MultiplyVector(srcN[v]).normalized);
-                            else
-                                outNorms.Add(Vector3.up);
-                            if (hasUv)
-                                outUvs.Add(srcUv[v]);
-                            else
-                                outUvs.Add(Vector2.zero);
-                            if (hasUv2)
-                                outUv2s.Add(new Vector2(srcUv2[v].x * st.x + st.z, srcUv2[v].y * st.y + st.w));
-                            else if (hasUv)
-                                outUv2s.Add(new Vector2(srcUv[v].x * st.x + st.z, srcUv[v].y * st.y + st.w));
-                            else
-                                outUv2s.Add(Vector2.zero);
-                        }
+                            if (vertOrder == null || vertOrder.Length < usedVerts)
+                                vertOrder = new int[usedVerts];
+                            for (int k = 0; k < nv; k++)
+                            {
+                                int dst = vertRemap[k];
+                                if (dst >= 0)
+                                    vertOrder[dst] = k;
+                            }
+                            for (int j = 0; j < usedVerts; j++)
+                            {
+                                int v = vertOrder[j];
+                                outVerts.Add(l2w.MultiplyPoint3x4(srcV[v]));
+                                if (hasN)
+                                    outNorms.Add(normMat.MultiplyVector(srcN[v]).normalized);
+                                else
+                                    outNorms.Add(Vector3.up);
+                                if (hasUv)
+                                    outUvs.Add(srcUv[v]);
+                                else
+                                    outUvs.Add(Vector2.zero);
+                                if (hasUv2)
+                                    outUv2s.Add(new Vector2(srcUv2[v].x * st.x + st.z, srcUv2[v].y * st.y + st.w));
+                                else if (hasUv)
+                                    outUv2s.Add(new Vector2(srcUv[v].x * st.x + st.z, srcUv[v].y * st.y + st.w));
+                                else
+                                    outUv2s.Add(Vector2.zero);
+                            }
 
-                        int nt = srcTris.Length;
-                        if (flipWinding)
-                        {
                             for (int t = 0; t + 2 < nt; t += 3)
                             {
-                                outTris.Add(baseVert + srcTris[t]);
-                                outTris.Add(baseVert + srcTris[t + 2]);
-                                outTris.Add(baseVert + srcTris[t + 1]);
+                                int i0 = srcTris[t];
+                                int i1 = srcTris[t + 1];
+                                int i2 = srcTris[t + 2];
+                                if (i0 < 0 || i0 >= nv || i1 < 0 || i1 >= nv || i2 < 0 || i2 >= nv)
+                                    continue;
+                                int r0 = vertRemap[i0];
+                                int r1 = vertRemap[i1];
+                                int r2 = vertRemap[i2];
+                                if (r0 < 0 || r1 < 0 || r2 < 0)
+                                    continue;
+                                if (flipWinding)
+                                {
+                                    outTris.Add(baseVert + r0);
+                                    outTris.Add(baseVert + r2);
+                                    outTris.Add(baseVert + r1);
+                                }
+                                else
+                                {
+                                    outTris.Add(baseVert + r0);
+                                    outTris.Add(baseVert + r1);
+                                    outTris.Add(baseVert + r2);
+                                }
                             }
                         }
                         else
                         {
-                            for (int t = 0; t < nt; t++)
-                                outTris.Add(baseVert + srcTris[t]);
+                            for (int v = 0; v < nv; v++)
+                            {
+                                outVerts.Add(l2w.MultiplyPoint3x4(srcV[v]));
+                                if (hasN)
+                                    outNorms.Add(normMat.MultiplyVector(srcN[v]).normalized);
+                                else
+                                    outNorms.Add(Vector3.up);
+                                if (hasUv)
+                                    outUvs.Add(srcUv[v]);
+                                else
+                                    outUvs.Add(Vector2.zero);
+                                if (hasUv2)
+                                    outUv2s.Add(new Vector2(srcUv2[v].x * st.x + st.z, srcUv2[v].y * st.y + st.w));
+                                else if (hasUv)
+                                    outUv2s.Add(new Vector2(srcUv[v].x * st.x + st.z, srcUv[v].y * st.y + st.w));
+                                else
+                                    outUv2s.Add(Vector2.zero);
+                            }
+
+                            for (int t = 0; t + 2 < nt; t += 3)
+                            {
+                                int i0 = srcTris[t];
+                                int i1 = srcTris[t + 1];
+                                int i2 = srcTris[t + 2];
+                                if (i0 < 0 || i0 >= nv || i1 < 0 || i1 >= nv || i2 < 0 || i2 >= nv)
+                                    continue;
+                                if (flipWinding)
+                                {
+                                    outTris.Add(baseVert + i0);
+                                    outTris.Add(baseVert + i2);
+                                    outTris.Add(baseVert + i1);
+                                }
+                                else
+                                {
+                                    outTris.Add(baseVert + i0);
+                                    outTris.Add(baseVert + i1);
+                                    outTris.Add(baseVert + i2);
+                                }
+                            }
                         }
 
                         disabledRenderers.Add(item.Renderer);
@@ -580,6 +940,8 @@ namespace SHCompat
 
                     GameObject batchGo = new GameObject("VitaStaticBatch_" + batchesCreated);
                     batchGo.layer = key.Layer;
+                    if (hasAttachParent)
+                        batchGo.transform.SetParent(key.AttachParent, false);
                     if (key.HideInDisconnect)
                         batchGo.AddComponent<HideInDisconnect>();
                     MeshFilter bmf = batchGo.AddComponent<MeshFilter>();
@@ -593,12 +955,14 @@ namespace SHCompat
                         bmr.lightmapScaleOffset = new Vector4(1f, 1f, 0f, 0f);
                     }
                     batchesCreated++;
+                    submeshesCombined += chunkItems;
                 }
             }
 
             if (batchesCreated == 0)
                 return;
 
+            var absorbedRotators = new HashSet<ObjectRotator>();
             var absorbedSinners = new HashSet<ObjectSinner>();
             foreach (MeshRenderer mr in disabledRenderers)
             {
@@ -614,13 +978,15 @@ namespace SHCompat
                         HideInDisconnect hid = rgo.GetComponent<HideInDisconnect>();
                         if (hid != null && hid.enabled)
                             hid.enabled = false;
-                        ObjectRotator rot = rgo.GetComponent<ObjectRotator>();
-                        if (rot != null)
-                        {
-                            if (rot.enabled)
-                                rot.enabled = false;
-                            VitaScriptOpt.UnregisterObjectRotator(rot);
-                        }
+                    }
+                }
+                ObjectRotator[] rots;
+                if (rendererRotators.TryGetValue(rid, out rots))
+                {
+                    for (int i = 0; i < rots.Length; i++)
+                    {
+                        if (rots[i] != null)
+                            absorbedRotators.Add(rots[i]);
                     }
                 }
                 ObjectSinner[] sinners;
@@ -634,27 +1000,31 @@ namespace SHCompat
                 }
             }
 
-            // Unregister and disable absorbed micro-decorative ObjectSinners (on leaf or parent
+            // Unregister and disable absorbed ObjectRotators only when every Renderer beneath
+            // them has been disabled by static batching.
+            int unregisteredRotators = 0;
+            foreach (ObjectRotator rot in absorbedRotators)
+            {
+                if (rot == null)
+                    continue;
+                bool anyLiveRenderer = HasAnyEnabledChildRenderer(rot);
+                if (!anyLiveRenderer)
+                {
+                    if (rot.enabled)
+                        rot.enabled = false;
+                    VitaScriptOpt.UnregisterObjectRotator(rot);
+                    unregisteredRotators++;
+                }
+            }
+
+            // Unregister and disable absorbed decorative ObjectSinners (on leaf or parent
             // wrapper GOs) only when every Renderer beneath them has been disabled by static batching.
             int unregisteredSinners = 0;
             foreach (ObjectSinner sinner in absorbedSinners)
             {
                 if (sinner == null)
                     continue;
-                bool anyLiveRenderer = false;
-                Renderer[] childRenderers = sinner.GetComponentsInChildren<Renderer>(false);
-                if (childRenderers != null)
-                {
-                    for (int i = 0; i < childRenderers.Length; i++)
-                    {
-                        Renderer cr = childRenderers[i];
-                        if (cr != null && cr.enabled)
-                        {
-                            anyLiveRenderer = true;
-                            break;
-                        }
-                    }
-                }
+                bool anyLiveRenderer = HasAnyEnabledChildRenderer(sinner);
                 if (!anyLiveRenderer)
                 {
                     if (sinner.enabled)
@@ -664,11 +1034,12 @@ namespace SHCompat
                 }
             }
 
-            int saved = disabledRenderers.Count - batchesCreated;
+            int saved = submeshesCombined - batchesCreated;
             Debug.Log("VitaStaticBatch: combined " + disabledRenderers.Count +
-                      " static renderers into " + batchesCreated +
+                      " static renderers (" + submeshesCombined + " submeshes) into " + batchesCreated +
                       " batches in '" + (sceneName ?? "") + "' (saved " + saved + " draws" +
-                      (unregisteredSinners > 0 ? ", unregistered " + unregisteredSinners + " micro ObjectSinners" : "") + ")");
+                      (unregisteredRotators > 0 ? ", unregistered " + unregisteredRotators + " ObjectRotators" : "") +
+                      (unregisteredSinners > 0 ? ", unregistered " + unregisteredSinners + " ObjectSinners" : "") + ")");
         }
     }
 }

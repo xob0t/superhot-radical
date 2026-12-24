@@ -30,7 +30,28 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
             "SUPERHOT_VITA_STATIC_COMBINE",
             "MaxChunkVertices = 60000",
             "DefaultMinRenderers = 16",
+            "MinDecorativeRotatorSwarm = 16",
+            "MinRotatorParentCluster = 8",
+            "MinSinnerUnderRotatorCluster = 8",
+            "MinSinnerParentCluster = 8",
+            "MinDecorativeSinnerSwarm = 32",
             "IsOpaqueWorldShaderName",
+            '"SUPERHOT/Phong"',
+            "IsDecorativeObjectRotator",
+            "rot.overridedTarget != null",
+            "rot.randomizeX || rot.randomizeY || rot.randomizeZ",
+            "CandidateKind.RotatorSwarm",
+            "CandidateKind.SinnerUnderRotator",
+            "CandidateKind.SinnerSwarm",
+            "AttachParent",
+            "firstRotatorDepth > maxSinnerDepth",
+            "parentW2L * item.LocalToWorld",
+            "SetParent(key.AttachParent, false)",
+            "compactVerts",
+            "vertRemap",
+            "vertOrder",
+            "absorbedRotators",
+            "HasAnyEnabledChildRenderer",
             "isPartOfStaticBatch",
             "lightmapScaleOffset",
             "inverse.transpose",
@@ -40,6 +61,7 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
             "VitaStaticBatch: combined ",
             "HideInDisconnect",
             "UnregisterObjectRotator",
+            "UnregisterObjectSinner",
             "GunPickup",
             "Shatterable",
             "ObjectRotator",
@@ -48,6 +70,22 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
             "PejAiBodyPart",
         ):
             self.assertIn(token, src)
+        # Safety: zero scene names, prefab names, or hardcoded object paths in VitaStaticBatch.cs.
+        for forbidden in (
+            "Pragotron",
+            "Neon Sign",
+            "Chinatown",
+            "Lantern",
+            "Pond of Happiness",
+            "hallOfFame",
+            "madElevator",
+            "TheBridge2",
+            "piCyberSpace",
+            "CezaryTower",
+            "CezaryTraitor",
+            "CezarySurrender",
+        ):
+            self.assertNotIn(forbidden, src)
 
     def test_blit_render_texture_bypass_and_wiring_in_vita_postfx(self):
         src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
@@ -106,6 +144,7 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
         self.assertTrue(consol.is_opaque_world_shader("XULM/Emissive"))
         self.assertTrue(consol.is_opaque_world_shader("XULM/Generic Crystal 0.8 postbeta"))
         self.assertTrue(consol.is_opaque_world_shader("XULM/Self illumin + diffuse + NOFOG + POLICE"))
+        self.assertTrue(consol.is_opaque_world_shader("SUPERHOT/Phong"))
         self.assertTrue(consol.is_opaque_world_shader("Standard"))
         self.assertTrue(consol.is_opaque_world_shader("Legacy Shaders/Diffuse"))
 
