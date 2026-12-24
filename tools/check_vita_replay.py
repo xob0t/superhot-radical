@@ -12,11 +12,11 @@ import check_boot
 
 FRAMES = 930
 LIVE = 505
-CORRIDOR = (762, 766, 768)
+CORRIDOR = (761, 765, 767)
 FALL = 800
 SETTLED = (810, 815, 820)
-THROW_HAND = 860
-LOOP1_END = 865
+THROW_HAND = 859
+LOOP1_END = 864
 LOOP2_CLEAN = 900
 SHOTS = (LIVE, *CORRIDOR, FALL, *SETTLED, THROW_HAND, LOOP1_END, LOOP2_CLEAN)
 VITA_SHOTS = (LIVE, 795, 805, 815, 825, 835)
@@ -108,7 +108,7 @@ def check_body(render, shots=SHOTS):
     corridor_frames = [f for f in CORRIDOR if f in shot_set]
     if corridor_frames:
         # Enemy 0 must stay inside the corridor opening (inside the 'O' of HOT) across
-        # replay frames 762..768 rather than wall-sliding sideways behind the left wall
+        # replay frames 761..767 rather than wall-sliding sideways behind the left wall
         # (regression from recording before PejAiAnimator/ResetPosition/FinalIK).
         corridor_counts = {
             f: len(body_pixels(render / f"shot-{f}-backbuffer.png", (500, 220, 570, 340)))

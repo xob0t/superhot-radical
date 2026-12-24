@@ -7,7 +7,9 @@
 // SUPERHOT_VITA_STATIC_COMBINE=0|1 and SUPERHOT_VITA_STATIC_COMBINE_MIN=<N>).
 // Also consolidates decorative HideInDisconnect+ObjectRotator background props (e.g. hallOfFame's
 // 44 server tape-reel Cylinders) into their own HideInDisconnect batch so Disconnect hiding stays
-// intact while saving 43 draws + 44 HideInDisconnect/ObjectRotator updates per frame.
+// intact while saving 43 draws + 44 HideInDisconnect/ObjectRotator updates per frame, and
+// consolidates non-colliding micro-amplitude decorative ObjectSinner props (<= 2 cm jitter, zero
+// rotation, AnimateOnStart && !unscaledTime) while unregistering their absorbed ObjectSinners.
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -20,8 +22,11 @@ namespace SHCompat
     {
         const int MaxChunkVertices = 60000;
         const int DefaultMinRenderers = 16;
+        const float MaxMicroSinnerMove = 0.02f;
+        const float MaxMicroSinnerRot = 1e-4f;
 
         static readonly List<Component> s_TempHierarchyComps = new List<Component>(16);
+        static readonly List<ObjectSinner> s_TempLeafSinners = new List<ObjectSinner>(4);
 
         static bool s_ConfigParsed;
         static bool s_Enabled = true;
@@ -31,6 +36,7 @@ namespace SHCompat
         static readonly HashSet<string> s_ExcludedTypeNames = new HashSet<string>(StringComparer.Ordinal)
         {
             "Rigidbody",
+            "Camera",
             "Animation",
             "CharacterController",
             "ConfigurableJoint",
@@ -191,19 +197,38 @@ namespace SHCompat
             return false;
         }
 
+        static bool IsMicroDecorativeObjectSinner(ObjectSinner os)
+        {
+            if (os == null || !os.AnimateOnStart || os.unscaledTime)
+                return false;
+            if (Math.Abs(os.rotateX) > MaxMicroSinnerRot ||
+                Math.Abs(os.rotateY) > MaxMicroSinnerRot ||
+                Math.Abs(os.rotateZ) > MaxMicroSinnerRot)
+                return false;
+            return Math.Abs(os.moveX) <= MaxMicroSinnerMove &&
+                   Math.Abs(os.moveY) <= MaxMicroSinnerMove &&
+                   Math.Abs(os.moveZ) <= MaxMicroSinnerMove;
+        }
+
         static bool HasExcludedComponentInHierarchy(
             Transform leaf,
             out bool hasHideInDisconnect,
-            out bool hasObjectRotator)
+            out bool hasObjectRotator,
+            out bool hasMicroObjectSinner,
+            List<ObjectSinner> leafSinners)
         {
             hasHideInDisconnect = false;
             hasObjectRotator = false;
+            hasMicroObjectSinner = false;
+            leafSinners.Clear();
             bool leafHasCollider = false;
             for (Transform cur = leaf; cur != null; cur = cur.parent)
             {
                 s_TempHierarchyComps.Clear();
                 cur.GetComponents<Component>(s_TempHierarchyComps);
                 int count = s_TempHierarchyComps.Count;
+                bool curHasCollider = false;
+                bool curHasMicroSinner = false;
                 for (int i = 0; i < count; i++)
                 {
                     Component c = s_TempHierarchyComps[i];
@@ -219,11 +244,25 @@ namespace SHCompat
                         hasObjectRotator = true;
                         continue;
                     }
-                    if (cur == leaf && c is Collider)
+                    ObjectSinner sinner = c as ObjectSinner;
+                    if (sinner != null)
                     {
-                        leafHasCollider = true;
+                        if (!IsMicroDecorativeObjectSinner(sinner))
+                            return true;
+                        hasMicroObjectSinner = true;
+                        curHasMicroSinner = true;
+                        leafSinners.Add(sinner);
                         continue;
                     }
+                    if (c is Collider)
+                    {
+                        curHasCollider = true;
+                        if (cur == leaf)
+                            leafHasCollider = true;
+                        continue;
+                    }
+                    if (c is Camera)
+                        return true;
                     Animator anim = c as Animator;
                     if (anim != null)
                     {
@@ -235,10 +274,15 @@ namespace SHCompat
                     if (s_ExcludedTypeNames.Contains(tname))
                         return true;
                 }
+                if (curHasMicroSinner && curHasCollider)
+                    return true;
             }
             // Keep hero/clock/carousel/gameplay ObjectRotators dynamic; only allow combining
             // non-colliding decorative ObjectRotators tagged HideInDisconnect (e.g. server tape reels).
             if (hasObjectRotator && (!hasHideInDisconnect || leafHasCollider))
+                return true;
+            // Only combine decorative micro-amplitude ObjectSinner leaves that carry no Collider.
+            if (hasMicroObjectSinner && leafHasCollider)
                 return true;
             return false;
         }
@@ -260,6 +304,7 @@ namespace SHCompat
             var groups = new Dictionary<BatchKey, List<EligibleSubmesh>>();
             var eligibleRenderers = new List<MeshRenderer>();
             var hideInDisconnectIds = new HashSet<int>();
+            var rendererSinners = new Dictionary<int, ObjectSinner[]>();
 
             for (int i = 0; i < all.Length; i++)
             {
@@ -304,7 +349,8 @@ namespace SHCompat
 
                 bool hasHideInDisconnect;
                 bool hasObjectRotator;
-                if (HasExcludedComponentInHierarchy(go.transform, out hasHideInDisconnect, out hasObjectRotator))
+                bool hasMicroObjectSinner;
+                if (HasExcludedComponentInHierarchy(go.transform, out hasHideInDisconnect, out hasObjectRotator, out hasMicroObjectSinner, s_TempLeafSinners))
                     continue;
 
                 int lmIndex = mr.lightmapIndex;
@@ -315,8 +361,11 @@ namespace SHCompat
                 Vector4 lmSt = lmIndex >= 0 ? mr.lightmapScaleOffset : new Vector4(1f, 1f, 0f, 0f);
 
                 eligibleRenderers.Add(mr);
+                int rid = mr.GetInstanceID();
                 if (hasHideInDisconnect)
-                    hideInDisconnectIds.Add(mr.GetInstanceID());
+                    hideInDisconnectIds.Add(rid);
+                if (hasMicroObjectSinner && s_TempLeafSinners.Count > 0)
+                    rendererSinners[rid] = s_TempLeafSinners.ToArray();
                 for (int s = 0; s < subCount; s++)
                 {
                     Material mat = s < mats.Length ? mats[s] : mats[0];
@@ -550,12 +599,14 @@ namespace SHCompat
             if (batchesCreated == 0)
                 return;
 
+            var absorbedSinners = new HashSet<ObjectSinner>();
             foreach (MeshRenderer mr in disabledRenderers)
             {
                 if (mr == null)
                     continue;
                 mr.enabled = false;
-                if (hideInDisconnectIds.Contains(mr.GetInstanceID()))
+                int rid = mr.GetInstanceID();
+                if (hideInDisconnectIds.Contains(rid))
                 {
                     GameObject rgo = mr.gameObject;
                     if (rgo != null)
@@ -572,12 +623,52 @@ namespace SHCompat
                         }
                     }
                 }
+                ObjectSinner[] sinners;
+                if (rendererSinners.TryGetValue(rid, out sinners))
+                {
+                    for (int i = 0; i < sinners.Length; i++)
+                    {
+                        if (sinners[i] != null)
+                            absorbedSinners.Add(sinners[i]);
+                    }
+                }
+            }
+
+            // Unregister and disable absorbed micro-decorative ObjectSinners (on leaf or parent
+            // wrapper GOs) only when every Renderer beneath them has been disabled by static batching.
+            int unregisteredSinners = 0;
+            foreach (ObjectSinner sinner in absorbedSinners)
+            {
+                if (sinner == null)
+                    continue;
+                bool anyLiveRenderer = false;
+                Renderer[] childRenderers = sinner.GetComponentsInChildren<Renderer>(false);
+                if (childRenderers != null)
+                {
+                    for (int i = 0; i < childRenderers.Length; i++)
+                    {
+                        Renderer cr = childRenderers[i];
+                        if (cr != null && cr.enabled)
+                        {
+                            anyLiveRenderer = true;
+                            break;
+                        }
+                    }
+                }
+                if (!anyLiveRenderer)
+                {
+                    if (sinner.enabled)
+                        sinner.enabled = false;
+                    VitaScriptOpt.UnregisterObjectSinner(sinner);
+                    unregisteredSinners++;
+                }
             }
 
             int saved = disabledRenderers.Count - batchesCreated;
             Debug.Log("VitaStaticBatch: combined " + disabledRenderers.Count +
                       " static renderers into " + batchesCreated +
-                      " batches in '" + (sceneName ?? "") + "' (saved " + saved + " draws)");
+                      " batches in '" + (sceneName ?? "") + "' (saved " + saved + " draws" +
+                      (unregisteredSinners > 0 ? ", unregistered " + unregisteredSinners + " micro ObjectSinners" : "") + ")");
         }
     }
 }

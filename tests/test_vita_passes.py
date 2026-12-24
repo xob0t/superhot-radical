@@ -916,6 +916,67 @@ class VitaPackAndPassTests(unittest.TestCase):
         should_proj = pfx_src.split("internal static bool ShouldCustomProjRenderIntoTexture(", 1)[1].split("\n        }", 1)[0]
         self.assertIn("replayMgr != null && replayMgr.Playback", should_proj)
 
+    def test_elevator_micro_sinner_batching_and_body_despawn_invariants(self):
+        batch_src = (REPO / "recovered" / "compat" / "VitaStaticBatch.cs").read_text(encoding="utf-8")
+        opt_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+
+        # 1. Generic micro-amplitude ObjectSinner static batching + UnregisterObjectSinner.
+        self.assertIn("IsMicroDecorativeObjectSinner", batch_src)
+        self.assertIn("MaxMicroSinnerMove = 0.02f", batch_src)
+        self.assertIn("MaxMicroSinnerRot = 1e-4f", batch_src)
+        pred = batch_src.split("static bool IsMicroDecorativeObjectSinner(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("!os.AnimateOnStart || os.unscaledTime", pred)
+        self.assertIn("os.rotateX", pred)
+        self.assertIn("os.rotateY", pred)
+        self.assertIn("os.rotateZ", pred)
+        self.assertIn("os.moveX", pred)
+        self.assertIn("os.moveY", pred)
+        self.assertIn("os.moveZ", pred)
+        self.assertIn('"Camera"', batch_src)
+        self.assertIn("if (curHasMicroSinner && curHasCollider)", batch_src)
+        self.assertIn("if (hasMicroObjectSinner && leafHasCollider)", batch_src)
+        self.assertIn("rendererSinners", batch_src)
+        self.assertIn("absorbedSinners", batch_src)
+        self.assertIn("anyLiveRenderer", batch_src)
+        self.assertIn("VitaScriptOpt.UnregisterObjectSinner(sinner);", batch_src)
+        self.assertIn("public static void UnregisterObjectSinner(ObjectSinner os)", opt_src)
+
+        # 2. HDRChainReaction & AnimHDRPhase must never be disabled by debris/ragdoll freeze/prune,
+        #    and FreezeRagdollEntry must arm BodyMeshCutter.EnableBodyMeshCutting() BEFORE freezing.
+        freeze_debris = opt_src.split("static void FreezeDebrisEntry(", 1)[1].split("\n        static void FreezeRagdollEntry(", 1)[0]
+        freeze_debris_code = "\n".join(line.split("//", 1)[0] for line in freeze_debris.splitlines())
+        self.assertNotIn("HDRChainReaction", freeze_debris_code)
+
+        freeze_rag = opt_src.split("static void FreezeRagdollEntry(", 1)[1].split("\n        static void PruneVisibleFrozenQueues(", 1)[0]
+        freeze_rag_code = "\n".join(line.split("//", 1)[0] for line in freeze_rag.splitlines())
+        self.assertNotIn("HDRChainReaction", freeze_rag_code)
+        self.assertIn("bmc.EnableBodyMeshCutting();", freeze_rag_code)
+        self.assertLess(freeze_rag_code.index("bmc.EnableBodyMeshCutting();"), freeze_rag_code.index("rb.isKinematic = true;"))
+
+        prune_vis = opt_src.split("static void PruneVisibleFrozenQueues(", 1)[1].split("\n        public static void DeactivateLiveDebrisForPlayback(", 1)[0]
+        prune_vis_code = "\n".join(line.split("//", 1)[0] for line in prune_vis.splitlines())
+        self.assertNotIn("AnimHDRPhase", prune_vis_code)
+        self.assertIn("GetComponentsInChildren<Renderer>(false)", prune_vis_code)
+        self.assertNotIn("GetComponentsInChildren<MeshRenderer>(false)", prune_vis_code)
+
+        # 3. Scaled-time ragdoll/debris grace (no mid-air slow-mo unscaled freezing).
+        self.assertIn("s_RagdollGraceTime = 0.55f;", opt_src)
+        self.assertIn("s_RagdollAutoFreezeTime = 1.2f;", opt_src)
+        self.assertNotIn("s_DebrisUnscaledGraceTime", opt_src)
+        self.assertNotIn("s_RagdollUnscaledGraceTime", opt_src)
+        prune_debris = opt_src.split("static void PruneDebrisQueue(", 1)[1].split("\n        static void PruneRagdollQueue(", 1)[0]
+        self.assertIn("count > emergencyCap && (age >= 0.25f || slow)", prune_debris)
+        prune_rag = opt_src.split("static void PruneRagdollQueue(", 1)[1].split("\n        public static void RegisterVitaDebrisObjects(", 1)[0]
+        self.assertIn("age >= s_RagdollAutoFreezeTime", prune_rag)
+        self.assertIn("age >= s_RagdollGraceTime", prune_rag)
+
+        # 4. Extended SplineTrailRenderer.LateUpdate null guard (mesh, vertices, advancedParameters).
+        nre_guard = opt_pass.split("// 18a. SplineTrailRenderer.LateUpdate()", 1)[1].split("// 18b. TirAlleyFlowControl", 1)[0]
+        self.assertIn('f.Name == "mesh"', nre_guard)
+        self.assertIn('f.Name == "vertices"', nre_guard)
+        self.assertIn('f.Name == "advancedParameters"', nre_guard)
+
 
 if __name__ == "__main__":
     unittest.main()
