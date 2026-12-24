@@ -47,7 +47,7 @@
 //            TickSHReplaysUpdate(this) to ensure the flush driver & run VitaShatter pre-warm.
 //       9. Vita bullet & trail visibility (Vita-gated via VitaPostFX.Enabled()):
 //          - TrailSimpleStretch.Update(): adjusts trail width via VitaScriptOpt.AdjustTrailStretchScale()
-//            so PentaTrailMesh trails stay continuous at 720x416.
+//            so PentaTrailMesh trails stay continuous at Vita native 960x544.
 //          - Bullet.Update() & Bullet.ConfigureBullet(): scales child MeshRenderer transform only
 //            via VitaScriptOpt.UpdateBulletVisualScale() / ResetBulletVisualScale() without touching
 //            root collider scale.
@@ -65,7 +65,6 @@ static class VitaScriptOpt
     public const string CompatAssembly = "SHCompat";
     const string PostFXCompatType = "SHCompat.VitaPostFX";
     const string ScriptOptCompatType = "SHCompat.VitaScriptOpt";
-    const string EnemyProxyCompatType = "SHCompat.VitaEnemyProxy";
     const string SpawnEffectCompatType = "SHCompat.VitaSpawnEffect";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
@@ -79,8 +78,7 @@ static class VitaScriptOpt
             return 0;
         }
 
-        AssemblyNameReference coreRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.CoreModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference coreRef = VitaIl.FindAsm(module, "UnityEngine.CoreModule");
         if (coreRef == null)
         {
             errors.Add("VitaScriptOpt: UnityEngine.CoreModule reference not found in " + asmName);
@@ -96,19 +94,19 @@ static class VitaScriptOpt
 
         if (isMain)
         {
-            TypeReference postFxType = FindOrMakeCompatType(module, "VitaPostFX");
-            TypeReference scriptOptType = FindOrMakeCompatType(module, "VitaScriptOpt");
-            var enabledRef = new MethodReference("Enabled", module.TypeSystem.Boolean, postFxType) { HasThis = false };
+            TypeReference postFxType = VitaIl.CompatType(module, "VitaPostFX");
+            TypeReference scriptOptType = VitaIl.CompatType(module, "VitaScriptOpt");
+            var enabledRef = VitaIl.StaticRef(postFxType, module.TypeSystem.Boolean, "Enabled");
 
             sites += PatchSHGUIFastPath(module, postFxType, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchGlobalShaderValueControl(module, scriptOptType, changed, log, errors);
             sites += PatchAudioMixerCache(module, scriptOptType, changed, log, errors);
-            sites += VitaMusic.Patch(module, FindOrMakeCompatType(module, "VitaMusic"), changed, log, errors);
-            sites += VitaSpawn.Patch(module, FindOrMakeCompatType(module, "VitaSpawn"), changed, log, errors);
-            sites += VitaPlayback.Patch(module, FindOrMakeCompatType(module, "VitaPlayback"), changed, log, errors);
-            sites += VitaTextWarmup.Patch(module, FindOrMakeCompatType(module, "VitaTextWarmup"), changed, log, errors);
-            sites += VitaTextBounds.Patch(module, FindOrMakeCompatType(module, "VitaTextBounds"), changed, log, errors);
-            sites += VitaMenuCompat.Patch(module, FindOrMakeCompatType(module, "VitaMenuCompat"), changed, log, errors);
+            sites += VitaMusic.Patch(module, VitaIl.CompatType(module, "VitaMusic"), changed, log, errors);
+            sites += VitaSpawn.Patch(module, VitaIl.CompatType(module, "VitaSpawn"), changed, log, errors);
+            sites += VitaPlayback.Patch(module, VitaIl.CompatType(module, "VitaPlayback"), changed, log, errors);
+            sites += VitaTextWarmup.Patch(module, VitaIl.CompatType(module, "VitaTextWarmup"), changed, log, errors);
+            sites += VitaTextBounds.Patch(module, VitaIl.CompatType(module, "VitaTextBounds"), changed, log, errors);
+            sites += VitaMenuCompat.Patch(module, VitaIl.CompatType(module, "VitaMenuCompat"), changed, log, errors);
             sites += PatchFinalIKAndPoser(module, scriptOptType, changed, log, errors);
             sites += PatchCameraEffectsManager(module, coreRef, changed, log, errors);
             sites += PatchGunPickup(module, changed, log, errors);
@@ -117,7 +115,7 @@ static class VitaScriptOpt
             sites += PatchBulletAndTrailVisibility(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += CacheDeathHierarchy(module, changed, log, errors);
             sites += PatchCombatShatterPhysics(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
-            sites += VitaShatter.Patch(module, FindOrMakeCompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
+            sites += VitaShatter.Patch(module, VitaIl.CompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
             sites += PatchVitaCombatUpdateBudget(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchCombatMultiWavePerf(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchHeavyLevelsIdleAndSinner(module, coreRef, postFxType, scriptOptType, enabledRef, changed, log, errors);
@@ -126,8 +124,8 @@ static class VitaScriptOpt
             sites += PatchWave4CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchWave5CombatScripts(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchWave6CombatSpikes(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
-            sites += PatchWave7AudioAndShatter(module, coreRef, scriptOptType, FindOrMakeCompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
-            sites += PatchWave8EnemyProxyAndWeaponFold(module, coreRef, scriptOptType, FindOrMakeCompatType(module, "VitaEnemyProxy"), changed, log, errors);
+            sites += PatchWave7AudioAndShatter(module, coreRef, scriptOptType, VitaIl.CompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
+            sites += PatchWave8WeaponFold(module, coreRef, scriptOptType, changed, log, errors);
             sites += PatchGameplayNreGuards(module, changed, log, errors);
             sites += StripEmptyPhysicsCallbacks(module, log);
         }
@@ -327,8 +325,7 @@ static class VitaScriptOpt
             return 0;
 
         var shaderType = new TypeReference("UnityEngine", "Shader", module, coreRef);
-        var propToIdRef = new MethodReference("PropertyToID", module.TypeSystem.Int32, shaderType) { HasThis = false };
-        propToIdRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        var propToIdRef = VitaIl.StaticRef(shaderType, module.TypeSystem.Int32, "PropertyToID", module.TypeSystem.String);
 
         var helperType = new TypeDefinition(
             "",
@@ -516,14 +513,12 @@ static class VitaScriptOpt
         if (module.GetType("__VitaAnimatorIds") != null)
             return 0;
 
-        AssemblyNameReference animRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.AnimationModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference animRef = VitaIl.FindAsm(module, "UnityEngine.AnimationModule");
         if (animRef == null)
             return 0;
 
         var animatorType = new TypeReference("UnityEngine", "Animator", module, animRef);
-        var strToHashRef = new MethodReference("StringToHash", module.TypeSystem.Int32, animatorType) { HasThis = false };
-        strToHashRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        var strToHashRef = VitaIl.StaticRef(animatorType, module.TypeSystem.Int32, "StringToHash", module.TypeSystem.String);
 
         var helperType = new TypeDefinition(
             "",
@@ -672,24 +667,24 @@ static class VitaScriptOpt
         }
 
         // 2a. SHGUI.Clear() -> VitaPostFX.TryFastClearSHGUI(...)
-        MethodDefinition clear = shgui.Methods.SingleOrDefault(m => m.Name == "Clear" && m.HasBody && m.Parameters.Count == 0);
-        FieldDefinition displayField = shgui.Fields.SingleOrDefault(f => f.Name == "display");
-        FieldDefinition colorField = shgui.Fields.SingleOrDefault(f => f.Name == "color");
-        FieldDefinition bgField = shgui.Fields.SingleOrDefault(f => f.Name == "background");
-        FieldDefinition bgColorField = shgui.Fields.SingleOrDefault(f => f.Name == "backgroundColor");
-        FieldDefinition hifiField = shgui.Fields.SingleOrDefault(f => f.Name == "hifiColors");
-        FieldDefinition dirtyField = shgui.Fields.SingleOrDefault(f => f.Name == "mDirtyFlags");
-        FieldDefinition viewsField = shgui.Fields.SingleOrDefault(f => f.Name == "views");
+        MethodDefinition clear = VitaIl.Method(shgui, "Clear", 0);
+        FieldDefinition displayField = VitaIl.Field(shgui, "display");
+        FieldDefinition colorField = VitaIl.Field(shgui, "color");
+        FieldDefinition bgField = VitaIl.Field(shgui, "background");
+        FieldDefinition bgColorField = VitaIl.Field(shgui, "backgroundColor");
+        FieldDefinition hifiField = VitaIl.Field(shgui, "hifiColors");
+        FieldDefinition dirtyField = VitaIl.Field(shgui, "mDirtyFlags");
+        FieldDefinition viewsField = VitaIl.Field(shgui, "views");
 
         if (clear == null || displayField == null || colorField == null || bgField == null ||
             bgColorField == null || hifiField == null || dirtyField == null || viewsField == null)
         {
             errors.Add("VitaScriptOpt: missing SHGUI.Clear() or buffer/views fields");
         }
-        else if (!HasCallTo(clear, PostFXCompatType, "TryFastClearSHGUI"))
+        else if (!VitaIl.HasCallTo(clear, PostFXCompatType, "TryFastClearSHGUI"))
         {
             MethodReference listGetCount = null;
-            MethodDefinition update = shgui.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
+            MethodDefinition update = VitaIl.Method(shgui, "Update", 0);
             if (update != null)
             {
                 foreach (Instruction ins in update.Body.Instructions)
@@ -709,15 +704,7 @@ static class VitaScriptOpt
             }
             else
             {
-                var tryFastClearRef = new MethodReference("TryFastClearSHGUI", module.TypeSystem.Boolean, postFxType) { HasThis = false };
-                tryFastClearRef.Parameters.Add(new ParameterDefinition(shgui));
-                tryFastClearRef.Parameters.Add(new ParameterDefinition(displayField.FieldType));
-                tryFastClearRef.Parameters.Add(new ParameterDefinition(colorField.FieldType));
-                tryFastClearRef.Parameters.Add(new ParameterDefinition(bgField.FieldType));
-                tryFastClearRef.Parameters.Add(new ParameterDefinition(bgColorField.FieldType));
-                tryFastClearRef.Parameters.Add(new ParameterDefinition(hifiField.FieldType));
-                tryFastClearRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                tryFastClearRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                var tryFastClearRef = VitaIl.StaticRef(postFxType, module.TypeSystem.Boolean, "TryFastClearSHGUI", shgui, displayField.FieldType, colorField.FieldType, bgField.FieldType, bgColorField.FieldType, hifiField.FieldType, module.TypeSystem.Int32, module.TypeSystem.Int32);
 
                 Repairs.Cleanup.LongBranches(clear.Body);
                 ILProcessor il = clear.Body.GetILProcessor();
@@ -727,24 +714,10 @@ static class VitaScriptOpt
 
                 // Push (this, display, color, background, backgroundColor, hifiColors, mDirtyFlags, views != null ? views.Count : 0)
                 il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldfld, displayField));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldfld, colorField));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldfld, bgField));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldfld, bgColorField));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldfld, hifiField));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldfld, dirtyField));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldfld, viewsField));
-                il.InsertBefore(first, il.Create(OpCodes.Dup));
-                il.InsertBefore(first, il.Create(OpCodes.Brfalse, viewsNull));
-                il.InsertBefore(first, il.Create(OpCodes.Callvirt, listGetCount));
-                il.InsertBefore(first, il.Create(OpCodes.Br, afterCount));
+                VitaIl.EmitThisFields(il, first, displayField, colorField, bgField, bgColorField, hifiField, dirtyField, viewsField);
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Dup), il.Create(OpCodes.Brfalse, viewsNull),
+                    il.Create(OpCodes.Callvirt, listGetCount), il.Create(OpCodes.Br, afterCount));
                 il.InsertBefore(first, il.Create(OpCodes.Pop)); // Wait: handle viewsNull cleanly below!
 
                 // Cleanly fix the Brfalse target so Pop runs on null branch:
@@ -752,10 +725,8 @@ static class VitaScriptOpt
                 // Re-target the Brfalse to popNull.
                 Instruction brfalseIns = popNull.Previous.Previous.Previous;
                 brfalseIns.Operand = popNull;
-                il.InsertBefore(first, viewsNull);
-                il.InsertBefore(first, afterCount);
-                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(il, first,
+                    viewsNull, afterCount, il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
 
                 changed.Add(clear);
                 sites++;
@@ -764,14 +735,14 @@ static class VitaScriptOpt
         }
 
         // 2b. SHGUI.SetHiFiColorFront() -> call VitaPostFX.MarkHifiUsed()
-        MethodDefinition setHifi = shgui.Methods.SingleOrDefault(m => m.Name == "SetHiFiColorFront" && m.HasBody && m.Parameters.Count == 3);
+        MethodDefinition setHifi = VitaIl.Method(shgui, "SetHiFiColorFront", 3);
         if (setHifi == null)
         {
             errors.Add("VitaScriptOpt: SHGUI.SetHiFiColorFront not found");
         }
-        else if (!HasCallTo(setHifi, PostFXCompatType, "MarkHifiUsed"))
+        else if (!VitaIl.HasCallTo(setHifi, PostFXCompatType, "MarkHifiUsed"))
         {
-            var markRef = new MethodReference("MarkHifiUsed", module.TypeSystem.Void, postFxType) { HasThis = false };
+            var markRef = VitaIl.StaticRef(postFxType, module.TypeSystem.Void, "MarkHifiUsed");
             Repairs.Cleanup.LongBranches(setHifi.Body);
             ILProcessor il = setHifi.Body.GetILProcessor();
             Instruction first = setHifi.Body.Instructions[0];
@@ -838,14 +809,11 @@ static class VitaScriptOpt
 
             Repairs.Cleanup.LongBranches(wm.Body);
             ILProcessor wil = wm.Body.GetILProcessor();
-            wil.InsertBefore(lastRet, wil.Create(OpCodes.Ldsfld, dirtyRowsField));
-            wil.InsertBefore(lastRet, wil.Create(OpCodes.Ldc_I4_1));
-            wil.InsertBefore(lastRet, wil.Create(OpCodes.Ldarg, yParam));
-            wil.InsertBefore(lastRet, wil.Create(OpCodes.Ldc_I4_S, (sbyte)31));
-            wil.InsertBefore(lastRet, wil.Create(OpCodes.And));
-            wil.InsertBefore(lastRet, wil.Create(OpCodes.Shl));
-            wil.InsertBefore(lastRet, wil.Create(OpCodes.Or));
-            wil.InsertBefore(lastRet, wil.Create(OpCodes.Stsfld, dirtyRowsField));
+            VitaIl.EmitBefore(wil, lastRet,
+                wil.Create(OpCodes.Ldsfld, dirtyRowsField), wil.Create(OpCodes.Ldc_I4_1),
+                wil.Create(OpCodes.Ldarg, yParam), wil.Create(OpCodes.Ldc_I4_S, (sbyte)31),
+                wil.Create(OpCodes.And), wil.Create(OpCodes.Shl), wil.Create(OpCodes.Or),
+                wil.Create(OpCodes.Stsfld, dirtyRowsField));
             changed.Add(wm);
             sites++;
             rowTrackSites++;
@@ -856,14 +824,12 @@ static class VitaScriptOpt
         // 2b3. SHGUIScrambFadeRect.Redraw(): replace inner x loop of SHGUI.SetPixelFront calls
         //      with a single VitaPostFX.FillFrontRow() call + mDirtyFlags |= 2.
         TypeDefinition scrambRect = module.GetType("SHGUIScrambFadeRect");
-        MethodDefinition scrambRedraw = scrambRect != null
-            ? scrambRect.Methods.SingleOrDefault(m => m.Name == "Redraw" && m.HasBody && m.Parameters.Count == 2)
-            : null;
-        FieldDefinition srStartX = scrambRect != null ? scrambRect.Fields.SingleOrDefault(f => f.Name == "startX") : null;
-        FieldDefinition srEndX = scrambRect != null ? scrambRect.Fields.SingleOrDefault(f => f.Name == "endX") : null;
+        MethodDefinition scrambRedraw = VitaIl.Method(scrambRect, "Redraw", 2);
+        FieldDefinition srStartX = VitaIl.Field(scrambRect, "startX");
+        FieldDefinition srEndX = VitaIl.Field(scrambRect, "endX");
         FieldDefinition shguiCurrentField = shgui.Fields.SingleOrDefault(f => f.Name == "current" && f.IsStatic);
         if (scrambRedraw != null && srStartX != null && srEndX != null && shguiCurrentField != null &&
-            dirtyField != null && !HasCallTo(scrambRedraw, PostFXCompatType, "FillFrontRow"))
+            dirtyField != null && !VitaIl.HasCallTo(scrambRedraw, PostFXCompatType, "FillFrontRow"))
         {
             Instruction bleAfterRand = null;
             foreach (Instruction ins in scrambRedraw.Body.Instructions)
@@ -889,37 +855,23 @@ static class VitaScriptOpt
             if (bleAfterRand != null && bleAfterRand.Operand is Instruction && scrambRedraw.Body.Variables.Count >= 1)
             {
                 Repairs.Cleanup.LongBranches(scrambRedraw.Body);
-                var fillRowRef = new MethodReference("FillFrontRow", module.TypeSystem.Void, postFxType) { HasThis = false };
-                fillRowRef.Parameters.Add(new ParameterDefinition(shgui));
-                fillRowRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                fillRowRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                fillRowRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                fillRowRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Char));
-                fillRowRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Char));
+                var fillRowRef = VitaIl.StaticRef(postFxType, module.TypeSystem.Void, "FillFrontRow", shgui, module.TypeSystem.Int32, module.TypeSystem.Int32, module.TypeSystem.Int32, module.TypeSystem.Char, module.TypeSystem.Char);
 
                 Instruction nextRowTarget = (Instruction)bleAfterRand.Operand;
                 VariableDefinition yLocal = scrambRedraw.Body.Variables[0];
                 ILProcessor sril = scrambRedraw.Body.GetILProcessor();
 
                 Instruction anchor = bleAfterRand.Next;
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldsfld, shguiCurrentField));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Brfalse, nextRowTarget));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldsfld, shguiCurrentField));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldarg_0));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldfld, srStartX));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldarg_0));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldfld, srEndX));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldloc, yLocal));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldc_I4, 9608));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldc_I4_S, (sbyte)116));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Call, fillRowRef));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldsfld, shguiCurrentField));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Dup));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldfld, dirtyField));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Ldc_I4_2));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Or));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Stfld, dirtyField));
-                sril.InsertBefore(anchor, sril.Create(OpCodes.Br, nextRowTarget));
+                VitaIl.EmitBefore(sril, anchor,
+                    sril.Create(OpCodes.Ldsfld, shguiCurrentField), sril.Create(OpCodes.Brfalse, nextRowTarget),
+                    sril.Create(OpCodes.Ldsfld, shguiCurrentField));
+                VitaIl.EmitThisFields(sril, anchor, srStartX, srEndX);
+                VitaIl.EmitBefore(sril, anchor,
+                    sril.Create(OpCodes.Ldloc, yLocal), sril.Create(OpCodes.Ldc_I4, 9608),
+                    sril.Create(OpCodes.Ldc_I4_S, (sbyte)116), sril.Create(OpCodes.Call, fillRowRef),
+                    sril.Create(OpCodes.Ldsfld, shguiCurrentField), sril.Create(OpCodes.Dup),
+                    sril.Create(OpCodes.Ldfld, dirtyField), sril.Create(OpCodes.Ldc_I4_2), sril.Create(OpCodes.Or),
+                    sril.Create(OpCodes.Stfld, dirtyField), sril.Create(OpCodes.Br, nextRowTarget));
 
                 changed.Add(scrambRedraw);
                 sites++;
@@ -938,23 +890,17 @@ static class VitaScriptOpt
         {
             errors.Add("VitaScriptOpt: StringScrambler.GetScrambledString not found");
         }
-        else if (!HasCallTo(getScrambled, ScriptOptCompatType, "FastScrambleString"))
+        else if (!VitaIl.HasCallTo(getScrambled, ScriptOptCompatType, "FastScrambleString"))
         {
-            var fastScrambleRef = new MethodReference("FastScrambleString", module.TypeSystem.String, scriptOptType) { HasThis = false };
-            fastScrambleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
-            fastScrambleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-            fastScrambleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+            var fastScrambleRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.String, "FastScrambleString", module.TypeSystem.String, module.TypeSystem.Single, module.TypeSystem.String);
 
             Repairs.Cleanup.LongBranches(getScrambled.Body);
             ILProcessor il = getScrambled.Body.GetILProcessor();
             Instruction first = getScrambled.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
-            il.InsertBefore(first, il.Create(OpCodes.Call, fastScrambleRef));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Call, fastScrambleRef),
+                il.Create(OpCodes.Ret));
             changed.Add(getScrambled);
             sites++;
             log.Add("VitaScriptOpt: added Vita zero-icall fast path to StringScrambler.GetScrambledString()");
@@ -962,7 +908,7 @@ static class VitaScriptOpt
 
         // 2d. SHGUI.DrawText & SHGUI.DrawTextSkipSpaces:
         //     On Vita, when fade >= 1f skip RNG completely; when 0 < fade < 1 use FastRandom01().
-        var fastRandRef = new MethodReference("FastRandom01", module.TypeSystem.Single, scriptOptType) { HasThis = false };
+        var fastRandRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Single, "FastRandom01");
         foreach (string drawMethodName in new[] { "DrawText", "DrawTextSkipSpaces" })
         {
             MethodDefinition dm = shgui.Methods.SingleOrDefault(m => m.Name == drawMethodName && m.HasBody && !m.IsStatic);
@@ -971,7 +917,7 @@ static class VitaScriptOpt
                 errors.Add("VitaScriptOpt: SHGUI." + drawMethodName + " not found");
                 continue;
             }
-            if (HasCallTo(dm, PostFXCompatType, "Enabled"))
+            if (VitaIl.HasCallTo(dm, PostFXCompatType, "Enabled"))
                 continue;
 
             ParameterDefinition fadeParam = dm.Parameters.SingleOrDefault(p => p.Name == "fade" && p.ParameterType.MetadataType == MetadataType.Single);
@@ -1018,17 +964,12 @@ static class VitaScriptOpt
 
             // vitaModeLocal = VitaPostFX.Enabled();
             // fullFadeLocal = vitaModeLocal && (fade >= 1f);
-            il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-            il.InsertBefore(first, il.Create(OpCodes.Dup));
-            il.InsertBefore(first, il.Create(OpCodes.Stloc, vitaModeLocal));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, setFalse));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg, fadeParam));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_R4, 1f));
-            il.InsertBefore(first, il.Create(OpCodes.Blt_Un, setFalse));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_1));
-            il.InsertBefore(first, il.Create(OpCodes.Br, storeFull));
-            il.InsertBefore(first, setFalse);
-            il.InsertBefore(first, storeFull);
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Dup),
+                il.Create(OpCodes.Stloc, vitaModeLocal), il.Create(OpCodes.Brfalse, setFalse),
+                il.Create(OpCodes.Ldarg, fadeParam), il.Create(OpCodes.Ldc_R4, 1f),
+                il.Create(OpCodes.Blt_Un, setFalse), il.Create(OpCodes.Ldc_I4_1), il.Create(OpCodes.Br, storeFull),
+                setFalse, storeFull);
 
             // Replace randCall in place:
             //   if (fullFadeLocal) goto afterBranch;
@@ -1079,26 +1020,23 @@ static class VitaScriptOpt
             errors.Add("VitaScriptOpt: GlobalShaderValueControl not found");
             return 0;
         }
-        MethodDefinition updateSometimes = gsvc.Methods.SingleOrDefault(
-            m => m.Name == "updateSometimes" && m.HasBody && m.Parameters.Count == 0);
+        MethodDefinition updateSometimes = VitaIl.Method(gsvc, "updateSometimes", 0);
         if (updateSometimes == null)
         {
             errors.Add("VitaScriptOpt: GlobalShaderValueControl.updateSometimes() not found");
             return 0;
         }
-        if (HasCallTo(updateSometimes, ScriptOptCompatType, "ShouldSkipGlobalShaderSometimes"))
+        if (VitaIl.HasCallTo(updateSometimes, ScriptOptCompatType, "ShouldSkipGlobalShaderSometimes"))
             return 0;
 
-        var skipRef = new MethodReference("ShouldSkipGlobalShaderSometimes", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-        skipRef.Parameters.Add(new ParameterDefinition(gsvc));
+        var skipRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipGlobalShaderSometimes", gsvc);
 
         Repairs.Cleanup.LongBranches(updateSometimes.Body);
         ILProcessor il = updateSometimes.Body.GetILProcessor();
         Instruction first = updateSometimes.Body.Instructions[0];
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Call, skipRef));
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-        il.InsertBefore(first, il.Create(OpCodes.Ret));
+        VitaIl.EmitBefore(il, first,
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, skipRef), il.Create(OpCodes.Brfalse, first),
+            il.Create(OpCodes.Ret));
 
         changed.Add(updateSometimes);
         log.Add("VitaScriptOpt: added exact dirty-field skip to GlobalShaderValueControl.updateSometimes()");
@@ -1132,7 +1070,7 @@ static class VitaScriptOpt
                 errors.Add("VitaScriptOpt: AudioManager." + mName + " not found");
                 continue;
             }
-            if (HasCallTo(m, ScriptOptCompatType, "SetMixerFloat"))
+            if (VitaIl.HasCallTo(m, ScriptOptCompatType, "SetMixerFloat"))
                 continue;
 
             int replaced = 0;
@@ -1146,10 +1084,7 @@ static class VitaScriptOpt
                     mr.Name != "SetFloat" || mr.Parameters.Count != 2)
                     continue;
 
-                var helperRef = new MethodReference("SetMixerFloat", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                helperRef.Parameters.Add(new ParameterDefinition(mr.DeclaringType));
-                helperRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
-                helperRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                var helperRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "SetMixerFloat", mr.DeclaringType, module.TypeSystem.String, module.TypeSystem.Single);
 
                 ins.OpCode = OpCodes.Call;
                 ins.Operand = helperRef;
@@ -1183,10 +1118,8 @@ static class VitaScriptOpt
 
         // 4a. PejAiPoser.UpdateBones(): if (this.Weight <= 0f) return;
         TypeDefinition poser = module.GetType("PejAiPoser");
-        MethodDefinition updateBones = poser != null
-            ? poser.Methods.SingleOrDefault(m => m.Name == "UpdateBones" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition weightField = poser != null ? poser.Fields.SingleOrDefault(f => f.Name == "Weight") : null;
+        MethodDefinition updateBones = VitaIl.Method(poser, "UpdateBones", 0);
+        FieldDefinition weightField = VitaIl.Field(poser, "Weight");
         if (updateBones == null || weightField == null)
         {
             errors.Add("VitaScriptOpt: PejAiPoser.UpdateBones or Weight field not found");
@@ -1196,11 +1129,9 @@ static class VitaScriptOpt
             Repairs.Cleanup.LongBranches(updateBones.Body);
             ILProcessor il = updateBones.Body.GetILProcessor();
             Instruction first = updateBones.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, weightField));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_R4, 0f));
-            il.InsertBefore(first, il.Create(OpCodes.Bgt, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, weightField), il.Create(OpCodes.Ldc_R4, 0f),
+                il.Create(OpCodes.Bgt, first), il.Create(OpCodes.Ret));
             changed.Add(updateBones);
             sites++;
             log.Add("VitaScriptOpt: added zero-weight early return to PejAiPoser.UpdateBones()");
@@ -1209,20 +1140,17 @@ static class VitaScriptOpt
         // 4b. IKSolverAim.OnUpdate() & IKSolverCCD.OnUpdate():
         //     Cap effective maxIterations & enforce min tolerance on Vita.
         TypeDefinition heuristic = module.GetType("RootMotion.FinalIK.IKSolverHeuristic");
-        FieldDefinition maxIterField = heuristic != null ? heuristic.Fields.SingleOrDefault(f => f.Name == "maxIterations") : null;
-        FieldDefinition tolField = heuristic != null ? heuristic.Fields.SingleOrDefault(f => f.Name == "tolerance") : null;
+        FieldDefinition maxIterField = VitaIl.Field(heuristic, "maxIterations");
+        FieldDefinition tolField = VitaIl.Field(heuristic, "tolerance");
         if (maxIterField == null || tolField == null)
         {
             errors.Add("VitaScriptOpt: IKSolverHeuristic.maxIterations or tolerance not found");
             return sites;
         }
 
-        var effMaxIterRef = new MethodReference("EffectiveIKMaxIterations", module.TypeSystem.Int32, scriptOptType) { HasThis = false };
-        effMaxIterRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+        var effMaxIterRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Int32, "EffectiveIKMaxIterations", module.TypeSystem.Int32);
 
-        var effTolRef = new MethodReference("EffectiveIKTolerance", module.TypeSystem.Single, scriptOptType) { HasThis = false };
-        effTolRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-        effTolRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+        var effTolRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Single, "EffectiveIKTolerance", module.TypeSystem.Single, module.TypeSystem.Single);
 
         var ikTargets = new[]
         {
@@ -1233,15 +1161,13 @@ static class VitaScriptOpt
         foreach (var t in ikTargets)
         {
             TypeDefinition td = module.GetType(t.TypeName);
-            MethodDefinition onUpdate = td != null
-                ? td.Methods.SingleOrDefault(m => m.Name == "OnUpdate" && m.HasBody && m.Parameters.Count == 0)
-                : null;
+            MethodDefinition onUpdate = VitaIl.Method(td, "OnUpdate", 0);
             if (onUpdate == null)
             {
                 errors.Add("VitaScriptOpt: " + t.TypeName + ".OnUpdate() not found");
                 continue;
             }
-            if (HasCallTo(onUpdate, ScriptOptCompatType, "EffectiveIKMaxIterations"))
+            if (VitaIl.HasCallTo(onUpdate, ScriptOptCompatType, "EffectiveIKMaxIterations"))
                 continue;
 
             Repairs.Cleanup.LongBranches(onUpdate.Body);
@@ -1287,16 +1213,14 @@ static class VitaScriptOpt
 
             ILProcessor il = onUpdate.Body.GetILProcessor();
             Instruction first = onUpdate.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, maxIterField));
-            il.InsertBefore(first, il.Create(OpCodes.Call, effMaxIterRef));
-            il.InsertBefore(first, il.Create(OpCodes.Stloc, maxIterLocal));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, maxIterField),
+                il.Create(OpCodes.Call, effMaxIterRef), il.Create(OpCodes.Stloc, maxIterLocal));
 
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, tolField));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_R4, t.MinTol));
-            il.InsertBefore(first, il.Create(OpCodes.Call, effTolRef));
-            il.InsertBefore(first, il.Create(OpCodes.Stloc, tolLocal));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, tolField),
+                il.Create(OpCodes.Ldc_R4, t.MinTol), il.Create(OpCodes.Call, effTolRef),
+                il.Create(OpCodes.Stloc, tolLocal));
 
             changed.Add(onUpdate);
             sites++;
@@ -1318,9 +1242,7 @@ static class VitaScriptOpt
         List<string> errors)
     {
         TypeDefinition cem = module.GetType("Utilities.CameraEffects.CameraEffectsManager");
-        MethodDefinition update = cem != null
-            ? cem.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition update = VitaIl.Method(cem, "Update", 0);
         TypeDefinition interpType = module.GetType("Utilities.CameraEffects.CameraEffectsInterpolator");
         MethodDefinition getState = interpType != null
             ? interpType.Methods.SingleOrDefault(m => m.Name == "get_State" && m.Parameters.Count == 0)
@@ -1362,7 +1284,7 @@ static class VitaScriptOpt
         if (setEnabledIns != null)
         {
             var behaviourType = new TypeReference("UnityEngine", "Behaviour", module, coreRef);
-            var getEnabledRef = new MethodReference("get_enabled", module.TypeSystem.Boolean, behaviourType) { HasThis = true };
+            var getEnabledRef = VitaIl.InstRef(behaviourType, module.TypeSystem.Boolean, "get_enabled");
             var cmosLocal = new VariableDefinition(behaviourType);
             var wantLocal = new VariableDefinition(module.TypeSystem.Boolean);
             update.Body.Variables.Add(cmosLocal);
@@ -1376,14 +1298,11 @@ static class VitaScriptOpt
             //   ldloc cmosLocal; ldloc wantLocal; callvirt set_enabled(bool);
             //   skip:
             Instruction skip = setEnabledIns.Next;
-            il.InsertBefore(setEnabledIns, il.Create(OpCodes.Stloc, wantLocal));
-            il.InsertBefore(setEnabledIns, il.Create(OpCodes.Stloc, cmosLocal));
-            il.InsertBefore(setEnabledIns, il.Create(OpCodes.Ldloc, cmosLocal));
-            il.InsertBefore(setEnabledIns, il.Create(OpCodes.Callvirt, getEnabledRef));
-            il.InsertBefore(setEnabledIns, il.Create(OpCodes.Ldloc, wantLocal));
-            il.InsertBefore(setEnabledIns, il.Create(OpCodes.Beq, skip));
-            il.InsertBefore(setEnabledIns, il.Create(OpCodes.Ldloc, cmosLocal));
-            il.InsertBefore(setEnabledIns, il.Create(OpCodes.Ldloc, wantLocal));
+            VitaIl.EmitBefore(il, setEnabledIns,
+                il.Create(OpCodes.Stloc, wantLocal), il.Create(OpCodes.Stloc, cmosLocal),
+                il.Create(OpCodes.Ldloc, cmosLocal), il.Create(OpCodes.Callvirt, getEnabledRef),
+                il.Create(OpCodes.Ldloc, wantLocal), il.Create(OpCodes.Beq, skip),
+                il.Create(OpCodes.Ldloc, cmosLocal), il.Create(OpCodes.Ldloc, wantLocal));
             patchedCmos = true;
         }
 
@@ -1443,14 +1362,11 @@ static class VitaScriptOpt
                 // Duplicate into interpLocal; if (interpLocal.get_State() != 1) { pop; goto afterInterp; }
                 Instruction doUpdate = callGetItem.Next;
                 Instruction popAndSkip = il.Create(OpCodes.Pop);
-                il.InsertBefore(doUpdate, il.Create(OpCodes.Dup));
-                il.InsertBefore(doUpdate, il.Create(OpCodes.Stloc, interpLocal));
-                il.InsertBefore(doUpdate, il.Create(OpCodes.Ldloc, interpLocal));
-                il.InsertBefore(doUpdate, il.Create(OpCodes.Callvirt, getState));
-                il.InsertBefore(doUpdate, il.Create(OpCodes.Ldc_I4_1));
-                il.InsertBefore(doUpdate, il.Create(OpCodes.Beq, doUpdate));
-                il.InsertBefore(doUpdate, popAndSkip);
-                il.InsertBefore(doUpdate, il.Create(OpCodes.Br, afterInterp));
+                VitaIl.EmitBefore(il, doUpdate,
+                    il.Create(OpCodes.Dup), il.Create(OpCodes.Stloc, interpLocal),
+                    il.Create(OpCodes.Ldloc, interpLocal), il.Create(OpCodes.Callvirt, getState),
+                    il.Create(OpCodes.Ldc_I4_1), il.Create(OpCodes.Beq, doUpdate), popAndSkip,
+                    il.Create(OpCodes.Br, afterInterp));
                 patchedInterp = true;
             }
         }
@@ -1484,9 +1400,9 @@ static class VitaScriptOpt
             return 0;
         }
 
-        FieldDefinition intensityField = gp.Fields.SingleOrDefault(f => f.Name == "pickupEffectIntensity");
-        FieldDefinition changedField = gp.Fields.SingleOrDefault(f => f.Name == "pickupEffectIntensityChanged");
-        MethodDefinition fadeOut = gp.Methods.SingleOrDefault(m => m.Name == "AvailablePickupEffectFadeOut" && m.HasBody && m.Parameters.Count == 0);
+        FieldDefinition intensityField = VitaIl.Field(gp, "pickupEffectIntensity");
+        FieldDefinition changedField = VitaIl.Field(gp, "pickupEffectIntensityChanged");
+        MethodDefinition fadeOut = VitaIl.Method(gp, "AvailablePickupEffectFadeOut", 0);
 
         // 6a. AvailablePickupEffectFadeOut(): if (pickupEffectIntensity <= 0f) { pickupEffectIntensity = 0f; pickupEffectIntensityChanged = false; return; }
         if (fadeOut == null || intensityField == null || changedField == null)
@@ -1499,17 +1415,12 @@ static class VitaScriptOpt
             Repairs.Cleanup.LongBranches(fadeOut.Body);
             ILProcessor il = fadeOut.Body.GetILProcessor();
             Instruction first = fadeOut.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, intensityField));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_R4, 0f));
-            il.InsertBefore(first, il.Create(OpCodes.Bgt, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_R4, 0f));
-            il.InsertBefore(first, il.Create(OpCodes.Stfld, intensityField));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
-            il.InsertBefore(first, il.Create(OpCodes.Stfld, changedField));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, intensityField),
+                il.Create(OpCodes.Ldc_R4, 0f), il.Create(OpCodes.Bgt, first), il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldc_R4, 0f), il.Create(OpCodes.Stfld, intensityField),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Stfld, changedField),
+                il.Create(OpCodes.Ret));
             changed.Add(fadeOut);
             sites++;
             log.Add("VitaScriptOpt: added zero-intensity early return to GunPickup.AvailablePickupEffectFadeOut()");
@@ -1520,7 +1431,7 @@ static class VitaScriptOpt
         //       ldarg.0; ldfld body; callvirt get_velocity(); stloc.3;
         //       ...
         //       ldarg.0; ldarg.0; ldfld body; callvirt get_velocity(); stfld oldVelocity;
-        MethodDefinition update = gp.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
+        MethodDefinition update = VitaIl.Method(gp, "Update", 0);
         if (update == null)
         {
             errors.Add("VitaScriptOpt: GunPickup.Update not found");
@@ -1585,13 +1496,13 @@ static class VitaScriptOpt
             errors.Add("VitaScriptOpt: EasyLookAtPlayer not found");
             return 0;
         }
-        MethodDefinition update = elap.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
-        FieldDefinition vtField = elap.Fields.SingleOrDefault(f => f.Name == "VirtualTransform");
-        FieldDefinition speedField = elap.Fields.SingleOrDefault(f => f.Name == "Speed");
-        FieldDefinition holdXField = elap.Fields.SingleOrDefault(f => f.Name == "HoldXAxis");
-        FieldDefinition holdYField = elap.Fields.SingleOrDefault(f => f.Name == "HoldYAxis");
-        FieldDefinition holdZField = elap.Fields.SingleOrDefault(f => f.Name == "HoldZAxis");
-        FieldDefinition origRotField = elap.Fields.SingleOrDefault(f => f.Name == "OriginalRotation");
+        MethodDefinition update = VitaIl.Method(elap, "Update", 0);
+        FieldDefinition vtField = VitaIl.Field(elap, "VirtualTransform");
+        FieldDefinition speedField = VitaIl.Field(elap, "Speed");
+        FieldDefinition holdXField = VitaIl.Field(elap, "HoldXAxis");
+        FieldDefinition holdYField = VitaIl.Field(elap, "HoldYAxis");
+        FieldDefinition holdZField = VitaIl.Field(elap, "HoldZAxis");
+        FieldDefinition origRotField = VitaIl.Field(elap, "OriginalRotation");
 
         if (update == null || vtField == null || speedField == null ||
             holdXField == null || holdYField == null || holdZField == null || origRotField == null)
@@ -1599,36 +1510,17 @@ static class VitaScriptOpt
             errors.Add("VitaScriptOpt: missing EasyLookAtPlayer.Update() or fields");
             return 0;
         }
-        if (HasCallTo(update, ScriptOptCompatType, "FastEasyLookAt"))
+        if (VitaIl.HasCallTo(update, ScriptOptCompatType, "FastEasyLookAt"))
             return 0;
 
-        var fastRef = new MethodReference("FastEasyLookAt", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-        fastRef.Parameters.Add(new ParameterDefinition(vtField.FieldType));
-        fastRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-        fastRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-        fastRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-        fastRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-        fastRef.Parameters.Add(new ParameterDefinition(origRotField.FieldType));
+        var fastRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "FastEasyLookAt", vtField.FieldType, module.TypeSystem.Single, module.TypeSystem.Boolean, module.TypeSystem.Boolean, module.TypeSystem.Boolean, origRotField.FieldType);
 
         Repairs.Cleanup.LongBranches(update.Body);
         ILProcessor il = update.Body.GetILProcessor();
         Instruction first = update.Body.Instructions[0];
-        il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, vtField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, speedField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, holdXField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, holdYField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, holdZField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, origRotField));
-        il.InsertBefore(first, il.Create(OpCodes.Call, fastRef));
-        il.InsertBefore(first, il.Create(OpCodes.Ret));
+        VitaIl.EmitBefore(il, first, il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, first));
+        VitaIl.EmitThisFields(il, first, vtField, speedField, holdXField, holdYField, holdZField, origRotField);
+        VitaIl.EmitBefore(il, first, il.Create(OpCodes.Call, fastRef), il.Create(OpCodes.Ret));
 
         changed.Add(update);
         log.Add("VitaScriptOpt: added Vita fast path to EasyLookAtPlayer.Update()");
@@ -1657,14 +1549,14 @@ static class VitaScriptOpt
             return 0;
         }
 
-        FieldDefinition recordKeyField = piotr.Fields.SingleOrDefault(f => f.Name == "recordKey");
-        FieldDefinition startRecordingField = piotr.Fields.SingleOrDefault(f => f.Name == "startRecording");
-        MethodDefinition lateUpdate = piotr.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0);
-        MethodDefinition piotrFixed = piotr.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.HasBody && m.Parameters.Count == 0);
-        MethodDefinition startRecording = piotr.Methods.SingleOrDefault(m => m.Name == "StartRecording" && m.HasBody && m.Parameters.Count == 0);
-        MethodDefinition piotrUpdate = piotr.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
-        MethodDefinition piotrDisable = piotr.Methods.SingleOrDefault(m => m.Name == "OnDisable" && m.HasBody && m.Parameters.Count == 0);
-        MethodDefinition replaysUpdate = replays.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
+        FieldDefinition recordKeyField = VitaIl.Field(piotr, "recordKey");
+        FieldDefinition startRecordingField = VitaIl.Field(piotr, "startRecording");
+        MethodDefinition lateUpdate = VitaIl.Method(piotr, "LateUpdate", 0);
+        MethodDefinition piotrFixed = VitaIl.Method(piotr, "FixedUpdate", 0);
+        MethodDefinition startRecording = VitaIl.Method(piotr, "StartRecording", 0);
+        MethodDefinition piotrUpdate = VitaIl.Method(piotr, "Update", 0);
+        MethodDefinition piotrDisable = VitaIl.Method(piotr, "OnDisable", 0);
+        MethodDefinition replaysUpdate = VitaIl.Method(replays, "Update", 0);
 
         if (recordKeyField == null || startRecordingField == null || piotrFixed == null ||
             startRecording == null || replaysUpdate == null || piotrDisable == null)
@@ -1674,14 +1566,12 @@ static class VitaScriptOpt
         }
 
         var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
-        var ensureDriverRef = new MethodReference("EnsurePiotrFlushDriver", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-        ensureDriverRef.Parameters.Add(new ParameterDefinition(componentType));
-        var tickReplaysUpdateRef = new MethodReference("TickSHReplaysUpdate", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-        tickReplaysUpdateRef.Parameters.Add(new ParameterDefinition(componentType));
+        var ensureDriverRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "EnsurePiotrFlushDriver", componentType);
+        var tickReplaysUpdateRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "TickSHReplaysUpdate", componentType);
 
         // Attach the +10800 VitaPiotrFlushDriver when SHReplays enables so its Update() and
         // LateUpdate() are already registered before frame 0's script passes begin.
-        MethodDefinition replaysEnable = replays.Methods.SingleOrDefault(m => m.Name == "OnEnable" && m.HasBody && m.Parameters.Count == 0);
+        MethodDefinition replaysEnable = VitaIl.Method(replays, "OnEnable", 0);
         if (replaysEnable == null)
         {
             replaysEnable = new MethodDefinition(
@@ -1697,27 +1587,24 @@ static class VitaScriptOpt
             changed.Add(replaysEnable);
             sites++;
         }
-        else if (!HasCallTo(replaysEnable, ScriptOptCompatType, "EnsurePiotrFlushDriver"))
+        else if (!VitaIl.HasCallTo(replaysEnable, ScriptOptCompatType, "EnsurePiotrFlushDriver"))
         {
             Repairs.Cleanup.LongBranches(replaysEnable.Body);
             ILProcessor eil = replaysEnable.Body.GetILProcessor();
             Instruction eFirst = replaysEnable.Body.Instructions[0];
-            eil.InsertBefore(eFirst, eil.Create(OpCodes.Ldarg_0));
-            eil.InsertBefore(eFirst, eil.Create(OpCodes.Call, ensureDriverRef));
+            VitaIl.EmitBefore(eil, eFirst, eil.Create(OpCodes.Ldarg_0), eil.Create(OpCodes.Call, ensureDriverRef));
             changed.Add(replaysEnable);
             sites++;
         }
 
         // Retire the settled-pose marker on a real disable, preserving the
         // original ReleaseMimic() and allowing pooled objects to record again.
-        if (!HasCallTo(piotrDisable, ScriptOptCompatType, "ForgetSettledPose"))
+        if (!VitaIl.HasCallTo(piotrDisable, ScriptOptCompatType, "ForgetSettledPose"))
         {
-            var forget = new MethodReference("ForgetSettledPose", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-            forget.Parameters.Add(new ParameterDefinition(piotr));
+            var forget = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "ForgetSettledPose", piotr);
             ILProcessor il = piotrDisable.Body.GetILProcessor();
             Instruction first = piotrDisable.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Call, forget));
+            VitaIl.EmitBefore(il, first, il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, forget));
             changed.Add(piotrDisable);
             sites++;
             log.Add("VitaScriptOpt: clear settled replay poses on PiotrThis.OnDisable()");
@@ -1731,7 +1618,7 @@ static class VitaScriptOpt
         //     - FlushPendingPiotrRecords() runs in VitaPiotrFlushDriver.LateUpdate() at stock
         //       +10800 order (NOT in SHReplays.LateUpdate() at -10650), strictly after
         //       PejAiAnimator (-8), ResetPosition (0), and FinalIK (+9997..+9999).
-        if (lateUpdate != null && !HasCallTo(piotrFixed, ScriptOptCompatType, "RegisterPendingPiotrRecord"))
+        if (lateUpdate != null && !VitaIl.HasCallTo(piotrFixed, ScriptOptCompatType, "RegisterPendingPiotrRecord"))
         {
             Instruction stRecordKey = null;
             foreach (Instruction ins in piotrFixed.Body.Instructions)
@@ -1749,14 +1636,12 @@ static class VitaScriptOpt
             }
             else
             {
-                var regRecRef = new MethodReference("RegisterPendingPiotrRecord", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                regRecRef.Parameters.Add(new ParameterDefinition(piotr));
+                var regRecRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterPendingPiotrRecord", piotr);
 
                 Repairs.Cleanup.LongBranches(piotrFixed.Body);
                 ILProcessor fil = piotrFixed.Body.GetILProcessor();
                 Instruction afterSt = stRecordKey.Next;
-                fil.InsertBefore(afterSt, fil.Create(OpCodes.Ldarg_0));
-                fil.InsertBefore(afterSt, fil.Create(OpCodes.Call, regRecRef));
+                VitaIl.EmitBefore(fil, afterSt, fil.Create(OpCodes.Ldarg_0), fil.Create(OpCodes.Call, regRecRef));
                 changed.Add(piotrFixed);
 
                 lateUpdate.Name = "__VitaRemovedLateUpdate";
@@ -1786,7 +1671,7 @@ static class VitaScriptOpt
         //     - Call VitaScriptOpt.TickSHReplaysUpdate(this) at the start of SHReplays.SHReplays.Update()
         //       (-10650) to keep VitaShatter.PrepareNextWrapper() and ensure the +10800 driver is attached;
         //       VitaPiotrFlushDriver.Update() (+10800) calls VitaScriptOpt.FlushPendingPiotrStarts().
-        if (piotrUpdate != null && !HasCallTo(startRecording, ScriptOptCompatType, "RegisterPendingPiotrStart"))
+        if (piotrUpdate != null && !VitaIl.HasCallTo(startRecording, ScriptOptCompatType, "RegisterPendingPiotrStart"))
         {
             // Find the branch instruction `brfalse` after `get_IsRecording()` in StartRecording().
             Instruction brfalseIns = null;
@@ -1807,25 +1692,22 @@ static class VitaScriptOpt
             }
             else
             {
-                var regRef = new MethodReference("RegisterPendingPiotrStart", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                regRef.Parameters.Add(new ParameterDefinition(piotr));
+                var regRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterPendingPiotrStart", piotr);
 
                 Repairs.Cleanup.LongBranches(startRecording.Body);
                 ILProcessor il = startRecording.Body.GetILProcessor();
 
                 // When IsRecording == true (fall-through after brfalse): clear startRecording = false before Initialize().
                 Instruction afterBrfalse = brfalseIns.Next;
-                il.InsertBefore(afterBrfalse, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterBrfalse, il.Create(OpCodes.Ldc_I4_0));
-                il.InsertBefore(afterBrfalse, il.Create(OpCodes.Stfld, startRecordingField));
+                VitaIl.EmitBefore(il, afterBrfalse,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_0),
+                    il.Create(OpCodes.Stfld, startRecordingField));
 
                 // When IsRecording == false (branch target = ret): jump to register block then ret.
                 Instruction retTarget = (Instruction)brfalseIns.Operand;
                 Instruction regStart = il.Create(OpCodes.Ldarg_0);
                 // Put `ret` at the end of the true path so fall-through doesn't hit regStart.
-                il.InsertBefore(retTarget, il.Create(OpCodes.Ret));
-                il.InsertBefore(retTarget, regStart);
-                il.InsertBefore(retTarget, il.Create(OpCodes.Call, regRef));
+                VitaIl.EmitBefore(il, retTarget, il.Create(OpCodes.Ret), regStart, il.Create(OpCodes.Call, regRef));
                 brfalseIns.Operand = regStart;
 
                 changed.Add(startRecording);
@@ -1835,13 +1717,13 @@ static class VitaScriptOpt
                 changed.Add(piotrUpdate);
 
                 // Keep VitaShatter.PrepareNextWrapper() and ensure +10800 flush driver from SHReplays.Update().
-                if (!HasCallTo(replaysUpdate, ScriptOptCompatType, "TickSHReplaysUpdate"))
+                if (!VitaIl.HasCallTo(replaysUpdate, ScriptOptCompatType, "TickSHReplaysUpdate"))
                 {
                     Repairs.Cleanup.LongBranches(replaysUpdate.Body);
                     ILProcessor ril = replaysUpdate.Body.GetILProcessor();
                     Instruction rFirst = replaysUpdate.Body.Instructions[0];
-                    ril.InsertBefore(rFirst, ril.Create(OpCodes.Ldarg_0));
-                    ril.InsertBefore(rFirst, ril.Create(OpCodes.Call, tickReplaysUpdateRef));
+                    VitaIl.EmitBefore(ril, rFirst,
+                        ril.Create(OpCodes.Ldarg_0), ril.Create(OpCodes.Call, tickReplaysUpdateRef));
                     changed.Add(replaysUpdate);
                 }
 
@@ -1870,24 +1752,22 @@ static class VitaScriptOpt
 
         var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
         var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
-        var getTransformRef = new MethodReference("get_transform", transformType, componentType) { HasThis = true };
+        var getTransformRef = VitaIl.InstRef(componentType, transformType, "get_transform");
 
         // 9a. TrailSimpleStretch.Update(): adjust localScale via VitaScriptOpt.AdjustTrailStretchScale()
         TypeDefinition tss = module.GetType("TrailSimpleStretch");
-        MethodDefinition tssUpdate = tss != null
-            ? tss.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition widthField = tss != null ? tss.Fields.SingleOrDefault(f => f.Name == "width") : null;
-        FieldDefinition fadeField = tss != null ? tss.Fields.SingleOrDefault(f => f.Name == "fade") : null;
-        FieldDefinition otherFadeField = tss != null ? tss.Fields.SingleOrDefault(f => f.Name == "OtherFadingModeTime") : null;
-        FieldDefinition currentLenField = tss != null ? tss.Fields.SingleOrDefault(f => f.Name == "currentLength") : null;
+        MethodDefinition tssUpdate = VitaIl.Method(tss, "Update", 0);
+        FieldDefinition widthField = VitaIl.Field(tss, "width");
+        FieldDefinition fadeField = VitaIl.Field(tss, "fade");
+        FieldDefinition otherFadeField = VitaIl.Field(tss, "OtherFadingModeTime");
+        FieldDefinition currentLenField = VitaIl.Field(tss, "currentLength");
 
         if (tssUpdate == null || widthField == null || fadeField == null ||
             otherFadeField == null || currentLenField == null)
         {
             errors.Add("VitaScriptOpt: missing TrailSimpleStretch.Update() or width/fade/length fields");
         }
-        else if (!HasCallTo(tssUpdate, ScriptOptCompatType, "AdjustTrailStretchScale"))
+        else if (!VitaIl.HasCallTo(tssUpdate, ScriptOptCompatType, "AdjustTrailStretchScale"))
         {
             Instruction setScaleIns = null;
             MethodReference setScaleMr = null;
@@ -1912,30 +1792,19 @@ static class VitaScriptOpt
             }
             else
             {
-                var adjustRef = new MethodReference("AdjustTrailStretchScale", setScaleMr.Parameters[0].ParameterType, scriptOptType) { HasThis = false };
-                adjustRef.Parameters.Add(new ParameterDefinition(setScaleMr.DeclaringType));
-                adjustRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                adjustRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                adjustRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                var adjustRef = VitaIl.StaticRef(scriptOptType, setScaleMr.Parameters[0].ParameterType, "AdjustTrailStretchScale", setScaleMr.DeclaringType, module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Single);
 
                 Repairs.Cleanup.LongBranches(tssUpdate.Body);
                 ILProcessor il = tssUpdate.Body.GetILProcessor();
 
                 // Stack before setScaleIns: [Transform tf, Vector3 origScale]
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Call, enabledRef));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Brfalse, setScaleIns));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Pop));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Dup));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldfld, widthField));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldfld, fadeField));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldfld, otherFadeField));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Div));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Ldfld, currentLenField));
-                il.InsertBefore(setScaleIns, il.Create(OpCodes.Call, adjustRef));
+                VitaIl.EmitBefore(il, setScaleIns,
+                    il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, setScaleIns),
+                    il.Create(OpCodes.Pop), il.Create(OpCodes.Dup));
+                VitaIl.EmitThisFields(il, setScaleIns, widthField, fadeField, otherFadeField);
+                VitaIl.EmitBefore(il, setScaleIns,
+                    il.Create(OpCodes.Div), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, currentLenField),
+                    il.Create(OpCodes.Call, adjustRef));
 
                 changed.Add(tssUpdate);
                 sites++;
@@ -1945,13 +1814,9 @@ static class VitaScriptOpt
 
         // 9b. Bullet.Update() & Bullet.ConfigureBullet(): visual-only child MeshRenderer scaling
         TypeDefinition bullet = module.GetType("Bullet");
-        FieldDefinition meshRendererField = bullet != null ? bullet.Fields.SingleOrDefault(f => f.Name == "MeshRenderer") : null;
-        MethodDefinition bulletUpdate = bullet != null
-            ? bullet.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        MethodDefinition bulletConfigure = bullet != null
-            ? bullet.Methods.SingleOrDefault(m => m.Name == "ConfigureBullet" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        FieldDefinition meshRendererField = VitaIl.Field(bullet, "MeshRenderer");
+        MethodDefinition bulletUpdate = VitaIl.Method(bullet, "Update", 0);
+        MethodDefinition bulletConfigure = VitaIl.Method(bullet, "ConfigureBullet", 0);
 
         if (bullet == null || meshRendererField == null || bulletUpdate == null || bulletConfigure == null)
         {
@@ -1959,7 +1824,7 @@ static class VitaScriptOpt
         }
         else
         {
-            if (!HasCallTo(bulletUpdate, ScriptOptCompatType, "UpdateBulletVisualScale"))
+            if (!VitaIl.HasCallTo(bulletUpdate, ScriptOptCompatType, "UpdateBulletVisualScale"))
             {
                 Instruction showCheckCall = null;
                 foreach (Instruction ins in bulletUpdate.Body.Instructions)
@@ -1980,21 +1845,17 @@ static class VitaScriptOpt
                 }
                 else
                 {
-                    var updateScaleRef = new MethodReference("UpdateBulletVisualScale", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                    updateScaleRef.Parameters.Add(new ParameterDefinition(transformType));
-                    updateScaleRef.Parameters.Add(new ParameterDefinition(meshRendererField.FieldType));
+                    var updateScaleRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "UpdateBulletVisualScale", transformType, meshRendererField.FieldType);
 
                     Repairs.Cleanup.LongBranches(bulletUpdate.Body);
                     ILProcessor il = bulletUpdate.Body.GetILProcessor();
                     Instruction afterShow = showCheckCall.Next;
 
-                    il.InsertBefore(afterShow, il.Create(OpCodes.Call, enabledRef));
-                    il.InsertBefore(afterShow, il.Create(OpCodes.Brfalse, afterShow));
-                    il.InsertBefore(afterShow, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(afterShow, il.Create(OpCodes.Call, getTransformRef));
-                    il.InsertBefore(afterShow, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(afterShow, il.Create(OpCodes.Ldfld, meshRendererField));
-                    il.InsertBefore(afterShow, il.Create(OpCodes.Call, updateScaleRef));
+                    VitaIl.EmitBefore(il, afterShow,
+                        il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, afterShow),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, getTransformRef),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, meshRendererField),
+                        il.Create(OpCodes.Call, updateScaleRef));
 
                     changed.Add(bulletUpdate);
                     sites++;
@@ -2002,7 +1863,7 @@ static class VitaScriptOpt
                 }
             }
 
-            if (!HasCallTo(bulletConfigure, ScriptOptCompatType, "ResetBulletVisualScale"))
+            if (!VitaIl.HasCallTo(bulletConfigure, ScriptOptCompatType, "ResetBulletVisualScale"))
             {
                 Instruction lastRet = bulletConfigure.Body.Instructions[bulletConfigure.Body.Instructions.Count - 1];
                 if (lastRet.OpCode != OpCodes.Ret)
@@ -2011,20 +1872,16 @@ static class VitaScriptOpt
                 }
                 else
                 {
-                    var resetScaleRef = new MethodReference("ResetBulletVisualScale", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                    resetScaleRef.Parameters.Add(new ParameterDefinition(transformType));
-                    resetScaleRef.Parameters.Add(new ParameterDefinition(meshRendererField.FieldType));
+                    var resetScaleRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "ResetBulletVisualScale", transformType, meshRendererField.FieldType);
 
                     Repairs.Cleanup.LongBranches(bulletConfigure.Body);
                     ILProcessor il = bulletConfigure.Body.GetILProcessor();
 
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, enabledRef));
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Brfalse, lastRet));
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, getTransformRef));
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldfld, meshRendererField));
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, resetScaleRef));
+                    VitaIl.EmitBefore(il, lastRet,
+                        il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, lastRet),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, getTransformRef),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, meshRendererField),
+                        il.Create(OpCodes.Call, resetScaleRef));
 
                     changed.Add(bulletConfigure);
                     sites++;
@@ -2035,16 +1892,14 @@ static class VitaScriptOpt
 
         // 9c. TrailFade.Awake(): boost TrailRenderer.widthMultiplier once on Vita
         TypeDefinition trailFade = module.GetType("TrailFade");
-        FieldDefinition trailRendField = trailFade != null ? trailFade.Fields.SingleOrDefault(f => f.Name == "trailRenderer") : null;
-        MethodDefinition trailFadeAwake = trailFade != null
-            ? trailFade.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        FieldDefinition trailRendField = VitaIl.Field(trailFade, "trailRenderer");
+        MethodDefinition trailFadeAwake = VitaIl.Method(trailFade, "Awake", 0);
 
         if (trailFade == null || trailRendField == null || trailFadeAwake == null)
         {
             errors.Add("VitaScriptOpt: missing TrailFade.Awake() or trailRenderer field");
         }
-        else if (!HasCallTo(trailFadeAwake, ScriptOptCompatType, "BoostTrailRendererWidth"))
+        else if (!VitaIl.HasCallTo(trailFadeAwake, ScriptOptCompatType, "BoostTrailRendererWidth"))
         {
             Instruction lastRet = trailFadeAwake.Body.Instructions[trailFadeAwake.Body.Instructions.Count - 1];
             if (lastRet.OpCode != OpCodes.Ret)
@@ -2053,17 +1908,15 @@ static class VitaScriptOpt
             }
             else
             {
-                var boostRef = new MethodReference("BoostTrailRendererWidth", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                boostRef.Parameters.Add(new ParameterDefinition(trailRendField.FieldType));
+                var boostRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "BoostTrailRendererWidth", trailRendField.FieldType);
 
                 Repairs.Cleanup.LongBranches(trailFadeAwake.Body);
                 ILProcessor il = trailFadeAwake.Body.GetILProcessor();
 
-                il.InsertBefore(lastRet, il.Create(OpCodes.Call, enabledRef));
-                il.InsertBefore(lastRet, il.Create(OpCodes.Brfalse, lastRet));
-                il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(lastRet, il.Create(OpCodes.Ldfld, trailRendField));
-                il.InsertBefore(lastRet, il.Create(OpCodes.Call, boostRef));
+                VitaIl.EmitBefore(il, lastRet,
+                    il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, lastRet),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, trailRendField),
+                    il.Create(OpCodes.Call, boostRef));
 
                 changed.Add(trailFadeAwake);
                 sites++;
@@ -2113,10 +1966,9 @@ static class VitaScriptOpt
         method.Body.Variables.Add(snapshot);
         var il = method.Body.GetILProcessor();
         var entry = method.Body.Instructions[0];
-        il.InsertBefore(entry, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(entry, il.Create(OpCodes.Call, (MethodReference)reads[0].Previous.Operand));
-        il.InsertBefore(entry, il.Create(OpCodes.Callvirt, query));
-        il.InsertBefore(entry, il.Create(OpCodes.Stloc, snapshot));
+        VitaIl.EmitBefore(il, entry,
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, (MethodReference)reads[0].Previous.Operand),
+            il.Create(OpCodes.Callvirt, query), il.Create(OpCodes.Stloc, snapshot));
         foreach (var read in reads)
         {
             // Keep branch targets on the first instruction of the original expression.
@@ -2136,8 +1988,7 @@ static class VitaScriptOpt
         MethodReference enabledRef, List<MethodDefinition> changed, List<string> log, List<string> errors)
     {
         int sites = 0;
-        AssemblyNameReference physicsRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.PhysicsModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference physicsRef = VitaIl.FindAsm(module, "UnityEngine.PhysicsModule");
         if (physicsRef == null)
         {
             errors.Add("VitaScriptOpt: UnityEngine.PhysicsModule reference not found");
@@ -2149,21 +2000,15 @@ static class VitaScriptOpt
         var rigidbodyType = new TypeReference("UnityEngine", "Rigidbody", module, physicsRef);
         var ccdModeType = new TypeReference("UnityEngine", "CollisionDetectionMode", module, physicsRef) { IsValueType = true };
 
-        var setDebrisModeRef = new MethodReference("SetDebrisCollisionMode", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-        setDebrisModeRef.Parameters.Add(new ParameterDefinition(rigidbodyType));
-        setDebrisModeRef.Parameters.Add(new ParameterDefinition(ccdModeType));
+        var setDebrisModeRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "SetDebrisCollisionMode", rigidbodyType, ccdModeType);
 
-        var effCfDurRef = new MethodReference("EffectiveConstantForceDuration", module.TypeSystem.Single, scriptOptType) { HasThis = false };
-        effCfDurRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+        var effCfDurRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Single, "EffectiveConstantForceDuration", module.TypeSystem.Single);
 
-        var regRagdollRef = new MethodReference("RegisterVitaRagdoll", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-        regRagdollRef.Parameters.Add(new ParameterDefinition(componentType));
+        var regRagdollRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterVitaRagdoll", componentType);
 
-        var regDebrisArrayRef = new MethodReference("RegisterVitaDebrisObjects", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-        regDebrisArrayRef.Parameters.Add(new ParameterDefinition(new ArrayType(gameObjectType)));
+        var regDebrisArrayRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterVitaDebrisObjects", new ArrayType(gameObjectType));
 
-        var regDebrisRootRef = new MethodReference("RegisterVitaDebrisRoot", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-        regDebrisRootRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+        var regDebrisRootRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterVitaDebrisRoot", gameObjectType);
 
         // 10a. Downgrade debris/ragdoll CCD on Vita via SetDebrisCollisionMode()
         var ccdTargets = new[]
@@ -2185,7 +2030,7 @@ static class VitaScriptOpt
                 errors.Add("VitaScriptOpt: missing " + target.Type + "." + target.Method + "()");
                 continue;
             }
-            if (HasCallTo(md, ScriptOptCompatType, "SetDebrisCollisionMode"))
+            if (VitaIl.HasCallTo(md, ScriptOptCompatType, "SetDebrisCollisionMode"))
                 continue;
 
             int methodHits = 0;
@@ -2235,7 +2080,7 @@ static class VitaScriptOpt
                 errors.Add("VitaScriptOpt: missing " + target.Type + "." + target.Method + "()");
                 continue;
             }
-            if (HasCallTo(md, ScriptOptCompatType, "RegisterVitaRagdoll"))
+            if (VitaIl.HasCallTo(md, ScriptOptCompatType, "RegisterVitaRagdoll"))
                 continue;
 
             Instruction lastRet = md.Body.Instructions[md.Body.Instructions.Count - 1];
@@ -2265,14 +2110,12 @@ static class VitaScriptOpt
 
         // 10c. Register shattered body-part shards (BodyPartMeshCutter.AddForceToSlices(GameObject[]))
         TypeDefinition bpmc = module.GetType("BodyPartMeshCutter");
-        MethodDefinition addForceToSlices = bpmc != null
-            ? bpmc.Methods.SingleOrDefault(m => m.Name == "AddForceToSlices" && m.HasBody && m.Parameters.Count == 1)
-            : null;
+        MethodDefinition addForceToSlices = VitaIl.Method(bpmc, "AddForceToSlices", 1);
         if (addForceToSlices == null)
         {
             errors.Add("VitaScriptOpt: missing BodyPartMeshCutter.AddForceToSlices()");
         }
-        else if (!HasCallTo(addForceToSlices, ScriptOptCompatType, "RegisterVitaDebrisObjects"))
+        else if (!VitaIl.HasCallTo(addForceToSlices, ScriptOptCompatType, "RegisterVitaDebrisObjects"))
         {
             Instruction lastRet = addForceToSlices.Body.Instructions[addForceToSlices.Body.Instructions.Count - 1];
             if (lastRet.OpCode != OpCodes.Ret)
@@ -2303,14 +2146,12 @@ static class VitaScriptOpt
 
         // 10e. Register CustomEnemyHead.Shatter() return list (List<GameObject>)
         TypeDefinition customHead = module.GetType("CustomEnemyHead");
-        MethodDefinition headShatter = customHead != null
-            ? customHead.Methods.SingleOrDefault(m => m.Name == "Shatter" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition headShatter = VitaIl.Method(customHead, "Shatter", 0);
         if (headShatter == null)
         {
             errors.Add("VitaScriptOpt: missing CustomEnemyHead.Shatter()");
         }
-        else if (!HasCallTo(headShatter, ScriptOptCompatType, "RegisterVitaDebrisList"))
+        else if (!VitaIl.HasCallTo(headShatter, ScriptOptCompatType, "RegisterVitaDebrisList"))
         {
             Instruction lastRet = headShatter.Body.Instructions[headShatter.Body.Instructions.Count - 1];
             if (lastRet.OpCode != OpCodes.Ret || headShatter.ReturnType.MetadataType == MetadataType.Void)
@@ -2319,8 +2160,7 @@ static class VitaScriptOpt
             }
             else
             {
-                var regDebrisListRef = new MethodReference("RegisterVitaDebrisList", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                regDebrisListRef.Parameters.Add(new ParameterDefinition(headShatter.ReturnType));
+                var regDebrisListRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterVitaDebrisList", headShatter.ReturnType);
 
                 Repairs.Cleanup.LongBranches(headShatter.Body);
                 ILProcessor il = headShatter.Body.GetILProcessor();
@@ -2355,7 +2195,7 @@ static class VitaScriptOpt
             {
                 if (!md.HasBody)
                     continue;
-                if (HasCallTo(md, ScriptOptCompatType, "EffectiveConstantForceDuration"))
+                if (VitaIl.HasCallTo(md, ScriptOptCompatType, "EffectiveConstantForceDuration"))
                     continue;
 
                 bool usesConstantForce = false;
@@ -2407,17 +2247,13 @@ static class VitaScriptOpt
         // 10g. Register BreakGlass shards when BreakGlass.Break() actually activates brokenGlassInstance
         //      (SetupShard runs at Awake while inactive, where PruneDebrisQueue immediately evicted them).
         TypeDefinition breakGlass = module.GetType("BreakGlass");
-        FieldDefinition brokenGlassField = breakGlass != null
-            ? breakGlass.Fields.SingleOrDefault(f => f.Name == "brokenGlassInstance")
-            : null;
-        MethodDefinition breakGlassBreak = breakGlass != null
-            ? breakGlass.Methods.SingleOrDefault(m => m.Name == "Break" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        FieldDefinition brokenGlassField = VitaIl.Field(breakGlass, "brokenGlassInstance");
+        MethodDefinition breakGlassBreak = VitaIl.Method(breakGlass, "Break", 0);
         if (breakGlass == null || brokenGlassField == null || breakGlassBreak == null)
         {
             errors.Add("VitaScriptOpt: missing BreakGlass.Break() or brokenGlassInstance field");
         }
-        else if (!HasCallTo(breakGlassBreak, ScriptOptCompatType, "RegisterVitaDebrisRoot"))
+        else if (!VitaIl.HasCallTo(breakGlassBreak, ScriptOptCompatType, "RegisterVitaDebrisRoot"))
         {
             Instruction stAlreadyBroken = null;
             foreach (Instruction ins in breakGlassBreak.Body.Instructions)
@@ -2439,11 +2275,10 @@ static class VitaScriptOpt
             {
                 Repairs.Cleanup.LongBranches(breakGlassBreak.Body);
                 ILProcessor il = breakGlassBreak.Body.GetILProcessor();
-                il.InsertBefore(stAlreadyBroken, il.Create(OpCodes.Call, enabledRef));
-                il.InsertBefore(stAlreadyBroken, il.Create(OpCodes.Brfalse, stAlreadyBroken));
-                il.InsertBefore(stAlreadyBroken, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(stAlreadyBroken, il.Create(OpCodes.Ldfld, brokenGlassField));
-                il.InsertBefore(stAlreadyBroken, il.Create(OpCodes.Call, regDebrisRootRef));
+                VitaIl.EmitBefore(il, stAlreadyBroken,
+                    il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, stAlreadyBroken),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, brokenGlassField),
+                    il.Create(OpCodes.Call, regDebrisRootRef));
 
                 changed.Add(breakGlassBreak);
                 sites++;
@@ -2453,17 +2288,13 @@ static class VitaScriptOpt
 
         // 10h. Register Shatterable shards (Shatterable.ShatterInternal())
         TypeDefinition shatterable = module.GetType("Shatterable");
-        FieldDefinition cachedFragmentsField = shatterable != null
-            ? shatterable.Fields.SingleOrDefault(f => f.Name == "cachedFragments")
-            : null;
-        MethodDefinition shatterInternal = shatterable != null
-            ? shatterable.Methods.SingleOrDefault(m => m.Name == "ShatterInternal" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        FieldDefinition cachedFragmentsField = VitaIl.Field(shatterable, "cachedFragments");
+        MethodDefinition shatterInternal = VitaIl.Method(shatterable, "ShatterInternal", 0);
         if (shatterable == null || cachedFragmentsField == null || shatterInternal == null)
         {
             errors.Add("VitaScriptOpt: missing Shatterable.ShatterInternal() or cachedFragments field");
         }
-        else if (!HasCallTo(shatterInternal, ScriptOptCompatType, "RegisterVitaDebrisRoot"))
+        else if (!VitaIl.HasCallTo(shatterInternal, ScriptOptCompatType, "RegisterVitaDebrisRoot"))
         {
             Instruction stState = null;
             foreach (Instruction ins in shatterInternal.Body.Instructions)
@@ -2484,11 +2315,10 @@ static class VitaScriptOpt
                 Repairs.Cleanup.LongBranches(shatterInternal.Body);
                 ILProcessor il = shatterInternal.Body.GetILProcessor();
                 Instruction afterSt = stState.Next;
-                il.InsertBefore(afterSt, il.Create(OpCodes.Call, enabledRef));
-                il.InsertBefore(afterSt, il.Create(OpCodes.Brfalse, afterSt));
-                il.InsertBefore(afterSt, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterSt, il.Create(OpCodes.Ldfld, cachedFragmentsField));
-                il.InsertBefore(afterSt, il.Create(OpCodes.Call, regDebrisRootRef));
+                VitaIl.EmitBefore(il, afterSt,
+                    il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, afterSt),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, cachedFragmentsField),
+                    il.Create(OpCodes.Call, regDebrisRootRef));
 
                 changed.Add(shatterInternal);
                 sites++;
@@ -2531,18 +2361,15 @@ static class VitaScriptOpt
 
         // 11a. AIEnvironment.Update(): slow-mo frame stride + per-frame probe budget on Vita.
         TypeDefinition aiEnv = module.GetType("AIEnvironment");
-        MethodDefinition aiUpdate = aiEnv != null
-            ? aiEnv.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition aiUpdate = VitaIl.Method(aiEnv, "Update", 0);
         if (aiEnv == null || aiUpdate == null)
         {
             errors.Add("VitaScriptOpt: missing AIEnvironment.Update()");
         }
-        else if (!HasCallTo(aiUpdate, ScriptOptCompatType, "ShouldSkipAIEnvironmentUpdate"))
+        else if (!VitaIl.HasCallTo(aiUpdate, ScriptOptCompatType, "ShouldSkipAIEnvironmentUpdate"))
         {
-            var skipRef = new MethodReference("ShouldSkipAIEnvironmentUpdate", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-            var probesRef = new MethodReference("EffectiveAIProbesPerFrame", module.TypeSystem.Int32, scriptOptType) { HasThis = false };
-            probesRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+            var skipRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipAIEnvironmentUpdate");
+            var probesRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Int32, "EffectiveAIProbesPerFrame", module.TypeSystem.Int32);
 
             Repairs.Cleanup.LongBranches(aiUpdate.Body);
             ILProcessor il = aiUpdate.Body.GetILProcessor();
@@ -2570,11 +2397,9 @@ static class VitaScriptOpt
                 }
 
                 Instruction first = aiUpdate.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-                il.InsertBefore(first, il.Create(OpCodes.Call, skipRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, first),
+                    il.Create(OpCodes.Call, skipRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
 
                 changed.Add(aiUpdate);
                 sites += 1 + probeLoads;
@@ -2584,18 +2409,14 @@ static class VitaScriptOpt
 
         // 11b. PiotrThis.FixedUpdate(): scale replay recording stride (3 -> 9, 6 -> 12) on Vita.
         TypeDefinition piotr = module.GetType("PiotrThis");
-        MethodDefinition piotrFixed = piotr != null
-            ? piotr.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition piotrFixed = VitaIl.Method(piotr, "FixedUpdate", 0);
         if (piotr == null || piotrFixed == null)
         {
             errors.Add("VitaScriptOpt: missing PiotrThis.FixedUpdate()");
         }
-        else if (!HasCallTo(piotrFixed, ScriptOptCompatType, "EffectivePiotrStride"))
+        else if (!VitaIl.HasCallTo(piotrFixed, ScriptOptCompatType, "EffectivePiotrStride"))
         {
-            var strideRef = new MethodReference("EffectivePiotrStride", module.TypeSystem.Int32, scriptOptType) { HasThis = false };
-            strideRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-            strideRef.Parameters.Add(new ParameterDefinition(piotr));
+            var strideRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Int32, "EffectivePiotrStride", module.TypeSystem.Int32, piotr);
 
             var counterStores = new List<Instruction>();
             foreach (Instruction ins in piotrFixed.Body.Instructions)
@@ -2619,8 +2440,7 @@ static class VitaScriptOpt
                 ILProcessor il = piotrFixed.Body.GetILProcessor();
                 foreach (Instruction st in counterStores)
                 {
-                    il.InsertBefore(st, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(st, il.Create(OpCodes.Call, strideRef));
+                    VitaIl.EmitBefore(il, st, il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, strideRef));
                     sites++;
                 }
                 changed.Add(piotrFixed);
@@ -2630,14 +2450,12 @@ static class VitaScriptOpt
 
         // 11c. StaticParticles.InstantiateParticles(): cap burst ParticleSystem maxParticles on Vita.
         TypeDefinition staticParticles = module.GetType("StaticParticles");
-        MethodDefinition instParticles = staticParticles != null
-            ? staticParticles.Methods.SingleOrDefault(m => m.Name == "InstantiateParticles" && m.HasBody && m.Parameters.Count == 4)
-            : null;
+        MethodDefinition instParticles = VitaIl.Method(staticParticles, "InstantiateParticles", 4);
         if (staticParticles == null || instParticles == null)
         {
             errors.Add("VitaScriptOpt: missing StaticParticles.InstantiateParticles()");
         }
-        else if (!HasCallTo(instParticles, ScriptOptCompatType, "CapVitaBurstParticles"))
+        else if (!VitaIl.HasCallTo(instParticles, ScriptOptCompatType, "CapVitaBurstParticles"))
         {
             Instruction lastRet = instParticles.Body.Instructions[instParticles.Body.Instructions.Count - 1];
             if (lastRet.OpCode != OpCodes.Ret || instParticles.ReturnType.MetadataType == MetadataType.Void)
@@ -2647,8 +2465,7 @@ static class VitaScriptOpt
             else
             {
                 var gameObjectType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
-                var capRef = new MethodReference("CapVitaBurstParticles", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                capRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+                var capRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "CapVitaBurstParticles", gameObjectType);
 
                 Repairs.Cleanup.LongBranches(instParticles.Body);
                 ILProcessor il = instParticles.Body.GetILProcessor();
@@ -2683,8 +2500,7 @@ static class VitaScriptOpt
         MethodReference enabledRef, List<MethodDefinition> changed, List<string> log, List<string> errors)
     {
         int sites = 0;
-        AssemblyNameReference physicsRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.PhysicsModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference physicsRef = VitaIl.FindAsm(module, "UnityEngine.PhysicsModule");
         if (physicsRef == null)
         {
             errors.Add("VitaScriptOpt: UnityEngine.PhysicsModule reference not found in PatchCombatMultiWavePerf");
@@ -2693,21 +2509,18 @@ static class VitaScriptOpt
 
         var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
         var behaviourType = new TypeReference("UnityEngine", "Behaviour", module, coreRef);
-        var setEnabledRef = new MethodReference("set_enabled", module.TypeSystem.Void, behaviourType) { HasThis = true };
-        setEnabledRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+        var setEnabledRef = VitaIl.InstRef(behaviourType, module.TypeSystem.Void, "set_enabled", module.TypeSystem.Boolean);
 
         // 12a. PejAiController.CanSeeTarget(Transform, bool): on Vita, route cache-miss body through
         //      VitaScriptOpt.FastCanSeeTarget() (checks FOV/dist first, tries blocking Physics.SphereCast
         //      before falling back to distance-clamped SphereCastNonAlloc, avoids GetComponentsInChildren).
         TypeDefinition aiCtrl = module.GetType("PejAiController");
-        MethodDefinition canSee = aiCtrl != null
-            ? aiCtrl.Methods.SingleOrDefault(m => m.Name == "CanSeeTarget" && m.HasBody && m.Parameters.Count == 2)
-            : null;
-        FieldDefinition eyesField = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "_eyes") : null;
+        MethodDefinition canSee = VitaIl.Method(aiCtrl, "CanSeeTarget", 2);
+        FieldDefinition eyesField = VitaIl.Field(aiCtrl, "_eyes");
         MethodDefinition getBodyRef = aiCtrl != null ? aiCtrl.Methods.SingleOrDefault(m => m.Name == "get_Body" && m.Parameters.Count == 0) : null;
-        FieldDefinition sightDistField = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "sightDistance") : null;
-        FieldDefinition sightAngleField = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "SightAngle") : null;
-        FieldDefinition layerMaskField = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "eyesightLayerMask") : null;
+        FieldDefinition sightDistField = VitaIl.Field(aiCtrl, "sightDistance");
+        FieldDefinition sightAngleField = VitaIl.Field(aiCtrl, "SightAngle");
+        FieldDefinition layerMaskField = VitaIl.Field(aiCtrl, "eyesightLayerMask");
         FieldDefinition cachedHitsField = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "cachedHits" && f.IsStatic) : null;
 
         if (canSee == null || eyesField == null || getBodyRef == null || sightDistField == null ||
@@ -2715,7 +2528,7 @@ static class VitaScriptOpt
         {
             errors.Add("VitaScriptOpt: missing PejAiController.CanSeeTarget or fields");
         }
-        else if (!HasCallTo(canSee, ScriptOptCompatType, "FastCanSeeTarget"))
+        else if (!VitaIl.HasCallTo(canSee, ScriptOptCompatType, "FastCanSeeTarget"))
         {
             // Find `beq` after CheckCanSeeCache (lands at cache-miss start), LayerMask.op_Implicit, and UpdateCanSeeCache call.
             Instruction cacheMissStart = null;
@@ -2748,15 +2561,7 @@ static class VitaScriptOpt
             }
             else
             {
-                var fastCanSeeRef = new MethodReference("FastCanSeeTarget", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                fastCanSeeRef.Parameters.Add(new ParameterDefinition(transformType));
-                fastCanSeeRef.Parameters.Add(new ParameterDefinition(transformType));
-                fastCanSeeRef.Parameters.Add(new ParameterDefinition(transformType));
-                fastCanSeeRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-                fastCanSeeRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                fastCanSeeRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                fastCanSeeRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                fastCanSeeRef.Parameters.Add(new ParameterDefinition(cachedHitsField.FieldType));
+                var fastCanSeeRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "FastCanSeeTarget", transformType, transformType, transformType, module.TypeSystem.Boolean, module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Int32, cachedHitsField.FieldType);
 
                 Repairs.Cleanup.LongBranches(canSee.Body);
                 ILProcessor il = canSee.Body.GetILProcessor();
@@ -2797,14 +2602,12 @@ static class VitaScriptOpt
 
         // 12b. TakedownWeapon.Update(): throttle passive AttackWithRayCast(ray, true) hover check on Vita.
         TypeDefinition takedown = module.GetType("TakedownWeapon");
-        MethodDefinition tdUpdate = takedown != null
-            ? takedown.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition tdUpdate = VitaIl.Method(takedown, "Update", 0);
         if (tdUpdate == null)
         {
             errors.Add("VitaScriptOpt: missing TakedownWeapon.Update()");
         }
-        else if (!HasCallTo(tdUpdate, ScriptOptCompatType, "ShouldSkipTakedownHoverCheck"))
+        else if (!VitaIl.HasCallTo(tdUpdate, ScriptOptCompatType, "ShouldSkipTakedownHoverCheck"))
         {
             Instruction attackCall = null;
             foreach (Instruction ins in tdUpdate.Body.Instructions)
@@ -2829,7 +2632,7 @@ static class VitaScriptOpt
             }
             else
             {
-                var skipHoverRef = new MethodReference("ShouldSkipTakedownHoverCheck", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
+                var skipHoverRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipTakedownHoverCheck");
                 Repairs.Cleanup.LongBranches(tdUpdate.Body);
                 ILProcessor il = tdUpdate.Body.GetILProcessor();
 
@@ -2851,17 +2654,13 @@ static class VitaScriptOpt
         // 12c. SimpleHDRAnim.Update() / Init(): auto-disable once time >= fadeInTime + delay + fadeOutTime
         //      (still writes final value=0f on the finishing frame; re-enabled in Init()).
         TypeDefinition simpleHdr = module.GetType("SimpleHDRAnim");
-        MethodDefinition simpleHdrUpdate = simpleHdr != null
-            ? simpleHdr.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        MethodDefinition simpleHdrInit = simpleHdr != null
-            ? simpleHdr.Methods.SingleOrDefault(m => m.Name == "Init" && m.HasBody && m.Parameters.Count == 3)
-            : null;
+        MethodDefinition simpleHdrUpdate = VitaIl.Method(simpleHdr, "Update", 0);
+        MethodDefinition simpleHdrInit = VitaIl.Method(simpleHdr, "Init", 3);
         if (simpleHdrUpdate == null || simpleHdrInit == null)
         {
             errors.Add("VitaScriptOpt: missing SimpleHDRAnim.Update() or 3-arg Init()");
         }
-        else if (!HasCallTo(simpleHdrUpdate, "UnityEngine.Behaviour", "set_enabled"))
+        else if (!VitaIl.HasCallTo(simpleHdrUpdate, "UnityEngine.Behaviour", "set_enabled"))
         {
             // Find the `bge.un` right after `ldfld fadeOutTime; add`.
             Instruction finishedBranch = null;
@@ -2889,21 +2688,20 @@ static class VitaScriptOpt
                 Instruction applyMat = (Instruction)finishedBranch.Operand;
                 Instruction disableStart = il.Create(OpCodes.Ldarg_0);
                 // Jump over disableStart on the fall-through fadeOutCurve branch.
-                il.InsertBefore(applyMat, il.Create(OpCodes.Br, applyMat));
-                il.InsertBefore(applyMat, disableStart);
-                il.InsertBefore(applyMat, il.Create(OpCodes.Ldc_I4_0));
-                il.InsertBefore(applyMat, il.Create(OpCodes.Call, setEnabledRef));
+                VitaIl.EmitBefore(il, applyMat,
+                    il.Create(OpCodes.Br, applyMat), disableStart, il.Create(OpCodes.Ldc_I4_0),
+                    il.Create(OpCodes.Call, setEnabledRef));
                 finishedBranch.Operand = disableStart;
                 changed.Add(simpleHdrUpdate);
 
-                if (!HasCallTo(simpleHdrInit, "UnityEngine.Behaviour", "set_enabled"))
+                if (!VitaIl.HasCallTo(simpleHdrInit, "UnityEngine.Behaviour", "set_enabled"))
                 {
                     Repairs.Cleanup.LongBranches(simpleHdrInit.Body);
                     ILProcessor iil = simpleHdrInit.Body.GetILProcessor();
                     Instruction first = simpleHdrInit.Body.Instructions[0];
-                    iil.InsertBefore(first, iil.Create(OpCodes.Ldarg_0));
-                    iil.InsertBefore(first, iil.Create(OpCodes.Ldc_I4_1));
-                    iil.InsertBefore(first, iil.Create(OpCodes.Call, setEnabledRef));
+                    VitaIl.EmitBefore(iil, first,
+                        iil.Create(OpCodes.Ldarg_0), iil.Create(OpCodes.Ldc_I4_1),
+                        iil.Create(OpCodes.Call, setEnabledRef));
                     changed.Add(simpleHdrInit);
                 }
 
@@ -2915,22 +2713,16 @@ static class VitaScriptOpt
         // 12d. HDRChainReaction.Update() / Init() / set_IsReady(): auto-disable once idle
         //      (selfdestructionOnOff && selfdestruct, OR !selfdestructionOnOff && IsReady && !delay).
         TypeDefinition hdrChain = module.GetType("HDRChainReaction");
-        FieldDefinition selfDestructOnOffField = hdrChain != null ? hdrChain.Fields.SingleOrDefault(f => f.Name == "selfdestructionOnOff") : null;
-        MethodDefinition hdrChainUpdate = hdrChain != null
-            ? hdrChain.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        MethodDefinition hdrChainInit = hdrChain != null
-            ? hdrChain.Methods.SingleOrDefault(m => m.Name == "Init" && m.HasBody && m.Parameters.Count == 5)
-            : null;
-        MethodDefinition hdrChainSetReady = hdrChain != null
-            ? hdrChain.Methods.SingleOrDefault(m => m.Name == "set_IsReady" && m.HasBody && m.Parameters.Count == 1)
-            : null;
+        FieldDefinition selfDestructOnOffField = VitaIl.Field(hdrChain, "selfdestructionOnOff");
+        MethodDefinition hdrChainUpdate = VitaIl.Method(hdrChain, "Update", 0);
+        MethodDefinition hdrChainInit = VitaIl.Method(hdrChain, "Init", 5);
+        MethodDefinition hdrChainSetReady = VitaIl.Method(hdrChain, "set_IsReady", 1);
         if (hdrChain == null || selfDestructOnOffField == null || hdrChainUpdate == null ||
             hdrChainInit == null || hdrChainSetReady == null)
         {
             errors.Add("VitaScriptOpt: missing HDRChainReaction methods or selfdestructionOnOff field");
         }
-        else if (!HasCallTo(hdrChainUpdate, "UnityEngine.Behaviour", "set_enabled"))
+        else if (!VitaIl.HasCallTo(hdrChainUpdate, "UnityEngine.Behaviour", "set_enabled"))
         {
             // Find:
             //   1) early ret after `ldfld selfdestruct; brfalse ...; ret`
@@ -2971,46 +2763,43 @@ static class VitaScriptOpt
                 ILProcessor il = hdrChainUpdate.Body.GetILProcessor();
 
                 // Case 1: selfdestructionOnOff && selfdestruct -> disable before ret.
-                il.InsertBefore(selfDestructRet, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(selfDestructRet, il.Create(OpCodes.Ldc_I4_0));
-                il.InsertBefore(selfDestructRet, il.Create(OpCodes.Call, setEnabledRef));
+                VitaIl.EmitBefore(il, selfDestructRet,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_0),
+                    il.Create(OpCodes.Call, setEnabledRef));
 
                 // Case 2: !selfdestructionOnOff && IsReady && !delay -> disable before final ret.
                 Instruction finalRet = (Instruction)readyDoneBranch.Operand;
                 Instruction checkDisable = il.Create(OpCodes.Ldarg_0);
-                il.InsertBefore(finalRet, il.Create(OpCodes.Br, finalRet));
-                il.InsertBefore(finalRet, checkDisable);
-                il.InsertBefore(finalRet, il.Create(OpCodes.Ldfld, selfDestructOnOffField));
-                il.InsertBefore(finalRet, il.Create(OpCodes.Brtrue, finalRet));
-                il.InsertBefore(finalRet, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(finalRet, il.Create(OpCodes.Ldc_I4_0));
-                il.InsertBefore(finalRet, il.Create(OpCodes.Call, setEnabledRef));
+                VitaIl.EmitBefore(il, finalRet,
+                    il.Create(OpCodes.Br, finalRet), checkDisable,
+                    il.Create(OpCodes.Ldfld, selfDestructOnOffField), il.Create(OpCodes.Brtrue, finalRet),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_0),
+                    il.Create(OpCodes.Call, setEnabledRef));
                 readyDoneBranch.Operand = checkDisable;
                 changed.Add(hdrChainUpdate);
 
                 // Re-enable in Init()
-                if (!HasCallTo(hdrChainInit, "UnityEngine.Behaviour", "set_enabled"))
+                if (!VitaIl.HasCallTo(hdrChainInit, "UnityEngine.Behaviour", "set_enabled"))
                 {
                     Repairs.Cleanup.LongBranches(hdrChainInit.Body);
                     ILProcessor iil = hdrChainInit.Body.GetILProcessor();
                     Instruction first = hdrChainInit.Body.Instructions[0];
-                    iil.InsertBefore(first, iil.Create(OpCodes.Ldarg_0));
-                    iil.InsertBefore(first, iil.Create(OpCodes.Ldc_I4_1));
-                    iil.InsertBefore(first, iil.Create(OpCodes.Call, setEnabledRef));
+                    VitaIl.EmitBefore(iil, first,
+                        iil.Create(OpCodes.Ldarg_0), iil.Create(OpCodes.Ldc_I4_1),
+                        iil.Create(OpCodes.Call, setEnabledRef));
                     changed.Add(hdrChainInit);
                 }
 
                 // Re-enable in set_IsReady(true)
-                if (!HasCallTo(hdrChainSetReady, "UnityEngine.Behaviour", "set_enabled"))
+                if (!VitaIl.HasCallTo(hdrChainSetReady, "UnityEngine.Behaviour", "set_enabled"))
                 {
                     Repairs.Cleanup.LongBranches(hdrChainSetReady.Body);
                     ILProcessor sil = hdrChainSetReady.Body.GetILProcessor();
                     Instruction first = hdrChainSetReady.Body.Instructions[0];
-                    sil.InsertBefore(first, sil.Create(OpCodes.Ldarg_1));
-                    sil.InsertBefore(first, sil.Create(OpCodes.Brfalse, first));
-                    sil.InsertBefore(first, sil.Create(OpCodes.Ldarg_0));
-                    sil.InsertBefore(first, sil.Create(OpCodes.Ldc_I4_1));
-                    sil.InsertBefore(first, sil.Create(OpCodes.Call, setEnabledRef));
+                    VitaIl.EmitBefore(sil, first,
+                        sil.Create(OpCodes.Ldarg_1), sil.Create(OpCodes.Brfalse, first),
+                        sil.Create(OpCodes.Ldarg_0), sil.Create(OpCodes.Ldc_I4_1),
+                        sil.Create(OpCodes.Call, setEnabledRef));
                     changed.Add(hdrChainSetReady);
                 }
 
@@ -3021,15 +2810,13 @@ static class VitaScriptOpt
 
         // 12e. AnimHDRPhase.Update(): guard curve/matrix/material work with ShouldSkipAnimHDRPhaseUpdate().
         TypeDefinition animHdr = module.GetType("AnimHDRPhase");
-        FieldDefinition durationField = animHdr != null ? animHdr.Fields.SingleOrDefault(f => f.Name == "Duration") : null;
-        MethodDefinition animHdrUpdate = animHdr != null
-            ? animHdr.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        FieldDefinition durationField = VitaIl.Field(animHdr, "Duration");
+        MethodDefinition animHdrUpdate = VitaIl.Method(animHdr, "Update", 0);
         if (animHdr == null || durationField == null || animHdrUpdate == null)
         {
             errors.Add("VitaScriptOpt: missing AnimHDRPhase.Update() or Duration field");
         }
-        else if (!HasCallTo(animHdrUpdate, ScriptOptCompatType, "ShouldSkipAnimHDRPhaseUpdate"))
+        else if (!VitaIl.HasCallTo(animHdrUpdate, ScriptOptCompatType, "ShouldSkipAnimHDRPhaseUpdate"))
         {
             Instruction getScaleCall = null;
             foreach (Instruction ins in animHdrUpdate.Body.Instructions)
@@ -3048,10 +2835,7 @@ static class VitaScriptOpt
             }
             else
             {
-                var skipHdrRef = new MethodReference("ShouldSkipAnimHDRPhaseUpdate", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                skipHdrRef.Parameters.Add(new ParameterDefinition(animHdr));
-                skipHdrRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                skipHdrRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                var skipHdrRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipAnimHDRPhaseUpdate", animHdr, module.TypeSystem.Single, module.TypeSystem.Single);
 
                 Repairs.Cleanup.LongBranches(animHdrUpdate.Body);
                 ILProcessor il = animHdrUpdate.Body.GetILProcessor();
@@ -3078,30 +2862,22 @@ static class VitaScriptOpt
 
         // 12g. PejAiManager.UpdateEnemiesLODs(): replace O(N^2) FindClosestEnemies loop with single-pass UpdateEnemiesLODsFast().
         TypeDefinition aiMgr = module.GetType("PejAiManager");
-        FieldDefinition controllersField = aiMgr != null ? aiMgr.Fields.SingleOrDefault(f => f.Name == "controllers") : null;
-        FieldDefinition playerField = aiMgr != null ? aiMgr.Fields.SingleOrDefault(f => f.Name == "player") : null;
-        MethodDefinition updateLods = aiMgr != null
-            ? aiMgr.Methods.SingleOrDefault(m => m.Name == "UpdateEnemiesLODs" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        FieldDefinition controllersField = VitaIl.Field(aiMgr, "controllers");
+        FieldDefinition playerField = VitaIl.Field(aiMgr, "player");
+        MethodDefinition updateLods = VitaIl.Method(aiMgr, "UpdateEnemiesLODs", 0);
         if (aiMgr == null || controllersField == null || playerField == null || updateLods == null)
         {
             errors.Add("VitaScriptOpt: missing PejAiManager.UpdateEnemiesLODs() or fields");
         }
-        else if (!HasCallTo(updateLods, ScriptOptCompatType, "UpdateEnemiesLODsFast"))
+        else if (!VitaIl.HasCallTo(updateLods, ScriptOptCompatType, "UpdateEnemiesLODsFast"))
         {
-            var fastLodRef = new MethodReference("UpdateEnemiesLODsFast", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-            fastLodRef.Parameters.Add(new ParameterDefinition(controllersField.FieldType));
-            fastLodRef.Parameters.Add(new ParameterDefinition(playerField.FieldType));
+            var fastLodRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "UpdateEnemiesLODsFast", controllersField.FieldType, playerField.FieldType);
 
             Repairs.Cleanup.LongBranches(updateLods.Body);
             ILProcessor il = updateLods.Body.GetILProcessor();
             Instruction first = updateLods.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, controllersField));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, playerField));
-            il.InsertBefore(first, il.Create(OpCodes.Call, fastLodRef));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitThisFields(il, first, controllersField, playerField);
+            VitaIl.EmitBefore(il, first, il.Create(OpCodes.Call, fastLodRef), il.Create(OpCodes.Ret));
             changed.Add(updateLods);
             sites++;
             log.Add("VitaScriptOpt: replaced PejAiManager.UpdateEnemiesLODs() O(N^2) loop with UpdateEnemiesLODsFast()");
@@ -3125,46 +2901,28 @@ static class VitaScriptOpt
 
         // 13a. SHGUI.Update() idle early-return on Vita when views & queue are empty and buffer is clean.
         TypeDefinition shgui = module.GetType("SHGUI");
-        MethodDefinition shguiUpdate = shgui != null
-            ? shgui.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fScripts = shgui != null ? shgui.Fields.SingleOrDefault(f => f.Name == "scriptsLoaded") : null;
-        FieldDefinition fWaiter = shgui != null ? shgui.Fields.SingleOrDefault(f => f.Name == "waiter") : null;
-        FieldDefinition fViewOld = shgui != null ? shgui.Fields.SingleOrDefault(f => f.Name == "viewCountOld") : null;
-        FieldDefinition fAnyVis = shgui != null ? shgui.Fields.SingleOrDefault(f => f.Name == "anyVisible") : null;
-        FieldDefinition fAnyPrev = shgui != null ? shgui.Fields.SingleOrDefault(f => f.Name == "anyVisiblePreviousFrame") : null;
+        MethodDefinition shguiUpdate = VitaIl.Method(shgui, "Update", 0);
+        FieldDefinition fScripts = VitaIl.Field(shgui, "scriptsLoaded");
+        FieldDefinition fWaiter = VitaIl.Field(shgui, "waiter");
+        FieldDefinition fViewOld = VitaIl.Field(shgui, "viewCountOld");
+        FieldDefinition fAnyVis = VitaIl.Field(shgui, "anyVisible");
+        FieldDefinition fAnyPrev = VitaIl.Field(shgui, "anyVisiblePreviousFrame");
         if (shguiUpdate == null || fScripts == null || fWaiter == null || fViewOld == null ||
             fAnyVis == null || fAnyPrev == null)
         {
             errors.Add("VitaScriptOpt: missing SHGUI.Update() or idle-check fields");
         }
-        else if (!HasCallTo(shguiUpdate, PostFXCompatType, "ShouldSkipIdleSHGUIUpdate"))
+        else if (!VitaIl.HasCallTo(shguiUpdate, PostFXCompatType, "ShouldSkipIdleSHGUIUpdate"))
         {
-            var skipIdleRef = new MethodReference("ShouldSkipIdleSHGUIUpdate", module.TypeSystem.Boolean, postFxType) { HasThis = false };
-            skipIdleRef.Parameters.Add(new ParameterDefinition(shgui));
-            skipIdleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-            skipIdleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-            skipIdleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-            skipIdleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-            skipIdleRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+            var skipIdleRef = VitaIl.StaticRef(postFxType, module.TypeSystem.Boolean, "ShouldSkipIdleSHGUIUpdate", shgui, module.TypeSystem.Int32, module.TypeSystem.Int32, module.TypeSystem.Int32, module.TypeSystem.Boolean, module.TypeSystem.Boolean);
 
             Repairs.Cleanup.LongBranches(shguiUpdate.Body);
             ILProcessor il = shguiUpdate.Body.GetILProcessor();
             Instruction first = shguiUpdate.Body.Instructions[0];
             il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fScripts));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fWaiter));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fViewOld));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAnyVis));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAnyPrev));
-            il.InsertBefore(first, il.Create(OpCodes.Call, skipIdleRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitThisFields(il, first, fScripts, fWaiter, fViewOld, fAnyVis, fAnyPrev);
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Call, skipIdleRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
             changed.Add(shguiUpdate);
             sites++;
             log.Add("VitaScriptOpt: added Vita idle early-return to SHGUI.Update()");
@@ -3175,20 +2933,18 @@ static class VitaScriptOpt
         TypeDefinition appHs = module.GetType("AppHotswitch");
         if (appHs != null)
         {
-            var notifyBusyRef = new MethodReference("NotifyAppHotswitchBusy", module.TypeSystem.Void, postFxType) { HasThis = false };
-            notifyBusyRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            var notifyBusyRef = VitaIl.StaticRef(postFxType, module.TypeSystem.Void, "NotifyAppHotswitchBusy", module.TypeSystem.Single);
             string[] busyMethods = { "TextInScramble", "CacheteInOutWithText" };
             foreach (string bm in busyMethods)
             {
                 MethodDefinition m = appHs.Methods.SingleOrDefault(
                     x => x.Name == bm && x.HasBody && x.Parameters.Count == 2 &&
                          x.Parameters[1].ParameterType.MetadataType == MetadataType.Single);
-                if (m != null && !HasCallTo(m, postFxType.FullName, "NotifyAppHotswitchBusy"))
+                if (m != null && !VitaIl.HasCallTo(m, postFxType.FullName, "NotifyAppHotswitchBusy"))
                 {
                     ILProcessor il = m.Body.GetILProcessor();
                     Instruction first = m.Body.Instructions[0];
-                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
-                    il.InsertBefore(first, il.Create(OpCodes.Call, notifyBusyRef));
+                    VitaIl.EmitBefore(il, first, il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Call, notifyBusyRef));
                     changed.Add(m);
                     sites++;
                 }
@@ -3198,22 +2954,20 @@ static class VitaScriptOpt
         // 13b. ObjectSinner.Update(): route animated props through FastObjectSinnerUpdate() on Vita
         //      (caches dt per frame, skips zero-amplitude axes, disables static props, staggers in slow-mo).
         TypeDefinition sinner = module.GetType("ObjectSinner");
-        MethodDefinition sinnerUpdate = sinner != null
-            ? sinner.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fTimeElapsed = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "timeElapsed") : null;
-        FieldDefinition fStartX = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startX") : null;
-        FieldDefinition fStartY = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startY") : null;
-        FieldDefinition fStartZ = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startZ") : null;
-        FieldDefinition fStartRotX = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotX") : null;
-        FieldDefinition fStartRotY = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotY") : null;
-        FieldDefinition fStartRotZ = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotZ") : null;
+        MethodDefinition sinnerUpdate = VitaIl.Method(sinner, "Update", 0);
+        FieldDefinition fTimeElapsed = VitaIl.Field(sinner, "timeElapsed");
+        FieldDefinition fStartX = VitaIl.Field(sinner, "startX");
+        FieldDefinition fStartY = VitaIl.Field(sinner, "startY");
+        FieldDefinition fStartZ = VitaIl.Field(sinner, "startZ");
+        FieldDefinition fStartRotX = VitaIl.Field(sinner, "startRotX");
+        FieldDefinition fStartRotY = VitaIl.Field(sinner, "startRotY");
+        FieldDefinition fStartRotZ = VitaIl.Field(sinner, "startRotZ");
         if (sinnerUpdate == null || fTimeElapsed == null || fStartX == null || fStartY == null || fStartZ == null ||
             fStartRotX == null || fStartRotY == null || fStartRotZ == null)
         {
             errors.Add("VitaScriptOpt: missing ObjectSinner.Update() or fields");
         }
-        else if (!HasCallTo(sinnerUpdate, ScriptOptCompatType, "FastObjectSinnerUpdate"))
+        else if (!VitaIl.HasCallTo(sinnerUpdate, ScriptOptCompatType, "FastObjectSinnerUpdate"))
         {
             Instruction afterAnimateGuard = null;
             foreach (Instruction ins in sinnerUpdate.Body.Instructions)
@@ -3234,37 +2988,17 @@ static class VitaScriptOpt
             }
             else
             {
-                var fastSinnerRef = new MethodReference("FastObjectSinnerUpdate", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                fastSinnerRef.Parameters.Add(new ParameterDefinition(sinner));
-                fastSinnerRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Single)));
-                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                fastSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                var fastSinnerRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "FastObjectSinnerUpdate", sinner, new ByReferenceType(module.TypeSystem.Single), module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Single);
 
                 Repairs.Cleanup.LongBranches(sinnerUpdate.Body);
                 ILProcessor il = sinnerUpdate.Body.GetILProcessor();
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Call, enabledRef));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Brfalse, afterAnimateGuard));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldflda, fTimeElapsed));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartX));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartY));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartZ));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartRotX));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartRotY));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ldfld, fStartRotZ));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Call, fastSinnerRef));
-                il.InsertBefore(afterAnimateGuard, il.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(il, afterAnimateGuard,
+                    il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, afterAnimateGuard),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldflda, fTimeElapsed));
+                VitaIl.EmitThisFields(il, afterAnimateGuard, fStartX, fStartY, fStartZ, fStartRotX, fStartRotY, fStartRotZ);
+                VitaIl.EmitBefore(il, afterAnimateGuard,
+                    il.Create(OpCodes.Call, fastSinnerRef), il.Create(OpCodes.Ret));
                 changed.Add(sinnerUpdate);
                 sites++;
                 log.Add("VitaScriptOpt: added Vita FastObjectSinnerUpdate() path to ObjectSinner.Update()");
@@ -3273,16 +3007,14 @@ static class VitaScriptOpt
 
         // 13c. TeleportPower.Update(): skip GetEnemy() raycast on cooldown and throttle passive hover on Vita.
         TypeDefinition tp = module.GetType("TeleportPower");
-        MethodDefinition tpUpdate = tp != null
-            ? tp.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fForceHs = tp != null ? tp.Fields.SingleOrDefault(f => f.Name == "forceHotswitch") : null;
-        FieldDefinition fAimServer = tp != null ? tp.Fields.SingleOrDefault(f => f.Name == "aimingAtServer") : null;
+        MethodDefinition tpUpdate = VitaIl.Method(tp, "Update", 0);
+        FieldDefinition fForceHs = VitaIl.Field(tp, "forceHotswitch");
+        FieldDefinition fAimServer = VitaIl.Field(tp, "aimingAtServer");
         if (tp == null || tpUpdate == null || fForceHs == null || fAimServer == null)
         {
             errors.Add("VitaScriptOpt: missing TeleportPower.Update() or fields");
         }
-        else if (!HasCallTo(tpUpdate, ScriptOptCompatType, "TryReuseTeleportEnemy"))
+        else if (!VitaIl.HasCallTo(tpUpdate, ScriptOptCompatType, "TryReuseTeleportEnemy"))
         {
             Instruction getEnemyCall = null;
             foreach (Instruction ins in tpUpdate.Body.Instructions)
@@ -3319,39 +3051,24 @@ static class VitaScriptOpt
                 var vec3Type = new TypeReference("UnityEngine", "Vector3", module, coreRef) { IsValueType = true };
                 var goType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
 
-                var tryReuseRef = new MethodReference("TryReuseTeleportEnemy", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                tryReuseRef.Parameters.Add(new ParameterDefinition(tp));
-                tryReuseRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-                tryReuseRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
-                tryReuseRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(vec3Type)));
-                tryReuseRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(goType)));
+                var tryReuseRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "TryReuseTeleportEnemy", tp, module.TypeSystem.Boolean, new ByReferenceType(module.TypeSystem.Boolean), new ByReferenceType(vec3Type), new ByReferenceType(goType));
 
-                var recordRef = new MethodReference("RecordTeleportEnemy", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                recordRef.Parameters.Add(new ParameterDefinition(tp));
-                recordRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-                recordRef.Parameters.Add(new ParameterDefinition(goType));
-                recordRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                var recordRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RecordTeleportEnemy", tp, module.TypeSystem.Boolean, goType, vec3Type);
 
                 Repairs.Cleanup.LongBranches(tpUpdate.Body);
                 ILProcessor il = tpUpdate.Body.GetILProcessor();
                 Instruction afterStore = stEnemy.Next;
 
-                il.InsertBefore(ldThis, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(ldThis, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(ldThis, il.Create(OpCodes.Ldfld, fForceHs));
-                il.InsertBefore(ldThis, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(ldThis, il.Create(OpCodes.Ldflda, fAimServer));
-                il.InsertBefore(ldThis, il.Create(OpCodes.Ldloca, hitPosVar));
-                il.InsertBefore(ldThis, il.Create(OpCodes.Ldloca, enemyVar));
-                il.InsertBefore(ldThis, il.Create(OpCodes.Call, tryReuseRef));
-                il.InsertBefore(ldThis, il.Create(OpCodes.Brtrue, afterStore));
+                VitaIl.EmitBefore(il, ldThis,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fForceHs),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fAimServer),
+                    il.Create(OpCodes.Ldloca, hitPosVar), il.Create(OpCodes.Ldloca, enemyVar),
+                    il.Create(OpCodes.Call, tryReuseRef), il.Create(OpCodes.Brtrue, afterStore));
 
-                il.InsertBefore(afterStore, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterStore, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterStore, il.Create(OpCodes.Ldfld, fAimServer));
-                il.InsertBefore(afterStore, il.Create(OpCodes.Ldloc, enemyVar));
-                il.InsertBefore(afterStore, il.Create(OpCodes.Ldloc, hitPosVar));
-                il.InsertBefore(afterStore, il.Create(OpCodes.Call, recordRef));
+                VitaIl.EmitBefore(il, afterStore,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fAimServer),
+                    il.Create(OpCodes.Ldloc, enemyVar), il.Create(OpCodes.Ldloc, hitPosVar),
+                    il.Create(OpCodes.Call, recordRef));
 
                 changed.Add(tpUpdate);
                 sites++;
@@ -3381,9 +3098,7 @@ static class VitaScriptOpt
         // 14a. PejAiController.CanSeePlayer(): bypass dead Player.position + NavMesh.SamplePosition(15f)
         //      whose return values are all discarded (popped) before calling CanSeeTarget(Player, false).
         TypeDefinition aiCtrl = module.GetType("PejAiController");
-        MethodDefinition canSeePlayer = aiCtrl != null
-            ? aiCtrl.Methods.SingleOrDefault(m => m.Name == "CanSeePlayer" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition canSeePlayer = VitaIl.Method(aiCtrl, "CanSeePlayer", 0);
         if (canSeePlayer == null)
         {
             errors.Add("VitaScriptOpt: missing PejAiController.CanSeePlayer()");
@@ -3423,33 +3138,24 @@ static class VitaScriptOpt
         // 14b. PejAiController.GetNearestGunPickup(out float, WeaponPickupMask):
         //      route through VitaScriptOpt.FastGetNearestGunPickup() (reused NavMeshPath, GetCornersNonAlloc,
         //      triangle-inequality early-out, and Vita per-enemy pickup scan cache).
-        MethodDefinition getNearestGun = aiCtrl != null
-            ? aiCtrl.Methods.SingleOrDefault(m => m.Name == "GetNearestGunPickup" && m.HasBody && m.Parameters.Count == 2)
-            : null;
-        FieldDefinition agentField = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "_agent") : null;
+        MethodDefinition getNearestGun = VitaIl.Method(aiCtrl, "GetNearestGunPickup", 2);
+        FieldDefinition agentField = VitaIl.Field(aiCtrl, "_agent");
         if (getNearestGun == null || agentField == null)
         {
             errors.Add("VitaScriptOpt: missing PejAiController.GetNearestGunPickup(out float, WeaponPickupMask) or _agent");
         }
-        else if (!HasCallTo(getNearestGun, ScriptOptCompatType, "FastGetNearestGunPickup"))
+        else if (!VitaIl.HasCallTo(getNearestGun, ScriptOptCompatType, "FastGetNearestGunPickup"))
         {
             var gameObjectType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
-            var fastPickupRef = new MethodReference("FastGetNearestGunPickup", gameObjectType, scriptOptType) { HasThis = false };
-            fastPickupRef.Parameters.Add(new ParameterDefinition(aiCtrl));
-            fastPickupRef.Parameters.Add(new ParameterDefinition(agentField.FieldType));
-            fastPickupRef.Parameters.Add(new ParameterDefinition(getNearestGun.Parameters[0].ParameterType));
-            fastPickupRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+            var fastPickupRef = VitaIl.StaticRef(scriptOptType, gameObjectType, "FastGetNearestGunPickup", aiCtrl, agentField.FieldType, getNearestGun.Parameters[0].ParameterType, module.TypeSystem.Int32);
 
             Repairs.Cleanup.LongBranches(getNearestGun.Body);
             ILProcessor il = getNearestGun.Body.GetILProcessor();
             Instruction first = getNearestGun.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, agentField));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
-            il.InsertBefore(first, il.Create(OpCodes.Call, fastPickupRef));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, agentField),
+                il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Call, fastPickupRef),
+                il.Create(OpCodes.Ret));
             changed.Add(getNearestGun);
             sites++;
             log.Add("VitaScriptOpt: routed PejAiController.GetNearestGunPickup() through FastGetNearestGunPickup()");
@@ -3457,9 +3163,7 @@ static class VitaScriptOpt
 
         // 14c. PejAiAnimator.LateUpdate(): skip zero-weight meleeWeaponIK.Update() when meleeWeaponLayerWeight <= 0f.
         TypeDefinition aiAnim = module.GetType("PejAiAnimator");
-        MethodDefinition animLate = aiAnim != null
-            ? aiAnim.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition animLate = VitaIl.Method(aiAnim, "LateUpdate", 0);
         if (animLate == null)
         {
             errors.Add("VitaScriptOpt: missing PejAiAnimator.LateUpdate()");
@@ -3509,29 +3213,24 @@ static class VitaScriptOpt
 
         // 14e. PejAiLookAtController.UpdateIK(): cull distant/behind-camera head look-at AimIK on Vita.
         TypeDefinition lookAtCtrl = module.GetType("PejAiLookAtController");
-        MethodDefinition lookAtUpdate = lookAtCtrl != null
-            ? lookAtCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateIK" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition lookAtUpdate = VitaIl.Method(lookAtCtrl, "UpdateIK", 0);
         if (lookAtUpdate == null)
         {
             errors.Add("VitaScriptOpt: missing PejAiLookAtController.UpdateIK()");
         }
-        else if (!HasCallTo(lookAtUpdate, ScriptOptCompatType, "ShouldSkipLookAtIK"))
+        else if (!VitaIl.HasCallTo(lookAtUpdate, ScriptOptCompatType, "ShouldSkipLookAtIK"))
         {
             var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
             var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
-            var getTransformRef = new MethodReference("get_transform", transformType, componentType) { HasThis = true };
-            var skipLookAtRef = new MethodReference("ShouldSkipLookAtIK", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-            skipLookAtRef.Parameters.Add(new ParameterDefinition(transformType));
+            var getTransformRef = VitaIl.InstRef(componentType, transformType, "get_transform");
+            var skipLookAtRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipLookAtIK", transformType);
 
             Repairs.Cleanup.LongBranches(lookAtUpdate.Body);
             ILProcessor il = lookAtUpdate.Body.GetILProcessor();
             Instruction first = lookAtUpdate.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Call, getTransformRef));
-            il.InsertBefore(first, il.Create(OpCodes.Call, skipLookAtRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, getTransformRef),
+                il.Create(OpCodes.Call, skipLookAtRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
             changed.Add(lookAtUpdate);
             sites++;
             log.Add("VitaScriptOpt: added Vita offscreen/distance cull to PejAiLookAtController.UpdateIK()");
@@ -3539,31 +3238,23 @@ static class VitaScriptOpt
 
         // 14f. SHReplays.SHTimeline.RecordFrame(PiotrThis): fast single-read transform recording path.
         TypeDefinition shTimeline = module.GetType("SHReplays.SHTimeline");
-        MethodDefinition tlRecord = shTimeline != null
-            ? shTimeline.Methods.SingleOrDefault(m => m.Name == "RecordFrame" && m.HasBody && m.Parameters.Count == 1)
-            : null;
-        FieldDefinition fPrevTime = shTimeline != null ? shTimeline.Fields.SingleOrDefault(f => f.Name == "prevTime") : null;
+        MethodDefinition tlRecord = VitaIl.Method(shTimeline, "RecordFrame", 1);
+        FieldDefinition fPrevTime = VitaIl.Field(shTimeline, "prevTime");
         if (tlRecord == null || fPrevTime == null)
         {
             errors.Add("VitaScriptOpt: missing SHReplays.SHTimeline.RecordFrame(PiotrThis) or prevTime");
         }
-        else if (!HasCallTo(tlRecord, ScriptOptCompatType, "TryFastRecordTransformTimeline"))
+        else if (!VitaIl.HasCallTo(tlRecord, ScriptOptCompatType, "TryFastRecordTransformTimeline"))
         {
-            var fastRecRef = new MethodReference("TryFastRecordTransformTimeline", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-            fastRecRef.Parameters.Add(new ParameterDefinition(shTimeline));
-            fastRecRef.Parameters.Add(new ParameterDefinition(tlRecord.Parameters[0].ParameterType));
-            fastRecRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Single)));
+            var fastRecRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "TryFastRecordTransformTimeline", shTimeline, tlRecord.Parameters[0].ParameterType, new ByReferenceType(module.TypeSystem.Single));
 
             Repairs.Cleanup.LongBranches(tlRecord.Body);
             ILProcessor il = tlRecord.Body.GetILProcessor();
             Instruction first = tlRecord.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldflda, fPrevTime));
-            il.InsertBefore(first, il.Create(OpCodes.Call, fastRecRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldflda, fPrevTime), il.Create(OpCodes.Call, fastRecRef),
+                il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
             changed.Add(tlRecord);
             sites++;
             log.Add("VitaScriptOpt: added single-read transform fast path to SHReplays.SHTimeline.RecordFrame()");
@@ -3590,83 +3281,53 @@ static class VitaScriptOpt
     {
         int sites = 0;
 
-        AssemblyNameReference physicsRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.PhysicsModule", StringComparison.OrdinalIgnoreCase));
-        AssemblyNameReference animRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.AnimationModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference physicsRef = VitaIl.FindAsm(module, "UnityEngine.PhysicsModule");
+        AssemblyNameReference animRef = VitaIl.FindAsm(module, "UnityEngine.AnimationModule");
 
         var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
         var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
         var gameObjectType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
         var vec3Type = new TypeReference("UnityEngine", "Vector3", module, coreRef) { IsValueType = true };
         var layerMaskType = new TypeReference("UnityEngine", "LayerMask", module, coreRef) { IsValueType = true };
-        var getTransformRef = new MethodReference("get_transform", transformType, componentType) { HasThis = true };
-        var layerMaskToIntRef = new MethodReference("op_Implicit", module.TypeSystem.Int32, layerMaskType) { HasThis = false };
-        layerMaskToIntRef.Parameters.Add(new ParameterDefinition(layerMaskType));
+        var getTransformRef = VitaIl.InstRef(componentType, transformType, "get_transform");
+        var layerMaskToIntRef = VitaIl.StaticRef(layerMaskType, module.TypeSystem.Int32, "op_Implicit", layerMaskType);
 
         // 15a. Centralized ObjectSinner on Vita: register & disable in Start(), activate in Play().
         TypeDefinition sinner = module.GetType("ObjectSinner");
-        MethodDefinition sinnerStart = sinner != null
-            ? sinner.Methods.SingleOrDefault(m => m.Name == "Start" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        MethodDefinition sinnerPlay = sinner != null
-            ? sinner.Methods.SingleOrDefault(m => m.Name == "Play" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fAnimate = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "animate") : null;
-        FieldDefinition fStartX = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startX") : null;
-        FieldDefinition fStartY = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startY") : null;
-        FieldDefinition fStartZ = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startZ") : null;
-        FieldDefinition fStartRotX = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotX") : null;
-        FieldDefinition fStartRotY = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotY") : null;
-        FieldDefinition fStartRotZ = sinner != null ? sinner.Fields.SingleOrDefault(f => f.Name == "startRotZ") : null;
+        MethodDefinition sinnerStart = VitaIl.Method(sinner, "Start", 0);
+        MethodDefinition sinnerPlay = VitaIl.Method(sinner, "Play", 0);
+        FieldDefinition fAnimate = VitaIl.Field(sinner, "animate");
+        FieldDefinition fStartX = VitaIl.Field(sinner, "startX");
+        FieldDefinition fStartY = VitaIl.Field(sinner, "startY");
+        FieldDefinition fStartZ = VitaIl.Field(sinner, "startZ");
+        FieldDefinition fStartRotX = VitaIl.Field(sinner, "startRotX");
+        FieldDefinition fStartRotY = VitaIl.Field(sinner, "startRotY");
+        FieldDefinition fStartRotZ = VitaIl.Field(sinner, "startRotZ");
         if (sinnerStart == null || sinnerPlay == null || fAnimate == null ||
             fStartX == null || fStartY == null || fStartZ == null ||
             fStartRotX == null || fStartRotY == null || fStartRotZ == null)
         {
             errors.Add("VitaScriptOpt: missing ObjectSinner.Start()/Play() or fields");
         }
-        else if (!HasCallTo(sinnerStart, ScriptOptCompatType, "RegisterObjectSinner"))
+        else if (!VitaIl.HasCallTo(sinnerStart, ScriptOptCompatType, "RegisterObjectSinner"))
         {
-            var regSinnerRef = new MethodReference("RegisterObjectSinner", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-            regSinnerRef.Parameters.Add(new ParameterDefinition(sinner));
-            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-            regSinnerRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            var regSinnerRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterObjectSinner", sinner, module.TypeSystem.Boolean, module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Single);
 
             Repairs.Cleanup.LongBranches(sinnerStart.Body);
             ILProcessor sil = sinnerStart.Body.GetILProcessor();
             Instruction retIns = sinnerStart.Body.Instructions[sinnerStart.Body.Instructions.Count - 1];
             sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fAnimate));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartX));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartY));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartZ));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartRotX));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartRotY));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldarg_0));
-            sil.InsertBefore(retIns, sil.Create(OpCodes.Ldfld, fStartRotZ));
+            VitaIl.EmitThisFields(sil, retIns, fAnimate, fStartX, fStartY, fStartZ, fStartRotX, fStartRotY, fStartRotZ);
             sil.InsertBefore(retIns, sil.Create(OpCodes.Call, regSinnerRef));
             changed.Add(sinnerStart);
 
-            if (!HasCallTo(sinnerPlay, ScriptOptCompatType, "ActivateObjectSinner"))
+            if (!VitaIl.HasCallTo(sinnerPlay, ScriptOptCompatType, "ActivateObjectSinner"))
             {
-                var actSinnerRef = new MethodReference("ActivateObjectSinner", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                actSinnerRef.Parameters.Add(new ParameterDefinition(sinner));
+                var actSinnerRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "ActivateObjectSinner", sinner);
                 Repairs.Cleanup.LongBranches(sinnerPlay.Body);
                 ILProcessor pil = sinnerPlay.Body.GetILProcessor();
                 Instruction playRet = sinnerPlay.Body.Instructions[sinnerPlay.Body.Instructions.Count - 1];
-                pil.InsertBefore(playRet, pil.Create(OpCodes.Ldarg_0));
-                pil.InsertBefore(playRet, pil.Create(OpCodes.Call, actSinnerRef));
+                VitaIl.EmitBefore(pil, playRet, pil.Create(OpCodes.Ldarg_0), pil.Create(OpCodes.Call, actSinnerRef));
                 changed.Add(sinnerPlay);
             }
 
@@ -3676,10 +3337,8 @@ static class VitaScriptOpt
 
         // 15b. PiotrThis.FixedUpdate(): skip no-op EnemySlave (mode == 9) immediately.
         TypeDefinition piotr = module.GetType("PiotrThis");
-        MethodDefinition piotrFixed = piotr != null
-            ? piotr.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fPiotrMode = piotr != null ? piotr.Fields.SingleOrDefault(f => f.Name == "mode") : null;
+        MethodDefinition piotrFixed = VitaIl.Method(piotr, "FixedUpdate", 0);
+        FieldDefinition fPiotrMode = VitaIl.Field(piotr, "mode");
         if (piotrFixed != null && fPiotrMode != null)
         {
             Instruction autoBranch = null;
@@ -3707,10 +3366,9 @@ static class VitaScriptOpt
                     ILProcessor il = piotrFixed.Body.GetILProcessor();
                     Instruction afterAuto = autoBranch.Next;
                     Instruction retTarget = (Instruction)autoBranch.Operand;
-                    il.InsertBefore(afterAuto, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(afterAuto, il.Create(OpCodes.Ldfld, fPiotrMode));
-                    il.InsertBefore(afterAuto, il.Create(OpCodes.Ldc_I4_S, (sbyte)9));
-                    il.InsertBefore(afterAuto, il.Create(OpCodes.Beq, retTarget));
+                    VitaIl.EmitBefore(il, afterAuto,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fPiotrMode),
+                        il.Create(OpCodes.Ldc_I4_S, (sbyte)9), il.Create(OpCodes.Beq, retTarget));
                     changed.Add(piotrFixed);
                     sites++;
                     log.Add("VitaScriptOpt: added EnemySlave early-out to PiotrThis.FixedUpdate()");
@@ -3721,19 +3379,15 @@ static class VitaScriptOpt
         // 15c. LocationPicker.PickGoodLocation() & PickNearestGoodLocation():
         //      Vita sort-first + lazy NavMesh.CalculatePath (also fixes PickNearestGoodLocation infinite loop).
         TypeDefinition locPicker = module.GetType("LocationPicker");
-        FieldDefinition fLpEnv = locPicker != null ? locPicker.Fields.SingleOrDefault(f => f.Name == "_environment") : null;
-        FieldDefinition fLpStart = locPicker != null ? locPicker.Fields.SingleOrDefault(f => f.Name == "_startLocationCache") : null;
-        FieldDefinition fLpLoc = locPicker != null ? locPicker.Fields.SingleOrDefault(f => f.Name == "_location") : null;
-        FieldDefinition fLpPicked = locPicker != null ? locPicker.Fields.SingleOrDefault(f => f.Name == "_locationPicked") : null;
+        FieldDefinition fLpEnv = VitaIl.Field(locPicker, "_environment");
+        FieldDefinition fLpStart = VitaIl.Field(locPicker, "_startLocationCache");
+        FieldDefinition fLpLoc = VitaIl.Field(locPicker, "_location");
+        FieldDefinition fLpPicked = VitaIl.Field(locPicker, "_locationPicked");
         TypeDefinition envProbeType = module.GetType("EnvironmentProbe");
         TypeDefinition aiEnvType = module.GetType("AIEnvironment");
 
-        MethodDefinition pickGood = locPicker != null
-            ? locPicker.Methods.SingleOrDefault(m => m.Name == "PickGoodLocation" && m.HasBody && m.Parameters.Count == 4)
-            : null;
-        MethodDefinition pickNearest = locPicker != null
-            ? locPicker.Methods.SingleOrDefault(m => m.Name == "PickNearestGoodLocation" && m.HasBody && m.Parameters.Count == 6)
-            : null;
+        MethodDefinition pickGood = VitaIl.Method(locPicker, "PickGoodLocation", 4);
+        MethodDefinition pickNearest = VitaIl.Method(locPicker, "PickNearestGoodLocation", 6);
 
         if (locPicker == null || fLpEnv == null || fLpStart == null || fLpLoc == null || fLpPicked == null ||
             envProbeType == null || aiEnvType == null || pickGood == null || pickNearest == null)
@@ -3742,7 +3396,7 @@ static class VitaScriptOpt
         }
         else
         {
-            if (!HasCallTo(pickGood, ScriptOptCompatType, "FastPickGoodLocation"))
+            if (!VitaIl.HasCallTo(pickGood, ScriptOptCompatType, "FastPickGoodLocation"))
             {
                 Instruction pickedBr = null;
                 Instruction epilogue = null;
@@ -3771,37 +3425,26 @@ static class VitaScriptOpt
                 }
                 else
                 {
-                    var fastGoodRef = new MethodReference("FastPickGoodLocation", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                    fastGoodRef.Parameters.Add(new ParameterDefinition(vec3Type));
-                    fastGoodRef.Parameters.Add(new ParameterDefinition(aiEnvType));
-                    fastGoodRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(envProbeType)));
-                    fastGoodRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(vec3Type)));
-                    fastGoodRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+                    var fastGoodRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "FastPickGoodLocation", vec3Type, aiEnvType, new ByReferenceType(envProbeType), new ByReferenceType(vec3Type), new ByReferenceType(module.TypeSystem.Boolean));
 
                     Repairs.Cleanup.LongBranches(pickGood.Body);
                     ILProcessor il = pickGood.Body.GetILProcessor();
                     Instruction origNext = pickedBr.Next;
-                    il.InsertBefore(origNext, il.Create(OpCodes.Call, enabledRef));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Brfalse, origNext));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldfld, fLpStart));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldfld, fLpEnv));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_2));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldflda, fLpLoc));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldflda, fLpPicked));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Call, fastGoodRef));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Stloc_0));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Br, epilogue));
+                    VitaIl.EmitBefore(il, origNext,
+                        il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, origNext));
+                    VitaIl.EmitThisFields(il, origNext, fLpStart, fLpEnv);
+                    VitaIl.EmitBefore(il, origNext,
+                        il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fLpLoc),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fLpPicked),
+                        il.Create(OpCodes.Call, fastGoodRef), il.Create(OpCodes.Stloc_0),
+                        il.Create(OpCodes.Br, epilogue));
                     changed.Add(pickGood);
                     sites++;
                     log.Add("VitaScriptOpt: added Vita FastPickGoodLocation() to LocationPicker.PickGoodLocation()");
                 }
             }
 
-            if (!HasCallTo(pickNearest, ScriptOptCompatType, "FastPickNearestGoodLocation"))
+            if (!VitaIl.HasCallTo(pickNearest, ScriptOptCompatType, "FastPickNearestGoodLocation"))
             {
                 Instruction pickedBr = null;
                 foreach (Instruction ins in pickNearest.Body.Instructions)
@@ -3822,31 +3465,19 @@ static class VitaScriptOpt
                 }
                 else
                 {
-                    var fastNearRef = new MethodReference("FastPickNearestGoodLocation", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                    fastNearRef.Parameters.Add(new ParameterDefinition(vec3Type));
-                    fastNearRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(envProbeType)));
-                    fastNearRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                    fastNearRef.Parameters.Add(new ParameterDefinition(vec3Type));
-                    fastNearRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(vec3Type)));
-                    fastNearRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+                    var fastNearRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "FastPickNearestGoodLocation", vec3Type, new ByReferenceType(envProbeType), module.TypeSystem.Single, vec3Type, new ByReferenceType(vec3Type), new ByReferenceType(module.TypeSystem.Boolean));
 
                     Repairs.Cleanup.LongBranches(pickNearest.Body);
                     ILProcessor il = pickNearest.Body.GetILProcessor();
                     Instruction origNext = pickedBr.Next;
                     Instruction epilogue = (Instruction)pickedBr.Operand;
-                    il.InsertBefore(origNext, il.Create(OpCodes.Call, enabledRef));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Brfalse, origNext));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_1));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_2));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_3));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_S, pickNearest.Parameters[3]));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldflda, fLpLoc));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Ldflda, fLpPicked));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Call, fastNearRef));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Stloc_0));
-                    il.InsertBefore(origNext, il.Create(OpCodes.Br, epilogue));
+                    VitaIl.EmitBefore(il, origNext,
+                        il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, origNext),
+                        il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Ldarg_3),
+                        il.Create(OpCodes.Ldarg_S, pickNearest.Parameters[3]), il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldflda, fLpLoc), il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldflda, fLpPicked), il.Create(OpCodes.Call, fastNearRef),
+                        il.Create(OpCodes.Stloc_0), il.Create(OpCodes.Br, epilogue));
                     changed.Add(pickNearest);
                     sites++;
                     log.Add("VitaScriptOpt: added Vita FastPickNearestGoodLocation() to LocationPicker.PickNearestGoodLocation()");
@@ -3858,25 +3489,17 @@ static class VitaScriptOpt
 
         // 15e. PlayerController grounding: short-ray fast path + 1.0m SphereCast cap + Vita stationary/post-move cuts.
         TypeDefinition playerCtrl = module.GetType("PlayerController");
-        MethodDefinition isGrounded = playerCtrl != null
-            ? playerCtrl.Methods.SingleOrDefault(m => m.Name == "isRaycastGrounded" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        MethodDefinition updateGrounding = playerCtrl != null
-            ? playerCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateGrounding" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        MethodDefinition updateMovement = playerCtrl != null
-            ? playerCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateMovement" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        MethodDefinition snapGround = playerCtrl != null
-            ? playerCtrl.Methods.SingleOrDefault(m => m.Name == "snapControllerToGround" && m.HasBody && m.Parameters.Count == 1)
-            : null;
-        FieldDefinition fPcLastJump = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "lastJumpTime") : null;
-        FieldDefinition fPcIsGrounded = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "IsGrounded") : null;
-        FieldDefinition fPcPrevGrounded = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "groundedPreviousFrame") : null;
-        FieldDefinition fPcController = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "controller") : null;
-        FieldDefinition fPcGroundLayers = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "groundLayers") : null;
-        FieldDefinition fPcHitInfo = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "raycastHitInfo") : null;
-        FieldDefinition fPcGotHit = playerCtrl != null ? playerCtrl.Fields.SingleOrDefault(f => f.Name == "gotGroundHit") : null;
+        MethodDefinition isGrounded = VitaIl.Method(playerCtrl, "isRaycastGrounded", 0);
+        MethodDefinition updateGrounding = VitaIl.Method(playerCtrl, "UpdateGrounding", 0);
+        MethodDefinition updateMovement = VitaIl.Method(playerCtrl, "UpdateMovement", 0);
+        MethodDefinition snapGround = VitaIl.Method(playerCtrl, "snapControllerToGround", 1);
+        FieldDefinition fPcLastJump = VitaIl.Field(playerCtrl, "lastJumpTime");
+        FieldDefinition fPcIsGrounded = VitaIl.Field(playerCtrl, "IsGrounded");
+        FieldDefinition fPcPrevGrounded = VitaIl.Field(playerCtrl, "groundedPreviousFrame");
+        FieldDefinition fPcController = VitaIl.Field(playerCtrl, "controller");
+        FieldDefinition fPcGroundLayers = VitaIl.Field(playerCtrl, "groundLayers");
+        FieldDefinition fPcHitInfo = VitaIl.Field(playerCtrl, "raycastHitInfo");
+        FieldDefinition fPcGotHit = VitaIl.Field(playerCtrl, "gotGroundHit");
 
         if (physicsRef == null || isGrounded == null || updateGrounding == null || updateMovement == null || snapGround == null ||
             fPcLastJump == null || fPcIsGrounded == null || fPcPrevGrounded == null || fPcController == null ||
@@ -3888,9 +3511,9 @@ static class VitaScriptOpt
         {
             var raycastHitType = new TypeReference("UnityEngine", "RaycastHit", module, physicsRef) { IsValueType = true };
             var charCtrlType = new TypeReference("UnityEngine", "CharacterController", module, physicsRef);
-            var hitGetPointRef = new MethodReference("get_point", vec3Type, raycastHitType) { HasThis = true };
+            var hitGetPointRef = VitaIl.InstRef(raycastHitType, vec3Type, "get_point");
 
-            if (!HasCallTo(isGrounded, ScriptOptCompatType, "FastGroundRaycast"))
+            if (!VitaIl.HasCallTo(isGrounded, ScriptOptCompatType, "FastGroundRaycast"))
             {
                 Instruction rayCall = null;
                 Instruction sphereDist = null;
@@ -3923,12 +3546,7 @@ static class VitaScriptOpt
                 }
                 else
                 {
-                    var fastRayRef = new MethodReference("FastGroundRaycast", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                    fastRayRef.Parameters.Add(new ParameterDefinition(vec3Type));
-                    fastRayRef.Parameters.Add(new ParameterDefinition(vec3Type));
-                    fastRayRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(raycastHitType)));
-                    fastRayRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                    fastRayRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                    var fastRayRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "FastGroundRaycast", vec3Type, vec3Type, new ByReferenceType(raycastHitType), module.TypeSystem.Single, module.TypeSystem.Int32);
 
                     rayCall.Operand = fastRayRef;
                     sphereDist.Operand = 1.0f;
@@ -3938,31 +3556,25 @@ static class VitaScriptOpt
                 }
             }
 
-            if (!HasCallTo(updateGrounding, ScriptOptCompatType, "ShouldSkipUpdateGrounding"))
+            if (!VitaIl.HasCallTo(updateGrounding, ScriptOptCompatType, "ShouldSkipUpdateGrounding"))
             {
-                var skipGroundRef = new MethodReference("ShouldSkipUpdateGrounding", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                skipGroundRef.Parameters.Add(new ParameterDefinition(playerCtrl));
-                skipGroundRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                var skipGroundRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipUpdateGrounding", playerCtrl, module.TypeSystem.Single);
 
                 Repairs.Cleanup.LongBranches(updateGrounding.Body);
                 ILProcessor il = updateGrounding.Body.GetILProcessor();
                 Instruction first = updateGrounding.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldfld, fPcLastJump));
-                il.InsertBefore(first, il.Create(OpCodes.Call, skipGroundRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldfld, fPcIsGrounded));
-                il.InsertBefore(first, il.Create(OpCodes.Stfld, fPcPrevGrounded));
-                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fPcLastJump),
+                    il.Create(OpCodes.Call, skipGroundRef), il.Create(OpCodes.Brfalse, first),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldfld, fPcIsGrounded), il.Create(OpCodes.Stfld, fPcPrevGrounded),
+                    il.Create(OpCodes.Ret));
                 changed.Add(updateGrounding);
                 sites++;
                 log.Add("VitaScriptOpt: added Vita stationary skip to PlayerController.UpdateGrounding()");
             }
 
-            if (!HasCallTo(updateMovement, ScriptOptCompatType, "PostMoveGroundSnap"))
+            if (!VitaIl.HasCallTo(updateMovement, ScriptOptCompatType, "PostMoveGroundSnap"))
             {
                 VariableDefinition moveVar = null;
                 Instruction groundedCall = null;
@@ -3988,14 +3600,7 @@ static class VitaScriptOpt
                 }
                 else
                 {
-                    var postSnapRef = new MethodReference("PostMoveGroundSnap", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                    postSnapRef.Parameters.Add(new ParameterDefinition(playerCtrl));
-                    postSnapRef.Parameters.Add(new ParameterDefinition(vec3Type));
-                    postSnapRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                    postSnapRef.Parameters.Add(new ParameterDefinition(charCtrlType));
-                    postSnapRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                    postSnapRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(raycastHitType)));
-                    postSnapRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+                    var postSnapRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "PostMoveGroundSnap", playerCtrl, vec3Type, module.TypeSystem.Single, charCtrlType, module.TypeSystem.Int32, new ByReferenceType(raycastHitType), new ByReferenceType(module.TypeSystem.Boolean));
 
                     Repairs.Cleanup.LongBranches(updateMovement.Body);
                     ILProcessor il = updateMovement.Body.GetILProcessor();
@@ -4049,46 +3654,32 @@ static class VitaScriptOpt
 
         // 15f. CustomCollider.CheckCollision(CollisionObject): exact bounding-sphere distance pre-check.
         TypeDefinition customCol = module.GetType("CustomCollider");
-        MethodDefinition ccCheck = customCol != null
-            ? customCol.Methods.SingleOrDefault(m => m.Name == "CheckCollision" && m.HasBody && m.Parameters.Count == 1)
-            : null;
-        FieldDefinition fCcCollider = customCol != null ? customCol.Fields.SingleOrDefault(f => f.Name == "_collider") : null;
+        MethodDefinition ccCheck = VitaIl.Method(customCol, "CheckCollision", 1);
+        FieldDefinition fCcCollider = VitaIl.Field(customCol, "_collider");
         TypeDefinition ccObjType = customCol != null ? customCol.NestedTypes.SingleOrDefault(nt => nt.Name == "CollisionObject") : null;
-        FieldDefinition fObjBody = ccObjType != null ? ccObjType.Fields.SingleOrDefault(f => f.Name == "body") : null;
-        FieldDefinition fObjPrev = ccObjType != null ? ccObjType.Fields.SingleOrDefault(f => f.Name == "prevPosition") : null;
-        FieldDefinition fObjValid = ccObjType != null ? ccObjType.Fields.SingleOrDefault(f => f.Name == "isPrevPositionValid") : null;
+        FieldDefinition fObjBody = VitaIl.Field(ccObjType, "body");
+        FieldDefinition fObjPrev = VitaIl.Field(ccObjType, "prevPosition");
+        FieldDefinition fObjValid = VitaIl.Field(ccObjType, "isPrevPositionValid");
         if (physicsRef == null || ccCheck == null || fCcCollider == null ||
             fObjBody == null || fObjPrev == null || fObjValid == null)
         {
             errors.Add("VitaScriptOpt: missing CustomCollider.CheckCollision() or CollisionObject fields");
         }
-        else if (!HasCallTo(ccCheck, ScriptOptCompatType, "CanBulletHitCustomCollider"))
+        else if (!VitaIl.HasCallTo(ccCheck, ScriptOptCompatType, "CanBulletHitCustomCollider"))
         {
             var colliderType = new TypeReference("UnityEngine", "Collider", module, physicsRef);
-            var canHitRef = new MethodReference("CanBulletHitCustomCollider", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-            canHitRef.Parameters.Add(new ParameterDefinition(transformType));
-            canHitRef.Parameters.Add(new ParameterDefinition(colliderType));
-            canHitRef.Parameters.Add(new ParameterDefinition(gameObjectType));
-            canHitRef.Parameters.Add(new ParameterDefinition(vec3Type));
-            canHitRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+            var canHitRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "CanBulletHitCustomCollider", transformType, colliderType, gameObjectType, vec3Type, module.TypeSystem.Boolean);
 
             Repairs.Cleanup.LongBranches(ccCheck.Body);
             ILProcessor il = ccCheck.Body.GetILProcessor();
             Instruction first = ccCheck.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Call, getTransformRef));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fCcCollider));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fObjBody));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fObjPrev));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fObjValid));
-            il.InsertBefore(first, il.Create(OpCodes.Call, canHitRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brtrue, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, getTransformRef), il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldfld, fCcCollider), il.Create(OpCodes.Ldarg_1),
+                il.Create(OpCodes.Ldfld, fObjBody), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldfld, fObjPrev),
+                il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldfld, fObjValid),
+                il.Create(OpCodes.Call, canHitRef), il.Create(OpCodes.Brtrue, first), il.Create(OpCodes.Ldc_I4_0),
+                il.Create(OpCodes.Ret));
             changed.Add(ccCheck);
             sites++;
             log.Add("VitaScriptOpt: added bounding-sphere distance pre-check to CustomCollider.CheckCollision()");
@@ -4097,15 +3688,13 @@ static class VitaScriptOpt
         // 15g. PejAiLookAtController.UpdateIK(), PejAiAnimator.LateUpdate()/Update()/UpdateFinalIK():
         //      Vita IK bone-rotation replay cache + Animator setter dedup + zero-weight guards.
         TypeDefinition lookAtCtrl = module.GetType("PejAiLookAtController");
-        MethodDefinition lookAtUpdate = lookAtCtrl != null
-            ? lookAtCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateIK" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fLookAtAimIk = lookAtCtrl != null ? lookAtCtrl.Fields.SingleOrDefault(f => f.Name == "AimIK") : null;
+        MethodDefinition lookAtUpdate = VitaIl.Method(lookAtCtrl, "UpdateIK", 0);
+        FieldDefinition fLookAtAimIk = VitaIl.Field(lookAtCtrl, "AimIK");
         if (lookAtUpdate == null || fLookAtAimIk == null)
         {
             errors.Add("VitaScriptOpt: missing PejAiLookAtController.UpdateIK() or AimIK field");
         }
-        else if (!HasCallTo(lookAtUpdate, ScriptOptCompatType, "FastUpdateLookAtIK"))
+        else if (!VitaIl.HasCallTo(lookAtUpdate, ScriptOptCompatType, "FastUpdateLookAtIK"))
         {
             Instruction blendBranch = null;
             foreach (Instruction ins in lookAtUpdate.Body.Instructions)
@@ -4126,19 +3715,15 @@ static class VitaScriptOpt
             }
             else
             {
-                var fastLookAtIkRef = new MethodReference("FastUpdateLookAtIK", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                fastLookAtIkRef.Parameters.Add(new ParameterDefinition(fLookAtAimIk.FieldType));
-                fastLookAtIkRef.Parameters.Add(new ParameterDefinition(transformType));
+                var fastLookAtIkRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "FastUpdateLookAtIK", fLookAtAimIk.FieldType, transformType);
 
                 Repairs.Cleanup.LongBranches(lookAtUpdate.Body);
                 ILProcessor il = lookAtUpdate.Body.GetILProcessor();
                 Instruction origRun = blendBranch.Next;
-                il.InsertBefore(origRun, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(origRun, il.Create(OpCodes.Ldfld, fLookAtAimIk));
-                il.InsertBefore(origRun, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(origRun, il.Create(OpCodes.Call, getTransformRef));
-                il.InsertBefore(origRun, il.Create(OpCodes.Call, fastLookAtIkRef));
-                il.InsertBefore(origRun, il.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(il, origRun,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fLookAtAimIk), il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Call, getTransformRef), il.Create(OpCodes.Call, fastLookAtIkRef),
+                    il.Create(OpCodes.Ret));
                 changed.Add(lookAtUpdate);
                 sites++;
                 log.Add("VitaScriptOpt: routed PejAiLookAtController.UpdateIK() through FastUpdateLookAtIK()");
@@ -4148,19 +3733,13 @@ static class VitaScriptOpt
         TypeDefinition aiAnim = module.GetType("PejAiAnimator");
         TypeDefinition weaponSocketType = module.GetType("WeaponSocket");
         TypeDefinition gunWeaponType = module.GetType("GunPejAiWeapon");
-        FieldDefinition fDeferredBullet = gunWeaponType != null ? gunWeaponType.Fields.SingleOrDefault(f => f.Name == "deferredBulletSpawn") : null;
-        FieldDefinition fAnimWeapon = aiAnim != null ? aiAnim.Fields.SingleOrDefault(f => f.Name == "weapon") : null;
-        FieldDefinition fAnimGunWeight = aiAnim != null ? aiAnim.Fields.SingleOrDefault(f => f.Name == "gunFightLayerWeight") : null;
-        FieldDefinition fAnimGrabWeight = aiAnim != null ? aiAnim.Fields.SingleOrDefault(f => f.Name == "grabIKWeight") : null;
-        MethodDefinition animLate = aiAnim != null
-            ? aiAnim.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        MethodDefinition animUpdate = aiAnim != null
-            ? aiAnim.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        MethodDefinition animFinalIk = aiAnim != null
-            ? aiAnim.Methods.SingleOrDefault(m => m.Name == "UpdateFinalIK" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        FieldDefinition fDeferredBullet = VitaIl.Field(gunWeaponType, "deferredBulletSpawn");
+        FieldDefinition fAnimWeapon = VitaIl.Field(aiAnim, "weapon");
+        FieldDefinition fAnimGunWeight = VitaIl.Field(aiAnim, "gunFightLayerWeight");
+        FieldDefinition fAnimGrabWeight = VitaIl.Field(aiAnim, "grabIKWeight");
+        MethodDefinition animLate = VitaIl.Method(aiAnim, "LateUpdate", 0);
+        MethodDefinition animUpdate = VitaIl.Method(aiAnim, "Update", 0);
+        MethodDefinition animFinalIk = VitaIl.Method(aiAnim, "UpdateFinalIK", 0);
 
         if (aiAnim == null || weaponSocketType == null || gunWeaponType == null || fDeferredBullet == null ||
             fAnimWeapon == null || fAnimGunWeight == null || fAnimGrabWeight == null ||
@@ -4176,7 +3755,7 @@ static class VitaScriptOpt
             if (fDeferredBullet.IsPrivate)
                 fDeferredBullet.IsAssembly = true;
 
-            if (!HasCallTo(animLate, ScriptOptCompatType, "FastUpdateWeaponSocketIK"))
+            if (!VitaIl.HasCallTo(animLate, ScriptOptCompatType, "FastUpdateWeaponSocketIK"))
             {
                 Instruction wsUpdateCall = null;
                 Instruction spineLoad = null;
@@ -4209,39 +3788,27 @@ static class VitaScriptOpt
                 }
                 else
                 {
-                    var fastWsIkRef = new MethodReference("FastUpdateWeaponSocketIK", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                    fastWsIkRef.Parameters.Add(new ParameterDefinition(weaponSocketType));
-                    fastWsIkRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-                    fastWsIkRef.Parameters.Add(new ParameterDefinition(transformType));
+                    var fastWsIkRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "FastUpdateWeaponSocketIK", weaponSocketType, module.TypeSystem.Boolean, transformType);
 
-                    var setBoolCachedRef = new MethodReference("SetAnimatorBoolCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                    setBoolCachedRef.Parameters.Add(new ParameterDefinition(animatorType));
-                    setBoolCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                    setBoolCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                    var setBoolCachedRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "SetAnimatorBoolCached", animatorType, module.TypeSystem.Int32, module.TypeSystem.Boolean);
 
                     Repairs.Cleanup.LongBranches(animLate.Body);
                     ILProcessor il = animLate.Body.GetILProcessor();
 
                     // 1) Guard Spine.RotateAround when gunFightLayerWeight <= 0.0001f.
-                    il.InsertBefore(spineLoad, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(spineLoad, il.Create(OpCodes.Ldfld, fAnimGunWeight));
-                    il.InsertBefore(spineLoad, il.Create(OpCodes.Ldc_R4, 0.0001f));
-                    il.InsertBefore(spineLoad, il.Create(OpCodes.Ble_Un, afterRotateAround));
+                    VitaIl.EmitBefore(il, spineLoad,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fAnimGunWeight),
+                        il.Create(OpCodes.Ldc_R4, 0.0001f), il.Create(OpCodes.Ble_Un, afterRotateAround));
 
                     // 2) Route WeaponSocket.UpdateIK() through FastUpdateWeaponSocketIK(ws, deferredBulletSpawn, transform).
                     Instruction notGunLbl = il.Create(OpCodes.Pop);
                     Instruction pushTf = il.Create(OpCodes.Ldarg_0);
-                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Ldfld, fAnimWeapon));
-                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Isinst, gunWeaponType));
-                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Dup));
-                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Brfalse, notGunLbl));
-                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Ldfld, fDeferredBullet));
-                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Br, pushTf));
-                    il.InsertBefore(wsUpdateCall, notGunLbl);
-                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Ldc_I4_0));
-                    il.InsertBefore(wsUpdateCall, pushTf);
-                    il.InsertBefore(wsUpdateCall, il.Create(OpCodes.Call, getTransformRef));
+                    VitaIl.EmitBefore(il, wsUpdateCall,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fAnimWeapon),
+                        il.Create(OpCodes.Isinst, gunWeaponType), il.Create(OpCodes.Dup),
+                        il.Create(OpCodes.Brfalse, notGunLbl), il.Create(OpCodes.Ldfld, fDeferredBullet),
+                        il.Create(OpCodes.Br, pushTf), notGunLbl, il.Create(OpCodes.Ldc_I4_0), pushTf,
+                        il.Create(OpCodes.Call, getTransformRef));
                     wsUpdateCall.OpCode = OpCodes.Call;
                     wsUpdateCall.Operand = fastWsIkRef;
 
@@ -4269,12 +3836,9 @@ static class VitaScriptOpt
             }
 
             // Deduplicate Animator.SetLayerWeight(int, float) calls in PejAiAnimator.Update().
-            if (!HasCallTo(animUpdate, ScriptOptCompatType, "SetAnimatorLayerWeightCached"))
+            if (!VitaIl.HasCallTo(animUpdate, ScriptOptCompatType, "SetAnimatorLayerWeightCached"))
             {
-                var setWeightCachedRef = new MethodReference("SetAnimatorLayerWeightCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                setWeightCachedRef.Parameters.Add(new ParameterDefinition(animatorType));
-                setWeightCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                setWeightCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                var setWeightCachedRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "SetAnimatorLayerWeightCached", animatorType, module.TypeSystem.Int32, module.TypeSystem.Single);
 
                 int dedupWeights = 0;
                 foreach (Instruction ins in animUpdate.Body.Instructions)
@@ -4320,10 +3884,9 @@ static class VitaScriptOpt
                 ILProcessor il = animFinalIk.Body.GetILProcessor();
                 Instruction first = animFinalIk.Body.Instructions[0];
                 Instruction skipTarget = (Instruction)grabBranch.Operand;
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAnimGrabWeight));
-                il.InsertBefore(first, il.Create(OpCodes.Ldc_R4, 0f));
-                il.InsertBefore(first, il.Create(OpCodes.Ble_Un, skipTarget));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fAnimGrabWeight),
+                    il.Create(OpCodes.Ldc_R4, 0f), il.Create(OpCodes.Ble_Un, skipTarget));
                 changed.Add(animFinalIk);
                 sites++;
                 log.Add("VitaScriptOpt: added zero-weight early-out to PejAiAnimator.UpdateFinalIK()");
@@ -4340,7 +3903,7 @@ static class VitaScriptOpt
         {
             errors.Add("VitaScriptOpt: missing MaterialWrapper.SetFloat(int, float)");
         }
-        else if (!HasCallTo(mwSetFloat, ScriptOptCompatType, "ShouldSkipMaterialCloneFloat"))
+        else if (!VitaIl.HasCallTo(mwSetFloat, ScriptOptCompatType, "ShouldSkipMaterialCloneFloat"))
         {
             Instruction getInstCall = null;
             foreach (Instruction ins in mwSetFloat.Body.Instructions)
@@ -4360,10 +3923,7 @@ static class VitaScriptOpt
             }
             else
             {
-                var skipCloneRef = new MethodReference("ShouldSkipMaterialCloneFloat", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                skipCloneRef.Parameters.Add(new ParameterDefinition(matWrapper));
-                skipCloneRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                skipCloneRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                var skipCloneRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipMaterialCloneFloat", matWrapper, module.TypeSystem.Int32, module.TypeSystem.Single);
 
                 Repairs.Cleanup.LongBranches(mwSetFloat.Body);
                 ILProcessor il = mwSetFloat.Body.GetILProcessor();
@@ -4392,26 +3952,21 @@ static class VitaScriptOpt
         }
 
         // 15i. AIEnvironment.IsPlayerInSight(Vector3): range early-out + tight ray length.
-        MethodDefinition isInSight = aiEnvType != null
-            ? aiEnvType.Methods.SingleOrDefault(m => m.Name == "IsPlayerInSight" && m.HasBody && m.Parameters.Count == 1)
-            : null;
+        MethodDefinition isInSight = VitaIl.Method(aiEnvType, "IsPlayerInSight", 1);
         if (isInSight == null)
         {
             errors.Add("VitaScriptOpt: missing AIEnvironment.IsPlayerInSight(Vector3)");
         }
-        else if (!HasCallTo(isInSight, ScriptOptCompatType, "FastIsPlayerInSight"))
+        else if (!VitaIl.HasCallTo(isInSight, ScriptOptCompatType, "FastIsPlayerInSight"))
         {
-            var fastSightRef = new MethodReference("FastIsPlayerInSight", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-            fastSightRef.Parameters.Add(new ParameterDefinition(aiEnvType));
-            fastSightRef.Parameters.Add(new ParameterDefinition(vec3Type));
+            var fastSightRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "FastIsPlayerInSight", aiEnvType, vec3Type);
 
             Repairs.Cleanup.LongBranches(isInSight.Body);
             ILProcessor il = isInSight.Body.GetILProcessor();
             Instruction first = isInSight.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(first, il.Create(OpCodes.Call, fastSightRef));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Call, fastSightRef),
+                il.Create(OpCodes.Ret));
             changed.Add(isInSight);
             sites++;
             log.Add("VitaScriptOpt: routed AIEnvironment.IsPlayerInSight() through FastIsPlayerInSight()");
@@ -4419,10 +3974,8 @@ static class VitaScriptOpt
 
         // 15j. PejAiController/WanderBehaviour.OnRun(): throttle idle stuck-check NavMesh.CalculatePath on Vita.
         TypeDefinition wanderType = aiCtrl != null ? aiCtrl.NestedTypes.SingleOrDefault(nt => nt.Name == "WanderBehaviour") : null;
-        MethodDefinition wanderRun = wanderType != null
-            ? wanderType.Methods.SingleOrDefault(m => m.Name == "OnRun" && m.HasBody && m.Parameters.Count == 1)
-            : null;
-        if (wanderRun != null && !HasCallTo(wanderRun, ScriptOptCompatType, "ShouldSkipWanderStuckPathCheck"))
+        MethodDefinition wanderRun = VitaIl.Method(wanderType, "OnRun", 1);
+        if (wanderRun != null && !VitaIl.HasCallTo(wanderRun, ScriptOptCompatType, "ShouldSkipWanderStuckPathCheck"))
         {
             Instruction eqBrFalse = null;
             foreach (Instruction ins in wanderRun.Body.Instructions)
@@ -4440,15 +3993,14 @@ static class VitaScriptOpt
             }
             if (eqBrFalse != null)
             {
-                var skipWanderRef = new MethodReference("ShouldSkipWanderStuckPathCheck", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                skipWanderRef.Parameters.Add(new ParameterDefinition(aiCtrl));
+                var skipWanderRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipWanderStuckPathCheck", aiCtrl);
                 Repairs.Cleanup.LongBranches(wanderRun.Body);
                 ILProcessor il = wanderRun.Body.GetILProcessor();
                 Instruction newPathIns = eqBrFalse.Next;
                 Instruction retTarget = (Instruction)eqBrFalse.Operand;
-                il.InsertBefore(newPathIns, il.Create(OpCodes.Ldarg_1));
-                il.InsertBefore(newPathIns, il.Create(OpCodes.Call, skipWanderRef));
-                il.InsertBefore(newPathIns, il.Create(OpCodes.Brtrue, retTarget));
+                VitaIl.EmitBefore(il, newPathIns,
+                    il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Call, skipWanderRef),
+                    il.Create(OpCodes.Brtrue, retTarget));
                 changed.Add(wanderRun);
                 sites++;
                 log.Add("VitaScriptOpt: throttled WanderBehaviour.OnRun() stuck NavMesh.CalculatePath on Vita");
@@ -4457,13 +4009,11 @@ static class VitaScriptOpt
 
         // 15k. PejAiController/WeaponPickupBehaviour.UpdateTargetPosition(): skip minor-slide NavMesh repath on Vita.
         TypeDefinition wpPickupBeh = aiCtrl != null ? aiCtrl.NestedTypes.SingleOrDefault(nt => nt.Name == "WeaponPickupBehaviour") : null;
-        MethodDefinition wpUpdateTarget = wpPickupBeh != null
-            ? wpPickupBeh.Methods.SingleOrDefault(m => m.Name == "UpdateTargetPosition" && m.HasBody && m.Parameters.Count == 1)
-            : null;
-        FieldDefinition fGunToPickup = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "gunToPickup") : null;
-        FieldDefinition fGunPrevPos = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "gunToPickupPrevPosition") : null;
+        MethodDefinition wpUpdateTarget = VitaIl.Method(wpPickupBeh, "UpdateTargetPosition", 1);
+        FieldDefinition fGunToPickup = VitaIl.Field(aiCtrl, "gunToPickup");
+        FieldDefinition fGunPrevPos = VitaIl.Field(aiCtrl, "gunToPickupPrevPosition");
         if (wpUpdateTarget != null && fGunToPickup != null && fGunPrevPos != null &&
-            !HasCallTo(wpUpdateTarget, ScriptOptCompatType, "ShouldSkipPickupTargetRepath"))
+            !VitaIl.HasCallTo(wpUpdateTarget, ScriptOptCompatType, "ShouldSkipPickupTargetRepath"))
         {
             Instruction neqBrFalse = null;
             foreach (Instruction ins in wpUpdateTarget.Body.Instructions)
@@ -4481,24 +4031,19 @@ static class VitaScriptOpt
             }
             if (neqBrFalse != null)
             {
-                var goGetTransformRef = new MethodReference("get_transform", transformType, gameObjectType) { HasThis = true };
-                var tfGetPositionRef = new MethodReference("get_position", vec3Type, transformType) { HasThis = true };
-                var skipRepathRef = new MethodReference("ShouldSkipPickupTargetRepath", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                skipRepathRef.Parameters.Add(new ParameterDefinition(vec3Type));
-                skipRepathRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                var goGetTransformRef = VitaIl.InstRef(gameObjectType, transformType, "get_transform");
+                var tfGetPositionRef = VitaIl.InstRef(transformType, vec3Type, "get_position");
+                var skipRepathRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipPickupTargetRepath", vec3Type, vec3Type);
 
                 Repairs.Cleanup.LongBranches(wpUpdateTarget.Body);
                 ILProcessor il = wpUpdateTarget.Body.GetILProcessor();
                 Instruction newPathIns = neqBrFalse.Next;
                 Instruction doneTarget = (Instruction)neqBrFalse.Operand;
-                il.InsertBefore(newPathIns, il.Create(OpCodes.Ldarg_1));
-                il.InsertBefore(newPathIns, il.Create(OpCodes.Ldfld, fGunPrevPos));
-                il.InsertBefore(newPathIns, il.Create(OpCodes.Ldarg_1));
-                il.InsertBefore(newPathIns, il.Create(OpCodes.Ldfld, fGunToPickup));
-                il.InsertBefore(newPathIns, il.Create(OpCodes.Callvirt, goGetTransformRef));
-                il.InsertBefore(newPathIns, il.Create(OpCodes.Callvirt, tfGetPositionRef));
-                il.InsertBefore(newPathIns, il.Create(OpCodes.Call, skipRepathRef));
-                il.InsertBefore(newPathIns, il.Create(OpCodes.Brtrue, doneTarget));
+                VitaIl.EmitBefore(il, newPathIns,
+                    il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldfld, fGunPrevPos), il.Create(OpCodes.Ldarg_1),
+                    il.Create(OpCodes.Ldfld, fGunToPickup), il.Create(OpCodes.Callvirt, goGetTransformRef),
+                    il.Create(OpCodes.Callvirt, tfGetPositionRef), il.Create(OpCodes.Call, skipRepathRef),
+                    il.Create(OpCodes.Brtrue, doneTarget));
                 changed.Add(wpUpdateTarget);
                 sites++;
                 log.Add("VitaScriptOpt: throttled WeaponPickupBehaviour.UpdateTargetPosition() slide repath on Vita");
@@ -4509,7 +4054,7 @@ static class VitaScriptOpt
         //      drive _ColorSwap / _ColorSwapFlag spawn, weapon-flash, disappear & sculpture animations
         //      via a single reused MaterialPropertyBlock (SHCompat.VitaSpawnEffect) instead of
         //      spawning 11 EnemyBodyPartSpawnEffect components + 11 Material clones per enemy.
-        TypeReference spawnEffectCompatType = FindOrMakeCompatType(module, "VitaSpawnEffect");
+        TypeReference spawnEffectCompatType = VitaIl.CompatType(module, "VitaSpawnEffect");
         var rendererType = new TypeReference("UnityEngine", "Renderer", module, coreRef);
         TypeDefinition spawnFx = module.GetType("EnemySpawnEffect");
         MethodDefinition setupSpawnBody = spawnFx != null
@@ -4527,38 +4072,30 @@ static class VitaScriptOpt
         }
         else
         {
-            if (!HasCallTo(setupSpawnBody, SpawnEffectCompatType, "TryStartBodySpawn"))
+            if (!VitaIl.HasCallTo(setupSpawnBody, SpawnEffectCompatType, "TryStartBodySpawn"))
             {
-                var startBodyRef = new MethodReference("TryStartBodySpawn", module.TypeSystem.Boolean, spawnEffectCompatType) { HasThis = false };
-                startBodyRef.Parameters.Add(new ParameterDefinition(spawnFx));
-                startBodyRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                startBodyRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                var startBodyRef = VitaIl.StaticRef(spawnEffectCompatType, module.TypeSystem.Boolean, "TryStartBodySpawn", spawnFx, module.TypeSystem.Single, module.TypeSystem.Boolean);
                 Repairs.Cleanup.LongBranches(setupSpawnBody.Body);
                 ILProcessor il = setupSpawnBody.Body.GetILProcessor();
                 Instruction first = setupSpawnBody.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_S, setupSpawnBody.Parameters[3]));
-                il.InsertBefore(first, il.Create(OpCodes.Call, startBodyRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_2),
+                    il.Create(OpCodes.Ldarg_S, setupSpawnBody.Parameters[3]),
+                    il.Create(OpCodes.Call, startBodyRef), il.Create(OpCodes.Brfalse, first),
+                    il.Create(OpCodes.Ret));
                 changed.Add(setupSpawnBody);
                 sites++;
             }
 
-            if (!HasCallTo(setupSpawnBool, ScriptOptCompatType, "TryFastSetupSpawnEffect"))
+            if (!VitaIl.HasCallTo(setupSpawnBool, ScriptOptCompatType, "TryFastSetupSpawnEffect"))
             {
-                var fastSetupRef = new MethodReference("TryFastSetupSpawnEffect", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                fastSetupRef.Parameters.Add(new ParameterDefinition(spawnFx));
-                fastSetupRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                var fastSetupRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "TryFastSetupSpawnEffect", spawnFx, module.TypeSystem.Boolean);
                 Repairs.Cleanup.LongBranches(setupSpawnBool.Body);
                 ILProcessor il = setupSpawnBool.Body.GetILProcessor();
                 Instruction first = setupSpawnBool.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-                il.InsertBefore(first, il.Create(OpCodes.Call, fastSetupRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Call, fastSetupRef),
+                    il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
                 changed.Add(setupSpawnBool);
                 sites++;
             }
@@ -4570,14 +4107,12 @@ static class VitaScriptOpt
         //      instead of AddComponent<EnemyBodyPartSpawnEffect>() + Material clone.
         TypeDefinition aiIniterType = module.GetType("PejAiIniter");
         TypeDefinition aiCtrlType = module.GetType("PejAiController");
-        MethodDefinition giveWeapon = aiIniterType != null
-            ? aiIniterType.Methods.SingleOrDefault(m => m.Name == "GiveWeapon" && m.HasBody && m.Parameters.Count == 1)
-            : null;
+        MethodDefinition giveWeapon = VitaIl.Method(aiIniterType, "GiveWeapon", 1);
         if (aiIniterType == null || aiCtrlType == null || giveWeapon == null)
         {
             errors.Add("VitaScriptOpt: missing PejAiIniter.GiveWeapon()");
         }
-        else if (!HasCallTo(giveWeapon, SpawnEffectCompatType, "TryStartWeaponSpawn"))
+        else if (!VitaIl.HasCallTo(giveWeapon, SpawnEffectCompatType, "TryStartWeaponSpawn"))
         {
             Instruction afterMeleeBr = null;
             Instruction afterDelayStfld = null;
@@ -4604,17 +4139,12 @@ static class VitaScriptOpt
             }
             else
             {
-                var startWeaponRef = new MethodReference("TryStartWeaponSpawn", module.TypeSystem.Boolean, spawnEffectCompatType) { HasThis = false };
-                startWeaponRef.Parameters.Add(new ParameterDefinition(aiIniterType));
-                startWeaponRef.Parameters.Add(new ParameterDefinition(aiCtrlType));
-                startWeaponRef.Parameters.Add(new ParameterDefinition(rendererType));
+                var startWeaponRef = VitaIl.StaticRef(spawnEffectCompatType, module.TypeSystem.Boolean, "TryStartWeaponSpawn", aiIniterType, aiCtrlType, rendererType);
                 Repairs.Cleanup.LongBranches(giveWeapon.Body);
                 ILProcessor il = giveWeapon.Body.GetILProcessor();
-                il.InsertBefore(afterMeleeBr, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterMeleeBr, il.Create(OpCodes.Ldarg_1));
-                il.InsertBefore(afterMeleeBr, il.Create(OpCodes.Ldloc_0));
-                il.InsertBefore(afterMeleeBr, il.Create(OpCodes.Call, startWeaponRef));
-                il.InsertBefore(afterMeleeBr, il.Create(OpCodes.Brtrue, afterDelayStfld));
+                VitaIl.EmitBefore(il, afterMeleeBr,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldloc_0),
+                    il.Create(OpCodes.Call, startWeaponRef), il.Create(OpCodes.Brtrue, afterDelayStfld));
                 changed.Add(giveWeapon);
                 sites++;
                 log.Add("VitaScriptOpt: routed PejAiIniter.GiveWeapon() weapon spawn flash through VitaSpawnEffect MPB");
@@ -4633,21 +4163,16 @@ static class VitaScriptOpt
         {
             errors.Add("VitaScriptOpt: missing SculptureDisappearEffect.Play(float, float)");
         }
-        else if (!HasCallTo(sculptPlay, SpawnEffectCompatType, "TryStartSculptureDisappear"))
+        else if (!VitaIl.HasCallTo(sculptPlay, SpawnEffectCompatType, "TryStartSculptureDisappear"))
         {
-            var startSculptRef = new MethodReference("TryStartSculptureDisappear", module.TypeSystem.Boolean, spawnEffectCompatType) { HasThis = false };
-            startSculptRef.Parameters.Add(new ParameterDefinition(sculptType));
-            startSculptRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-            startSculptRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            var startSculptRef = VitaIl.StaticRef(spawnEffectCompatType, module.TypeSystem.Boolean, "TryStartSculptureDisappear", sculptType, module.TypeSystem.Single, module.TypeSystem.Single);
             Repairs.Cleanup.LongBranches(sculptPlay.Body);
             ILProcessor il = sculptPlay.Body.GetILProcessor();
             Instruction first = sculptPlay.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
-            il.InsertBefore(first, il.Create(OpCodes.Call, startSculptRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_2),
+                il.Create(OpCodes.Call, startSculptRef), il.Create(OpCodes.Brfalse, first),
+                il.Create(OpCodes.Ret));
             changed.Add(sculptPlay);
             sites++;
             log.Add("VitaScriptOpt: routed SculptureDisappearEffect.Play() through VitaSpawnEffect MPB");
@@ -4659,9 +4184,7 @@ static class VitaScriptOpt
         TypeDefinition hofDc = hofType != null
             ? hofType.NestedTypes.FirstOrDefault(nt => nt.Name == "<>c__DisplayClass15_0")
             : null;
-        MethodDefinition hofB7 = hofDc != null
-            ? hofDc.Methods.SingleOrDefault(m => m.Name == "<Start>b__7" && m.HasBody)
-            : null;
+        MethodDefinition hofB7 = VitaIl.Method(hofDc, "<Start>b__7");
         if (hofB7 == null)
         {
             errors.Add("VitaScriptOpt: missing hallOfFameFlowControl.<Start>b__7");
@@ -4705,15 +4228,12 @@ static class VitaScriptOpt
                 else
                 {
                     var uObjType = new TypeReference("UnityEngine", "Object", module, coreRef);
-                    var objEqRef = new MethodReference("op_Equality", module.TypeSystem.Boolean, uObjType) { HasThis = false };
-                    objEqRef.Parameters.Add(new ParameterDefinition(uObjType));
-                    objEqRef.Parameters.Add(new ParameterDefinition(uObjType));
+                    var objEqRef = VitaIl.StaticRef(uObjType, module.TypeSystem.Boolean, "op_Equality", uObjType, uObjType);
                     Repairs.Cleanup.LongBranches(hofB7.Body);
                     ILProcessor il = hofB7.Body.GetILProcessor();
-                    il.InsertBefore(firstMatLoad, il.Create(OpCodes.Ldloc, matVar));
-                    il.InsertBefore(firstMatLoad, il.Create(OpCodes.Ldnull));
-                    il.InsertBefore(firstMatLoad, il.Create(OpCodes.Call, objEqRef));
-                    il.InsertBefore(firstMatLoad, il.Create(OpCodes.Brtrue, nextJTarget));
+                    VitaIl.EmitBefore(il, firstMatLoad,
+                        il.Create(OpCodes.Ldloc, matVar), il.Create(OpCodes.Ldnull),
+                        il.Create(OpCodes.Call, objEqRef), il.Create(OpCodes.Brtrue, nextJTarget));
                     changed.Add(hofB7);
                     sites++;
                     log.Add("VitaScriptOpt: added null-material guard in hallOfFameFlowControl.<Start>b__7");
@@ -4737,37 +4257,30 @@ static class VitaScriptOpt
         List<string> errors)
     {
         int sites = 0;
-        AssemblyNameReference animRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.AnimationModule", StringComparison.OrdinalIgnoreCase));
-        AssemblyNameReference audioRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.AudioModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference animRef = VitaIl.FindAsm(module, "UnityEngine.AnimationModule");
+        AssemblyNameReference audioRef = VitaIl.FindAsm(module, "UnityEngine.AudioModule");
 
         // 16a. PejAiAnimator.Start(): set AnimatorCullingMode.CullUpdateTransforms on Vita.
         TypeDefinition aiAnim = module.GetType("PejAiAnimator");
-        MethodDefinition aiAnimStart = aiAnim != null
-            ? aiAnim.Methods.SingleOrDefault(m => m.Name == "Start" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fAiAnimator = aiAnim != null ? aiAnim.Fields.SingleOrDefault(f => f.Name == "animator") : null;
+        MethodDefinition aiAnimStart = VitaIl.Method(aiAnim, "Start", 0);
+        FieldDefinition fAiAnimator = VitaIl.Field(aiAnim, "animator");
         if (animRef == null || aiAnimStart == null || fAiAnimator == null)
         {
             errors.Add("VitaScriptOpt: missing PejAiAnimator.Start() or animator field");
         }
-        else if (!HasCallTo(aiAnimStart, ScriptOptCompatType, "ConfigureEnemyAnimator"))
+        else if (!VitaIl.HasCallTo(aiAnimStart, ScriptOptCompatType, "ConfigureEnemyAnimator"))
         {
             var animatorType = new TypeReference("UnityEngine", "Animator", module, animRef);
-            var cfgAnimRef = new MethodReference("ConfigureEnemyAnimator", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-            cfgAnimRef.Parameters.Add(new ParameterDefinition(animatorType));
-            var attachShadowRef = new MethodReference("AttachEnemyContactShadow", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-            attachShadowRef.Parameters.Add(new ParameterDefinition(aiAnim));
+            var cfgAnimRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "ConfigureEnemyAnimator", animatorType);
+            var attachShadowRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "AttachEnemyContactShadow", aiAnim);
 
             Repairs.Cleanup.LongBranches(aiAnimStart.Body);
             ILProcessor il = aiAnimStart.Body.GetILProcessor();
             Instruction first = aiAnimStart.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAiAnimator));
-            il.InsertBefore(first, il.Create(OpCodes.Call, cfgAnimRef));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Call, attachShadowRef));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fAiAnimator),
+                il.Create(OpCodes.Call, cfgAnimRef), il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Call, attachShadowRef));
             changed.Add(aiAnimStart);
             sites += 2;
             log.Add("VitaScriptOpt: wired ConfigureEnemyAnimator() + AttachEnemyContactShadow() in PejAiAnimator.Start()");
@@ -4775,14 +4288,10 @@ static class VitaScriptOpt
 
         // 16b. PejAiController.CanSeePlayer() & CanSeePlayer360(): same-frame dedup + Vita slow-mo/distant stagger.
         TypeDefinition aiCtrl = module.GetType("PejAiController");
-        MethodDefinition canSeePlayer = aiCtrl != null
-            ? aiCtrl.Methods.SingleOrDefault(m => m.Name == "CanSeePlayer" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        MethodDefinition canSeePlayer360 = aiCtrl != null
-            ? aiCtrl.Methods.SingleOrDefault(m => m.Name == "CanSeePlayer360" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fCurAfterGlow = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "_currentCanSeeAfterGlow") : null;
-        FieldDefinition fAfterGlowTime = aiCtrl != null ? aiCtrl.Fields.SingleOrDefault(f => f.Name == "canSeeAfterGlowTime") : null;
+        MethodDefinition canSeePlayer = VitaIl.Method(aiCtrl, "CanSeePlayer", 0);
+        MethodDefinition canSeePlayer360 = VitaIl.Method(aiCtrl, "CanSeePlayer360", 0);
+        FieldDefinition fCurAfterGlow = VitaIl.Field(aiCtrl, "_currentCanSeeAfterGlow");
+        FieldDefinition fAfterGlowTime = VitaIl.Field(aiCtrl, "canSeeAfterGlowTime");
         if (aiCtrl == null || canSeePlayer == null || canSeePlayer360 == null ||
             fCurAfterGlow == null || fAfterGlowTime == null)
         {
@@ -4790,18 +4299,9 @@ static class VitaScriptOpt
         }
         else
         {
-            var tryCachedSightRef = new MethodReference("TryGetCachedCanSeePlayer", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-            tryCachedSightRef.Parameters.Add(new ParameterDefinition(aiCtrl));
-            tryCachedSightRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-            tryCachedSightRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-            tryCachedSightRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Single)));
-            tryCachedSightRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-            tryCachedSightRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+            var tryCachedSightRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "TryGetCachedCanSeePlayer", aiCtrl, module.TypeSystem.Boolean, module.TypeSystem.Boolean, new ByReferenceType(module.TypeSystem.Single), module.TypeSystem.Single, new ByReferenceType(module.TypeSystem.Boolean));
 
-            var recordSightRef = new MethodReference("RecordCanSeePlayer", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-            recordSightRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-            recordSightRef.Parameters.Add(new ParameterDefinition(aiCtrl));
-            recordSightRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+            var recordSightRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "RecordCanSeePlayer", module.TypeSystem.Boolean, aiCtrl, module.TypeSystem.Boolean);
 
             MethodDefinition[] sightMethods = new[] { canSeePlayer, canSeePlayer360 };
             bool[] ignoreAngles = new[] { false, true };
@@ -4811,7 +4311,7 @@ static class VitaScriptOpt
             for (int mIdx = 0; mIdx < sightMethods.Length; mIdx++)
             {
                 MethodDefinition sm = sightMethods[mIdx];
-                if (HasCallTo(sm, ScriptOptCompatType, "TryGetCachedCanSeePlayer"))
+                if (VitaIl.HasCallTo(sm, ScriptOptCompatType, "TryGetCachedCanSeePlayer"))
                     continue;
 
                 Instruction targetCall = null;
@@ -4838,18 +4338,15 @@ static class VitaScriptOpt
 
                 ILProcessor il = sm.Body.GetILProcessor();
                 Instruction first = sm.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(ignoreAngles[mIdx] ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0));
-                il.InsertBefore(first, il.Create(updateAfterGlows[mIdx] ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldflda, fCurAfterGlow));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAfterGlowTime));
-                il.InsertBefore(first, il.Create(OpCodes.Ldloca, cachedResVar));
-                il.InsertBefore(first, il.Create(OpCodes.Call, tryCachedSightRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-                il.InsertBefore(first, il.Create(OpCodes.Ldloc, cachedResVar));
-                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0),
+                    il.Create(ignoreAngles[mIdx] ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0),
+                    il.Create(updateAfterGlows[mIdx] ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fCurAfterGlow),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fAfterGlowTime),
+                    il.Create(OpCodes.Ldloca, cachedResVar), il.Create(OpCodes.Call, tryCachedSightRef),
+                    il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ldloc, cachedResVar),
+                    il.Create(OpCodes.Ret));
 
                 // Record CanSeeTarget() result right after the call.
                 Instruction ldSelf = il.Create(OpCodes.Ldarg_0);
@@ -4869,30 +4366,23 @@ static class VitaScriptOpt
 
         // 16c. EnemySFXModulation.Update(): skip when AudioSource is idle or staggered on Vita.
         TypeDefinition enemySfx = module.GetType("EnemySFXModulation");
-        MethodDefinition enemySfxUpdate = enemySfx != null
-            ? enemySfx.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fEnemySfxSrc = enemySfx != null ? enemySfx.Fields.SingleOrDefault(f => f.Name == "audiosource") : null;
+        MethodDefinition enemySfxUpdate = VitaIl.Method(enemySfx, "Update", 0);
+        FieldDefinition fEnemySfxSrc = VitaIl.Field(enemySfx, "audiosource");
         if (audioRef == null || enemySfx == null || enemySfxUpdate == null || fEnemySfxSrc == null)
         {
             errors.Add("VitaScriptOpt: missing EnemySFXModulation.Update() or audiosource field");
         }
-        else if (!HasCallTo(enemySfxUpdate, ScriptOptCompatType, "ShouldSkipEnemySfxUpdate"))
+        else if (!VitaIl.HasCallTo(enemySfxUpdate, ScriptOptCompatType, "ShouldSkipEnemySfxUpdate"))
         {
             var audioSrcType = new TypeReference("UnityEngine", "AudioSource", module, audioRef);
-            var skipSfxRef = new MethodReference("ShouldSkipEnemySfxUpdate", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-            skipSfxRef.Parameters.Add(new ParameterDefinition(enemySfx));
-            skipSfxRef.Parameters.Add(new ParameterDefinition(audioSrcType));
+            var skipSfxRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipEnemySfxUpdate", enemySfx, audioSrcType);
 
             Repairs.Cleanup.LongBranches(enemySfxUpdate.Body);
             ILProcessor il = enemySfxUpdate.Body.GetILProcessor();
             Instruction first = enemySfxUpdate.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fEnemySfxSrc));
-            il.InsertBefore(first, il.Create(OpCodes.Call, skipSfxRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fEnemySfxSrc),
+                il.Create(OpCodes.Call, skipSfxRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
             changed.Add(enemySfxUpdate);
             sites++;
             log.Add("VitaScriptOpt: added Vita idle/stagger skip to EnemySFXModulation.Update()");
@@ -4900,31 +4390,23 @@ static class VitaScriptOpt
 
         // 16f. MonitorScreenController.Update(): skip redundant per-frame UpdateMaterialValues() after initial setup on Vita.
         TypeDefinition monCtrl = module.GetType("MonitorScreenController");
-        MethodDefinition monUpdate = monCtrl != null
-            ? monCtrl.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fMonPlayed = monCtrl != null ? monCtrl.Fields.SingleOrDefault(f => f.Name == "HasPlayedSoundAlready") : null;
-        FieldDefinition fMonNext = monCtrl != null ? monCtrl.Fields.SingleOrDefault(f => f.Name == "updateNextFrame") : null;
+        MethodDefinition monUpdate = VitaIl.Method(monCtrl, "Update", 0);
+        FieldDefinition fMonPlayed = VitaIl.Field(monCtrl, "HasPlayedSoundAlready");
+        FieldDefinition fMonNext = VitaIl.Field(monCtrl, "updateNextFrame");
         if (monCtrl == null || monUpdate == null || fMonPlayed == null || fMonNext == null)
         {
             errors.Add("VitaScriptOpt: missing MonitorScreenController.Update() or state fields");
         }
-        else if (!HasCallTo(monUpdate, ScriptOptCompatType, "ShouldSkipMonitorScreenUpdate"))
+        else if (!VitaIl.HasCallTo(monUpdate, ScriptOptCompatType, "ShouldSkipMonitorScreenUpdate"))
         {
-            var skipMonRef = new MethodReference("ShouldSkipMonitorScreenUpdate", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-            skipMonRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-            skipMonRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+            var skipMonRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipMonitorScreenUpdate", module.TypeSystem.Boolean, module.TypeSystem.Boolean);
 
             Repairs.Cleanup.LongBranches(monUpdate.Body);
             ILProcessor il = monUpdate.Body.GetILProcessor();
             Instruction first = monUpdate.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fMonPlayed));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, fMonNext));
-            il.InsertBefore(first, il.Create(OpCodes.Call, skipMonRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitThisFields(il, first, fMonPlayed, fMonNext);
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Call, skipMonRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
             changed.Add(monUpdate);
             sites++;
             log.Add("VitaScriptOpt: added Vita post-init skip to MonitorScreenController.Update()");
@@ -4932,16 +4414,14 @@ static class VitaScriptOpt
 
         // 16g. AudioManager.Update(): skip redundant Audios pitch loop when soundScale and count are unchanged.
         TypeDefinition audioMgr = module.GetType("AudioManager");
-        MethodDefinition audioMgrUpdate = audioMgr != null
-            ? audioMgr.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fSoundScale = audioMgr != null ? audioMgr.Fields.SingleOrDefault(f => f.Name == "soundScale") : null;
-        FieldDefinition fAudios = audioMgr != null ? audioMgr.Fields.SingleOrDefault(f => f.Name == "Audios") : null;
+        MethodDefinition audioMgrUpdate = VitaIl.Method(audioMgr, "Update", 0);
+        FieldDefinition fSoundScale = VitaIl.Field(audioMgr, "soundScale");
+        FieldDefinition fAudios = VitaIl.Field(audioMgr, "Audios");
         if (audioMgr == null || audioMgrUpdate == null || fSoundScale == null || fAudios == null)
         {
             errors.Add("VitaScriptOpt: missing AudioManager.Update() or soundScale/Audios fields");
         }
-        else if (!HasCallTo(audioMgrUpdate, ScriptOptCompatType, "ShouldUpdateAudioPitches"))
+        else if (!VitaIl.HasCallTo(audioMgrUpdate, ScriptOptCompatType, "ShouldUpdateAudioPitches"))
         {
             Instruction loopInit = null;
             Instruction updateMixersLdarg = null;
@@ -4985,9 +4465,7 @@ static class VitaScriptOpt
             }
             else
             {
-                var shouldUpdatePitchRef = new MethodReference("ShouldUpdateAudioPitches", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                shouldUpdatePitchRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                shouldUpdatePitchRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                var shouldUpdatePitchRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldUpdateAudioPitches", module.TypeSystem.Single, module.TypeSystem.Int32);
 
                 Repairs.Cleanup.LongBranches(audioMgrUpdate.Body);
                 ILProcessor il = audioMgrUpdate.Body.GetILProcessor();
@@ -5000,14 +4478,11 @@ static class VitaScriptOpt
                     if (ins.Operand == loopInit)
                         ins.Operand = guardStart;
                 }
-                il.InsertBefore(loopInit, guardStart);
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fSoundScale));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fAudios));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Callvirt, listGetCountRef));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Call, shouldUpdatePitchRef));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Brfalse, updateMixersLdarg));
-                il.InsertBefore(loopInit, origLoopInit);
+                VitaIl.EmitBefore(il, loopInit,
+                    guardStart, il.Create(OpCodes.Ldfld, fSoundScale), il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldfld, fAudios), il.Create(OpCodes.Callvirt, listGetCountRef),
+                    il.Create(OpCodes.Call, shouldUpdatePitchRef), il.Create(OpCodes.Brfalse, updateMixersLdarg),
+                    origLoopInit);
                 il.Remove(loopInit);
 
                 changed.Add(audioMgrUpdate);
@@ -5018,12 +4493,10 @@ static class VitaScriptOpt
 
         // 16h. PiotrThis.GetCurrentBone(): assign BonesCache = SkinnedMeshRenderer.bones directly (1 call instead of 2*N+1).
         TypeDefinition piotrType = module.GetType("PiotrThis");
-        MethodDefinition getCurBone = piotrType != null
-            ? piotrType.Methods.SingleOrDefault(m => m.Name == "GetCurrentBone" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fBonesCache = piotrType != null ? piotrType.Fields.SingleOrDefault(f => f.Name == "BonesCache") : null;
-        FieldDefinition fSmr = piotrType != null ? piotrType.Fields.SingleOrDefault(f => f.Name == "SkinnedMeshRenderer") : null;
-        FieldDefinition fCurBoneIdx = piotrType != null ? piotrType.Fields.SingleOrDefault(f => f.Name == "CurrentBoneIndex") : null;
+        MethodDefinition getCurBone = VitaIl.Method(piotrType, "GetCurrentBone", 0);
+        FieldDefinition fBonesCache = VitaIl.Field(piotrType, "BonesCache");
+        FieldDefinition fSmr = VitaIl.Field(piotrType, "SkinnedMeshRenderer");
+        FieldDefinition fCurBoneIdx = VitaIl.Field(piotrType, "CurrentBoneIndex");
         if (piotrType == null || getCurBone == null || fBonesCache == null || fSmr == null || fCurBoneIdx == null)
         {
             errors.Add("VitaScriptOpt: missing PiotrThis.GetCurrentBone() or bone cache fields");
@@ -5085,12 +4558,9 @@ static class VitaScriptOpt
     {
         int sites = 0;
 
-        AssemblyNameReference animRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.AnimationModule", StringComparison.OrdinalIgnoreCase));
-        AssemblyNameReference aiRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.AIModule", StringComparison.OrdinalIgnoreCase));
-        AssemblyNameReference physRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.PhysicsModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference animRef = VitaIl.FindAsm(module, "UnityEngine.AnimationModule");
+        AssemblyNameReference aiRef = VitaIl.FindAsm(module, "UnityEngine.AIModule");
+        AssemblyNameReference physRef = VitaIl.FindAsm(module, "UnityEngine.PhysicsModule");
 
         var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
         var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
@@ -5099,7 +4569,7 @@ static class VitaScriptOpt
         var vec3Type = new TypeReference("UnityEngine", "Vector3", module, coreRef) { IsValueType = true };
         var quatType = new TypeReference("UnityEngine", "Quaternion", module, coreRef) { IsValueType = true };
         var animCurveType = new TypeReference("UnityEngine", "AnimationCurve", module, coreRef);
-        var getTransformRef = new MethodReference("get_transform", transformType, componentType) { HasThis = true };
+        var getTransformRef = VitaIl.InstRef(componentType, transformType, "get_transform");
 
         // 17a. PejAiAnimator: reduced-rate 15 Hz staggered Animator stepping + Kill cleanup +
         //      UpdateBodyRotation transform dirty-guard + GunfightLayerToAimIK curve cache +
@@ -5115,24 +4585,24 @@ static class VitaScriptOpt
         {
             var animatorType = new TypeReference("UnityEngine", "Animator", module, animRef);
 
-            MethodDefinition animLate = aiAnim.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0);
-            MethodDefinition animKill = aiAnim.Methods.SingleOrDefault(m => m.Name == "Kill" && m.HasBody && m.Parameters.Count == 1);
-            MethodDefinition animBodyRot = aiAnim.Methods.SingleOrDefault(m => m.Name == "UpdateBodyRotation" && m.HasBody && m.Parameters.Count == 0);
-            MethodDefinition animUpdate = aiAnim.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
-            MethodDefinition animUpdateMove = aiAnim.Methods.SingleOrDefault(m => m.Name == "UpdateMovement" && m.HasBody && m.Parameters.Count == 3);
-            MethodDefinition animSetGuard = aiAnim.Methods.SingleOrDefault(m => m.Name == "set_Guard" && m.HasBody && m.Parameters.Count == 1);
+            MethodDefinition animLate = VitaIl.Method(aiAnim, "LateUpdate", 0);
+            MethodDefinition animKill = VitaIl.Method(aiAnim, "Kill", 1);
+            MethodDefinition animBodyRot = VitaIl.Method(aiAnim, "UpdateBodyRotation", 0);
+            MethodDefinition animUpdate = VitaIl.Method(aiAnim, "Update", 0);
+            MethodDefinition animUpdateMove = VitaIl.Method(aiAnim, "UpdateMovement", 3);
+            MethodDefinition animSetGuard = VitaIl.Method(aiAnim, "set_Guard", 1);
 
-            FieldDefinition fAnimator = aiAnim.Fields.SingleOrDefault(f => f.Name == "animator");
-            FieldDefinition fMind = aiAnim.Fields.SingleOrDefault(f => f.Name == "mind");
-            FieldDefinition fWeapon = aiAnim.Fields.SingleOrDefault(f => f.Name == "weapon");
-            FieldDefinition fToKill = aiAnim.Fields.SingleOrDefault(f => f.Name == "toKill");
-            FieldDefinition fGrabWeight = aiAnim.Fields.SingleOrDefault(f => f.Name == "grabIKWeight");
-            FieldDefinition fGrabDesired = aiAnim.Fields.SingleOrDefault(f => f.Name == "grabIKWeightDesired");
-            FieldDefinition fMeleeWeight = aiAnim.Fields.SingleOrDefault(f => f.Name == "meleeLayerWeight");
-            FieldDefinition fMeleeWepWeight = aiAnim.Fields.SingleOrDefault(f => f.Name == "meleeWeaponLayerWeight");
-            FieldDefinition fUseBodyRot = aiAnim.Fields.SingleOrDefault(f => f.Name == "useBodyRotation");
-            FieldDefinition fAnimAimWeight = aiAnim.Fields.SingleOrDefault(f => f.Name == "animAimIKWeight");
-            FieldDefinition fDeferredBullet = gunWeaponType.Fields.SingleOrDefault(f => f.Name == "deferredBulletSpawn");
+            FieldDefinition fAnimator = VitaIl.Field(aiAnim, "animator");
+            FieldDefinition fMind = VitaIl.Field(aiAnim, "mind");
+            FieldDefinition fWeapon = VitaIl.Field(aiAnim, "weapon");
+            FieldDefinition fToKill = VitaIl.Field(aiAnim, "toKill");
+            FieldDefinition fGrabWeight = VitaIl.Field(aiAnim, "grabIKWeight");
+            FieldDefinition fGrabDesired = VitaIl.Field(aiAnim, "grabIKWeightDesired");
+            FieldDefinition fMeleeWeight = VitaIl.Field(aiAnim, "meleeLayerWeight");
+            FieldDefinition fMeleeWepWeight = VitaIl.Field(aiAnim, "meleeWeaponLayerWeight");
+            FieldDefinition fUseBodyRot = VitaIl.Field(aiAnim, "useBodyRotation");
+            FieldDefinition fAnimAimWeight = VitaIl.Field(aiAnim, "animAimIKWeight");
+            FieldDefinition fDeferredBullet = VitaIl.Field(gunWeaponType, "deferredBulletSpawn");
 
             if (animLate == null || animKill == null || animBodyRot == null || animUpdate == null ||
                 animUpdateMove == null || animSetGuard == null ||
@@ -5144,7 +4614,7 @@ static class VitaScriptOpt
             }
             else
             {
-                if (!HasCallTo(animLate, ScriptOptCompatType, "PrepareEnemyAnimatorLateUpdate"))
+                if (!VitaIl.HasCallTo(animLate, ScriptOptCompatType, "PrepareEnemyAnimatorLateUpdate"))
                 {
                     // Find `ldarg.0; ldfld PejAiAnimator::Poser` (bone-posing start right after UpdateBodyRotation).
                     Instruction poserLoad = null;
@@ -5180,17 +4650,7 @@ static class VitaScriptOpt
                     }
                     else
                     {
-                        var prepRef = new MethodReference("PrepareEnemyAnimatorLateUpdate", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                        prepRef.Parameters.Add(new ParameterDefinition(aiAnim));
-                        prepRef.Parameters.Add(new ParameterDefinition(animatorType));
-                        prepRef.Parameters.Add(new ParameterDefinition(aiCtrl));
-                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-                        prepRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                        var prepRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "PrepareEnemyAnimatorLateUpdate", aiAnim, animatorType, aiCtrl, module.TypeSystem.Boolean, module.TypeSystem.Boolean, module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Single, module.TypeSystem.Boolean, module.TypeSystem.Boolean);
 
                         Repairs.Cleanup.LongBranches(animLate.Body);
                         animLate.Body.InitLocals = true;
@@ -5203,37 +4663,19 @@ static class VitaScriptOpt
                         Instruction afterGunLbl = il.Create(OpCodes.Ldarg_0);
 
                         il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAnimator));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fMind));
+                        VitaIl.EmitThisFields(il, first, fAnimator, fMind);
                         // deferredBulletSpawn = (weapon is GunPejAiWeapon) ? ((GunPejAiWeapon)weapon).deferredBulletSpawn : false
-                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fWeapon));
-                        il.InsertBefore(first, il.Create(OpCodes.Isinst, gunWeaponType));
-                        il.InsertBefore(first, il.Create(OpCodes.Dup));
-                        il.InsertBefore(first, il.Create(OpCodes.Brfalse, notGunLbl));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fDeferredBullet));
-                        il.InsertBefore(first, il.Create(OpCodes.Br, afterGunLbl));
-                        il.InsertBefore(first, notGunLbl);
-                        il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
-                        il.InsertBefore(first, afterGunLbl);
-                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fToKill));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fGrabWeight));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fGrabDesired));
+                        VitaIl.EmitBefore(il, first,
+                            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fWeapon),
+                            il.Create(OpCodes.Isinst, gunWeaponType), il.Create(OpCodes.Dup),
+                            il.Create(OpCodes.Brfalse, notGunLbl), il.Create(OpCodes.Ldfld, fDeferredBullet),
+                            il.Create(OpCodes.Br, afterGunLbl), notGunLbl, il.Create(OpCodes.Ldc_I4_0),
+                            afterGunLbl, il.Create(OpCodes.Ldfld, fToKill));
+                        VitaIl.EmitThisFields(il, first, fGrabWeight, fGrabDesired);
                         il.InsertBefore(first, il.Create(OpCodes.Add));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fMeleeWeight));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fMeleeWepWeight));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fUseBodyRot));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                        il.InsertBefore(first, il.Create(OpCodes.Ldfld, fAnimAimWeight));
-                        il.InsertBefore(first, il.Create(OpCodes.Call, prepRef));
-                        il.InsertBefore(first, il.Create(OpCodes.Stloc, steppedVar));
+                        VitaIl.EmitThisFields(il, first, fMeleeWeight, fMeleeWepWeight, fUseBodyRot, fAnimAimWeight);
+                        VitaIl.EmitBefore(il, first,
+                            il.Create(OpCodes.Call, prepRef), il.Create(OpCodes.Stloc, steppedVar));
 
                         // After UpdateBodyRotation(), if !steppedVar skip bone posing (Poser, Spine.RotateAround, LookAtIK, WeaponSocketIK, meleeWeaponIK).
                         // Redirect any branch targeting poserLoad to our check so both toKill branches hit it cleanly.
@@ -5243,14 +4685,11 @@ static class VitaScriptOpt
                             if (ins.Operand == poserLoad)
                                 ins.Operand = checkStepped;
                         }
-                        il.InsertBefore(poserLoad, checkStepped);
-                        il.InsertBefore(poserLoad, il.Create(OpCodes.Brfalse, retIns));
+                        VitaIl.EmitBefore(il, poserLoad, checkStepped, il.Create(OpCodes.Brfalse, retIns));
 
                         if (evalCall != null)
                         {
-                            var evalCachedRef = new MethodReference("EvaluateGunfightAimIKCached", module.TypeSystem.Single, scriptOptType) { HasThis = false };
-                            evalCachedRef.Parameters.Add(new ParameterDefinition(animCurveType));
-                            evalCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                            var evalCachedRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Single, "EvaluateGunfightAimIKCached", animCurveType, module.TypeSystem.Single);
                             evalCall.OpCode = OpCodes.Call;
                             evalCall.Operand = evalCachedRef;
                         }
@@ -5261,15 +4700,13 @@ static class VitaScriptOpt
                     }
                 }
 
-                if (!HasCallTo(animKill, ScriptOptCompatType, "OnEnemyAnimatorKilled"))
+                if (!VitaIl.HasCallTo(animKill, ScriptOptCompatType, "OnEnemyAnimatorKilled"))
                 {
-                    var onKillRef = new MethodReference("OnEnemyAnimatorKilled", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                    onKillRef.Parameters.Add(new ParameterDefinition(aiAnim));
+                    var onKillRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "OnEnemyAnimatorKilled", aiAnim);
                     Repairs.Cleanup.LongBranches(animKill.Body);
                     ILProcessor il = animKill.Body.GetILProcessor();
                     Instruction first = animKill.Body.Instructions[0];
-                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(first, il.Create(OpCodes.Call, onKillRef));
+                    VitaIl.EmitBefore(il, first, il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, onKillRef));
                     changed.Add(animKill);
                     sites++;
                 }
@@ -5277,11 +4714,10 @@ static class VitaScriptOpt
                 // Filter PejAiAnimator.Kill() ragdoll GlassBreaker attachments to core bones on Vita.
                 TypeDefinition glassBreakerType = module.GetType("GlassBreaker");
                 if (glassBreakerType != null &&
-                    !HasCallTo(animKill, ScriptOptCompatType, "MaybeAddRagdollGlassBreaker"))
+                    !VitaIl.HasCallTo(animKill, ScriptOptCompatType, "MaybeAddRagdollGlassBreaker"))
                 {
                     int replacedGb = 0;
-                    var maybeGbRef = new MethodReference("MaybeAddRagdollGlassBreaker", glassBreakerType, scriptOptType) { HasThis = false };
-                    maybeGbRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+                    var maybeGbRef = VitaIl.StaticRef(scriptOptType, glassBreakerType, "MaybeAddRagdollGlassBreaker", gameObjectType);
                     foreach (Instruction ins in animKill.Body.Instructions)
                     {
                         var gim = ins.Operand as GenericInstanceMethod;
@@ -5306,7 +4742,7 @@ static class VitaScriptOpt
                 }
 
                 // PejAiAnimator.UpdateBodyRotation(): dirty-guard transform position/rotation writes.
-                if (!HasCallTo(animBodyRot, ScriptOptCompatType, "SetEnemyBodyTransformIfChanged"))
+                if (!VitaIl.HasCallTo(animBodyRot, ScriptOptCompatType, "SetEnemyBodyTransformIfChanged"))
                 {
                     MethodDefinition getBodyPos = aiCtrl.Methods.SingleOrDefault(m => m.Name == "GetBodyPosition" && m.Parameters.Count == 0);
                     MethodDefinition getBodyRot = aiCtrl.Methods.SingleOrDefault(m => m.Name == "GetBodyRotation" && m.Parameters.Count == 0);
@@ -5314,10 +4750,7 @@ static class VitaScriptOpt
                         i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "op_Inequality");
                     if (getBodyPos != null && getBodyRot != null && opNeq != null)
                     {
-                        var setBodyTfRef = new MethodReference("SetEnemyBodyTransformIfChanged", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                        setBodyTfRef.Parameters.Add(new ParameterDefinition(transformType));
-                        setBodyTfRef.Parameters.Add(new ParameterDefinition(vec3Type));
-                        setBodyTfRef.Parameters.Add(new ParameterDefinition(quatType));
+                        var setBodyTfRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "SetEnemyBodyTransformIfChanged", transformType, vec3Type, quatType);
 
                         animBodyRot.Body.Instructions.Clear();
                         animBodyRot.Body.Variables.Clear();
@@ -5349,20 +4782,11 @@ static class VitaScriptOpt
                 // PejAiAnimator AND PejAiController (including nested behaviours such as
                 // TurnLeftBehaviour, TurnRightBehaviour, HideBehaviour, HackerBehaviour) so no raw
                 // writer can ever bypass s_AnimBools/s_AnimFloats/s_AnimInts and desync the cache.
-                var setFloatCachedRef = new MethodReference("SetAnimatorFloatCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                setFloatCachedRef.Parameters.Add(new ParameterDefinition(animatorType));
-                setFloatCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                setFloatCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                var setFloatCachedRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "SetAnimatorFloatCached", animatorType, module.TypeSystem.Int32, module.TypeSystem.Single);
 
-                var setIntCachedRef = new MethodReference("SetAnimatorIntCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                setIntCachedRef.Parameters.Add(new ParameterDefinition(animatorType));
-                setIntCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                setIntCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                var setIntCachedRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "SetAnimatorIntCached", animatorType, module.TypeSystem.Int32, module.TypeSystem.Int32);
 
-                var setBoolCachedRef = new MethodReference("SetAnimatorBoolCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                setBoolCachedRef.Parameters.Add(new ParameterDefinition(animatorType));
-                setBoolCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-                setBoolCachedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                var setBoolCachedRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "SetAnimatorBoolCached", animatorType, module.TypeSystem.Int32, module.TypeSystem.Boolean);
 
                 var enemyAnimTypes = new List<TypeDefinition> { aiAnim, aiCtrl };
                 var typeQueue = new Queue<TypeDefinition>(enemyAnimTypes);
@@ -5436,24 +4860,19 @@ static class VitaScriptOpt
             var navAgentType = new TypeReference("UnityEngine.AI", "NavMeshAgent", module, aiRef);
             var rigidbodyType = new TypeReference("UnityEngine", "Rigidbody", module, physRef);
 
-            MethodDefinition getCurVel = aiCtrl.Methods.SingleOrDefault(m => m.Name == "GetCurrentVelocity" && m.HasBody && m.Parameters.Count == 1);
-            MethodDefinition updateSpeed = aiCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateSpeed" && m.HasBody && m.Parameters.Count == 0);
-            MethodDefinition updateBodyFocus = aiCtrl.Methods.SingleOrDefault(m => m.Name == "UpdateBodyFocus" && m.HasBody && m.Parameters.Count == 0);
-            FieldDefinition fIsBrick = aiCtrl.Fields.SingleOrDefault(f => f.Name == "IsBrick");
-            FieldDefinition fAgent = aiCtrl.Fields.SingleOrDefault(f => f.Name == "_agent");
-            FieldDefinition fRb = aiCtrl.Fields.SingleOrDefault(f => f.Name == "_rigidbody");
-            FieldDefinition fWalkSpeed = aiCtrl.Fields.SingleOrDefault(f => f.Name == "WalkingSpeed");
-            FieldDefinition fBodyRot = aiCtrl.Fields.SingleOrDefault(f => f.Name == "bodyRotation");
+            MethodDefinition getCurVel = VitaIl.Method(aiCtrl, "GetCurrentVelocity", 1);
+            MethodDefinition updateSpeed = VitaIl.Method(aiCtrl, "UpdateSpeed", 0);
+            MethodDefinition updateBodyFocus = VitaIl.Method(aiCtrl, "UpdateBodyFocus", 0);
+            FieldDefinition fIsBrick = VitaIl.Field(aiCtrl, "IsBrick");
+            FieldDefinition fAgent = VitaIl.Field(aiCtrl, "_agent");
+            FieldDefinition fRb = VitaIl.Field(aiCtrl, "_rigidbody");
+            FieldDefinition fWalkSpeed = VitaIl.Field(aiCtrl, "WalkingSpeed");
+            FieldDefinition fBodyRot = VitaIl.Field(aiCtrl, "bodyRotation");
 
             if (getCurVel != null && fIsBrick != null && fAgent != null && fRb != null && fWalkSpeed != null &&
-                !HasCallTo(getCurVel, ScriptOptCompatType, "FastGetCurrentVelocity"))
+                !VitaIl.HasCallTo(getCurVel, ScriptOptCompatType, "FastGetCurrentVelocity"))
             {
-                var fastVelRef = new MethodReference("FastGetCurrentVelocity", vec2Type, scriptOptType) { HasThis = false };
-                fastVelRef.Parameters.Add(new ParameterDefinition(aiCtrl));
-                fastVelRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-                fastVelRef.Parameters.Add(new ParameterDefinition(navAgentType));
-                fastVelRef.Parameters.Add(new ParameterDefinition(rigidbodyType));
-                fastVelRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                var fastVelRef = VitaIl.StaticRef(scriptOptType, vec2Type, "FastGetCurrentVelocity", aiCtrl, module.TypeSystem.Boolean, navAgentType, rigidbodyType, module.TypeSystem.Single);
 
                 getCurVel.Body.Instructions.Clear();
                 getCurVel.Body.Variables.Clear();
@@ -5475,11 +4894,9 @@ static class VitaScriptOpt
                 log.Add("VitaScriptOpt: cached per-frame NavMeshAgent velocity in PejAiController.GetCurrentVelocity()");
             }
 
-            if (updateSpeed != null && !HasCallTo(updateSpeed, ScriptOptCompatType, "SetAgentSpeedCached"))
+            if (updateSpeed != null && !VitaIl.HasCallTo(updateSpeed, ScriptOptCompatType, "SetAgentSpeedCached"))
             {
-                var setSpeedRef = new MethodReference("SetAgentSpeedCached", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                setSpeedRef.Parameters.Add(new ParameterDefinition(navAgentType));
-                setSpeedRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                var setSpeedRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "SetAgentSpeedCached", navAgentType, module.TypeSystem.Single);
 
                 bool mod = false;
                 foreach (Instruction ins in updateSpeed.Body.Instructions)
@@ -5503,7 +4920,7 @@ static class VitaScriptOpt
             }
 
             if (updateBodyFocus != null && fBodyRot != null &&
-                !HasCallTo(updateBodyFocus, ScriptOptCompatType, "SetEnemyRootYawIfChanged"))
+                !VitaIl.HasCallTo(updateBodyFocus, ScriptOptCompatType, "SetEnemyRootYawIfChanged"))
             {
                 // Replace trailing `ldarg.0; call get_transform; ldc.r4 0; ldarg.0; ldfld bodyRotation; ldc.r4 0; call Euler; callvirt set_rotation`
                 Instruction setRotIns = null;
@@ -5534,9 +4951,7 @@ static class VitaScriptOpt
                         ldfldYaw != null && ldfldYaw.OpCode == OpCodes.Ldfld &&
                         ldfldYaw.Operand is FieldReference && ((FieldReference)ldfldYaw.Operand).Name == "bodyRotation")
                     {
-                        var setYawRef = new MethodReference("SetEnemyRootYawIfChanged", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                        setYawRef.Parameters.Add(new ParameterDefinition(transformType));
-                        setYawRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                        var setYawRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "SetEnemyRootYawIfChanged", transformType, module.TypeSystem.Single);
 
                         Repairs.Cleanup.LongBranches(updateBodyFocus.Body);
                         ILProcessor il = updateBodyFocus.Body.GetILProcessor();
@@ -5559,47 +4974,36 @@ static class VitaScriptOpt
         TypeDefinition envProbeType = module.GetType("EnvironmentProbe");
         if (aiEnvType != null && envProbeType != null)
         {
-            MethodDefinition pickRand = aiEnvType.Methods.SingleOrDefault(m => m.Name == "PickRandomLocation" && m.HasBody && m.Parameters.Count == 2);
-            if (pickRand != null && !HasCallTo(pickRand, ScriptOptCompatType, "FastPickRandomLocation"))
+            MethodDefinition pickRand = VitaIl.Method(aiEnvType, "PickRandomLocation", 2);
+            if (pickRand != null && !VitaIl.HasCallTo(pickRand, ScriptOptCompatType, "FastPickRandomLocation"))
             {
-                var fastRandRef = new MethodReference("FastPickRandomLocation", vec3Type, scriptOptType) { HasThis = false };
-                fastRandRef.Parameters.Add(new ParameterDefinition(vec3Type));
-                fastRandRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(envProbeType)));
+                var fastRandRef = VitaIl.StaticRef(scriptOptType, vec3Type, "FastPickRandomLocation", vec3Type, new ByReferenceType(envProbeType));
 
                 Repairs.Cleanup.LongBranches(pickRand.Body);
                 ILProcessor il = pickRand.Body.GetILProcessor();
                 Instruction first = pickRand.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
-                il.InsertBefore(first, il.Create(OpCodes.Call, fastRandRef));
-                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, first),
+                    il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Call, fastRandRef),
+                    il.Create(OpCodes.Ret));
                 changed.Add(pickRand);
                 sites++;
                 log.Add("VitaScriptOpt: added Vita lazy NavMesh fast path to AIEnvironment.PickRandomLocation()");
             }
 
-            MethodDefinition pickWorst = aiEnvType.Methods.SingleOrDefault(m => m.Name == "PickWorstLocation" && m.HasBody && m.Parameters.Count == 4);
-            if (pickWorst != null && !HasCallTo(pickWorst, ScriptOptCompatType, "FastPickWorstLocation"))
+            MethodDefinition pickWorst = VitaIl.Method(aiEnvType, "PickWorstLocation", 4);
+            if (pickWorst != null && !VitaIl.HasCallTo(pickWorst, ScriptOptCompatType, "FastPickWorstLocation"))
             {
-                var fastWorstRef = new MethodReference("FastPickWorstLocation", vec3Type, scriptOptType) { HasThis = false };
-                fastWorstRef.Parameters.Add(new ParameterDefinition(vec3Type));
-                fastWorstRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(envProbeType)));
-                fastWorstRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                fastWorstRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                var fastWorstRef = VitaIl.StaticRef(scriptOptType, vec3Type, "FastPickWorstLocation", vec3Type, new ByReferenceType(envProbeType), module.TypeSystem.Single, module.TypeSystem.Single);
 
                 Repairs.Cleanup.LongBranches(pickWorst.Body);
                 ILProcessor il = pickWorst.Body.GetILProcessor();
                 Instruction first = pickWorst.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_3));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_S, pickWorst.Parameters[3]));
-                il.InsertBefore(first, il.Create(OpCodes.Call, fastWorstRef));
-                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, first),
+                    il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Ldarg_3),
+                    il.Create(OpCodes.Ldarg_S, pickWorst.Parameters[3]), il.Create(OpCodes.Call, fastWorstRef),
+                    il.Create(OpCodes.Ret));
                 changed.Add(pickWorst);
                 sites++;
                 log.Add("VitaScriptOpt: added Vita lazy NavMesh fast path to AIEnvironment.PickWorstLocation()");
@@ -5618,17 +5022,15 @@ static class VitaScriptOpt
         }
         else
         {
-            MethodDefinition piotrOnEnable = piotrType.Methods.SingleOrDefault(m => m.Name == "OnEnable" && m.HasBody && m.Parameters.Count == 0);
-            MethodDefinition piotrFixed = piotrType.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.HasBody && m.Parameters.Count == 0);
-            if (piotrOnEnable != null && piotrFixed != null && !HasCallTo(piotrOnEnable, ScriptOptCompatType, "RegisterActivePiotrFixed"))
+            MethodDefinition piotrOnEnable = VitaIl.Method(piotrType, "OnEnable", 0);
+            MethodDefinition piotrFixed = VitaIl.Method(piotrType, "FixedUpdate", 0);
+            if (piotrOnEnable != null && piotrFixed != null && !VitaIl.HasCallTo(piotrOnEnable, ScriptOptCompatType, "RegisterActivePiotrFixed"))
             {
-                var regFixedRef = new MethodReference("RegisterActivePiotrFixed", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                regFixedRef.Parameters.Add(new ParameterDefinition(piotrType));
+                var regFixedRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterActivePiotrFixed", piotrType);
                 Repairs.Cleanup.LongBranches(piotrOnEnable.Body);
                 ILProcessor il = piotrOnEnable.Body.GetILProcessor();
                 Instruction first = piotrOnEnable.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Call, regFixedRef));
+                VitaIl.EmitBefore(il, first, il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, regFixedRef));
                 changed.Add(piotrOnEnable);
 
                 piotrFixed.Name = "__VitaRemovedFixedUpdate";
@@ -5637,7 +5039,7 @@ static class VitaScriptOpt
                 MethodDefinition replaysFixed = shReplaysType.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.Parameters.Count == 0);
                 if (replaysFixed == null)
                 {
-                    var tickFixedRef = new MethodReference("TickActivePiotrFixedUpdates", module.TypeSystem.Void, scriptOptType) { HasThis = false };
+                    var tickFixedRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "TickActivePiotrFixedUpdates");
                     replaysFixed = new MethodDefinition(
                         "FixedUpdate",
                         MethodAttributes.Private | MethodAttributes.HideBySig,
@@ -5652,8 +5054,8 @@ static class VitaScriptOpt
                 log.Add("VitaScriptOpt: centralized PiotrThis.FixedUpdate() into SHReplays.SHReplays.FixedUpdate()");
             }
 
-            MethodDefinition getMimic = piotrType.Methods.SingleOrDefault(m => m.Name == "GetMimic" && m.HasBody && m.Parameters.Count == 0);
-            if (getMimic != null && !HasCallTo(getMimic, ScriptOptCompatType, "FastGetMeshMimic"))
+            MethodDefinition getMimic = VitaIl.Method(piotrType, "GetMimic", 0);
+            if (getMimic != null && !VitaIl.HasCallTo(getMimic, ScriptOptCompatType, "FastGetMeshMimic"))
             {
                 Instruction meshMimicCall = null;
                 foreach (Instruction ins in getMimic.Body.Instructions)
@@ -5669,9 +5071,7 @@ static class VitaScriptOpt
                 }
                 if (meshMimicCall != null)
                 {
-                    var fastMeshRef = new MethodReference("FastGetMeshMimic", meshMimicType, scriptOptType) { HasThis = false };
-                    fastMeshRef.Parameters.Add(new ParameterDefinition(mimicsMgrType));
-                    fastMeshRef.Parameters.Add(new ParameterDefinition(piotrType));
+                    var fastMeshRef = VitaIl.StaticRef(scriptOptType, meshMimicType, "FastGetMeshMimic", mimicsMgrType, piotrType);
                     meshMimicCall.OpCode = OpCodes.Call;
                     meshMimicCall.Operand = fastMeshRef;
                     changed.Add(getMimic);
@@ -5684,12 +5084,10 @@ static class VitaScriptOpt
         // 17e. GunPickup.ShatterInternal(): disable shard PiotrThis components BEFORE shatteredInstance.SetActive(true)
         //      on Vita when debris shard recording is off (eliminates f273 4.0ms PiotrThis.OnEnable spike).
         TypeDefinition gunPickup = module.GetType("GunPickup");
-        MethodDefinition shatterInt = gunPickup != null
-            ? gunPickup.Methods.SingleOrDefault(m => m.Name == "ShatterInternal" && m.HasBody && m.Parameters.Count == 1)
-            : null;
-        FieldDefinition fShatteredInst = gunPickup != null ? gunPickup.Fields.SingleOrDefault(f => f.Name == "shatteredInstance") : null;
+        MethodDefinition shatterInt = VitaIl.Method(gunPickup, "ShatterInternal", 1);
+        FieldDefinition fShatteredInst = VitaIl.Field(gunPickup, "shatteredInstance");
         if (shatterInt != null && fShatteredInst != null &&
-            !HasCallTo(shatterInt, ScriptOptCompatType, "PrepareGunShatterBeforeActivate"))
+            !VitaIl.HasCallTo(shatterInt, ScriptOptCompatType, "PrepareGunShatterBeforeActivate"))
         {
             Instruction setActiveTrue = null;
             foreach (Instruction ins in shatterInt.Body.Instructions)
@@ -5709,14 +5107,13 @@ static class VitaScriptOpt
             }
             if (setActiveTrue != null)
             {
-                var prepShatterRef = new MethodReference("PrepareGunShatterBeforeActivate", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                prepShatterRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+                var prepShatterRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "PrepareGunShatterBeforeActivate", gameObjectType);
                 Repairs.Cleanup.LongBranches(shatterInt.Body);
                 ILProcessor il = shatterInt.Body.GetILProcessor();
                 Instruction targetStart = setActiveTrue.Previous.Previous.Previous;
-                il.InsertBefore(targetStart, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(targetStart, il.Create(OpCodes.Ldfld, fShatteredInst));
-                il.InsertBefore(targetStart, il.Create(OpCodes.Call, prepShatterRef));
+                VitaIl.EmitBefore(il, targetStart,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fShatteredInst),
+                    il.Create(OpCodes.Call, prepShatterRef));
                 changed.Add(shatterInt);
                 sites++;
                 log.Add("VitaScriptOpt: suppressed wasted shard PiotrThis.OnEnable before GunPickup.ShatterInternal() SetActive(true)");
@@ -5725,9 +5122,7 @@ static class VitaScriptOpt
 
         // 17f. RendererWrapper.Init(): reuse V0 (sharedMaterials[]) instead of calling get_sharedMaterials() 3 times.
         TypeDefinition rwType = module.GetType("RendererWrapper");
-        MethodDefinition rwInit = rwType != null
-            ? rwType.Methods.SingleOrDefault(m => m.Name == "Init" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition rwInit = VitaIl.Method(rwType, "Init", 0);
         if (rwInit != null && rwInit.Body.Variables.Count >= 1 &&
             rwInit.Body.Variables[0].VariableType.FullName == "UnityEngine.Material[]")
         {
@@ -5768,27 +5163,18 @@ static class VitaScriptOpt
 
         // 17g. PejAiTarget.Update(): single-read fast path (PejAiLookAtTarget + AimTarget).
         TypeDefinition aiTargetType = module.GetType("PejAiTarget");
-        MethodDefinition aiTargetUpdate = aiTargetType != null
-            ? aiTargetType.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition aiTargetUpdate = VitaIl.Method(aiTargetType, "Update", 0);
         if (aiTargetType != null && aiTargetUpdate != null &&
-            !HasCallTo(aiTargetUpdate, ScriptOptCompatType, "FastPejAiTargetUpdate"))
+            !VitaIl.HasCallTo(aiTargetUpdate, ScriptOptCompatType, "FastPejAiTargetUpdate"))
         {
-            FieldDefinition fTargetPos = aiTargetType.Fields.SingleOrDefault(f => f.Name == "TargetPosition");
-            FieldDefinition fPrevPivot = aiTargetType.Fields.SingleOrDefault(f => f.Name == "prevPivotExists");
-            FieldDefinition fInSight = aiTargetType.Fields.SingleOrDefault(f => f.Name == "isTargetInSight");
+            FieldDefinition fTargetPos = VitaIl.Field(aiTargetType, "TargetPosition");
+            FieldDefinition fPrevPivot = VitaIl.Field(aiTargetType, "prevPivotExists");
+            FieldDefinition fInSight = VitaIl.Field(aiTargetType, "isTargetInSight");
             MethodDefinition mOnCorrect = aiTargetType.Methods.SingleOrDefault(m => m.Name == "OnTargetPositionCorrect" && m.Parameters.Count == 1);
             MethodDefinition mCorrectPos = aiTargetType.Methods.SingleOrDefault(m => m.Name == "CorrectPosition" && m.Parameters.Count == 0);
             if (fTargetPos != null && fPrevPivot != null && fInSight != null && mOnCorrect != null && mCorrectPos != null)
             {
-                var fastTargetRef = new MethodReference("FastPejAiTargetUpdate", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                fastTargetRef.Parameters.Add(new ParameterDefinition(aiTargetType));
-                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(vec3Type)));
-                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
-                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
-                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
-                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Single)));
-                fastTargetRef.Parameters.Add(new ParameterDefinition(new ByReferenceType(module.TypeSystem.Boolean)));
+                var fastTargetRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "FastPejAiTargetUpdate", aiTargetType, new ByReferenceType(vec3Type), new ByReferenceType(module.TypeSystem.Boolean), new ByReferenceType(module.TypeSystem.Boolean), new ByReferenceType(module.TypeSystem.Boolean), new ByReferenceType(module.TypeSystem.Single), new ByReferenceType(module.TypeSystem.Boolean));
 
                 aiTargetUpdate.Body.Instructions.Clear();
                 aiTargetUpdate.Body.Variables.Clear();
@@ -5834,20 +5220,18 @@ static class VitaScriptOpt
 
         // 17h. PejAiBody.Update(): skip redundant 11-renderer MaterialWrapper.Reset() loop once clean.
         TypeDefinition aiBodyType = module.GetType("PejAiBody");
-        MethodDefinition aiBodyUpdate = aiBodyType != null
-            ? aiBodyType.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition aiBodyUpdate = VitaIl.Method(aiBodyType, "Update", 0);
         if (aiBodyType != null && aiBodyUpdate != null &&
-            !HasCallTo(aiBodyUpdate, ScriptOptCompatType, "ShouldSkipPejAiBodyCleanReset"))
+            !VitaIl.HasCallTo(aiBodyUpdate, ScriptOptCompatType, "ShouldSkipPejAiBodyCleanReset"))
         {
-            FieldDefinition fPickupInt = aiBodyType.Fields.SingleOrDefault(f => f.Name == "pickupEffectIntensity");
-            FieldDefinition fHotInt = aiBodyType.Fields.SingleOrDefault(f => f.Name == "hotswitchEffectIntensity");
-            FieldDefinition fSpawnFx = aiBodyType.Fields.SingleOrDefault(f => f.Name == "enemySpawnEffect");
-            FieldDefinition fMatSwitch = aiBodyType.Fields.SingleOrDefault(f => f.Name == "materialSwitchManager");
+            FieldDefinition fPickupInt = VitaIl.Field(aiBodyType, "pickupEffectIntensity");
+            FieldDefinition fHotInt = VitaIl.Field(aiBodyType, "hotswitchEffectIntensity");
+            FieldDefinition fSpawnFx = VitaIl.Field(aiBodyType, "enemySpawnEffect");
+            FieldDefinition fMatSwitch = VitaIl.Field(aiBodyType, "materialSwitchManager");
             TypeDefinition spawnFxType = module.GetType("EnemySpawnEffect");
             TypeDefinition matSwitchType = module.GetType("MaterialSwitchEffectManager");
-            FieldDefinition fSpawnCount = spawnFxType != null ? spawnFxType.Fields.SingleOrDefault(f => f.Name == "SpawnEffectsCount") : null;
-            FieldDefinition fIsSwitch = matSwitchType != null ? matSwitchType.Fields.SingleOrDefault(f => f.Name == "IsSwitchingEffect") : null;
+            FieldDefinition fSpawnCount = VitaIl.Field(spawnFxType, "SpawnEffectsCount");
+            FieldDefinition fIsSwitch = VitaIl.Field(matSwitchType, "IsSwitchingEffect");
 
             Instruction loopInit = null;
             Instruction afterLoop = null;
@@ -5869,9 +5253,7 @@ static class VitaScriptOpt
             if (fPickupInt != null && fHotInt != null && fSpawnFx != null && fMatSwitch != null &&
                 fSpawnCount != null && fIsSwitch != null && loopInit != null && afterLoop != null)
             {
-                var skipBodyRef = new MethodReference("ShouldSkipPejAiBodyCleanReset", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                skipBodyRef.Parameters.Add(new ParameterDefinition(aiBodyType));
-                skipBodyRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                var skipBodyRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipPejAiBodyCleanReset", aiBodyType, module.TypeSystem.Boolean);
 
                 Repairs.Cleanup.LongBranches(aiBodyUpdate.Body);
                 aiBodyUpdate.Body.InitLocals = true;
@@ -5885,46 +5267,33 @@ static class VitaScriptOpt
                 Instruction chkSwitch = il.Create(OpCodes.Ldarg_0);
 
                 // hasFx = false;
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldc_I4_0));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Stloc, vHasFx));
+                VitaIl.EmitBefore(il, loopInit, il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Stloc, vHasFx));
                 // if (pickupEffectIntensity > 0f || hotswitchEffectIntensity > 0f) hasFx = true;
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fPickupInt));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldc_R4, 0f));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Bgt, setActive));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fHotInt));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldc_R4, 0f));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Bgt, setActive));
+                VitaIl.EmitBefore(il, loopInit,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fPickupInt),
+                    il.Create(OpCodes.Ldc_R4, 0f), il.Create(OpCodes.Bgt, setActive), il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldfld, fHotInt), il.Create(OpCodes.Ldc_R4, 0f),
+                    il.Create(OpCodes.Bgt, setActive));
                 // if (enemySpawnEffect != null && enemySpawnEffect.SpawnEffectsCount > 0) hasFx = true;
-                il.InsertBefore(loopInit, chkSpawn);
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fSpawnFx));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Dup));
+                VitaIl.EmitBefore(il, loopInit,
+                    chkSpawn, il.Create(OpCodes.Ldfld, fSpawnFx), il.Create(OpCodes.Dup));
                 Instruction popToSwitch = il.Create(OpCodes.Pop);
-                il.InsertBefore(loopInit, il.Create(OpCodes.Brfalse, popToSwitch));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fSpawnCount));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldc_I4_0));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Bgt, setActive));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Br, chkSwitch));
-                il.InsertBefore(loopInit, popToSwitch);
+                VitaIl.EmitBefore(il, loopInit,
+                    il.Create(OpCodes.Brfalse, popToSwitch), il.Create(OpCodes.Ldfld, fSpawnCount),
+                    il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Bgt, setActive),
+                    il.Create(OpCodes.Br, chkSwitch), popToSwitch);
                 // if (materialSwitchManager != null && materialSwitchManager.IsSwitchingEffect) hasFx = true;
-                il.InsertBefore(loopInit, chkSwitch);
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fMatSwitch));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Dup));
+                VitaIl.EmitBefore(il, loopInit,
+                    chkSwitch, il.Create(OpCodes.Ldfld, fMatSwitch), il.Create(OpCodes.Dup));
                 Instruction popToCall = il.Create(OpCodes.Pop);
-                il.InsertBefore(loopInit, il.Create(OpCodes.Brfalse, popToCall));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldfld, fIsSwitch));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Brtrue, setActive));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Br, callSkip));
-                il.InsertBefore(loopInit, popToCall);
-                il.InsertBefore(loopInit, il.Create(OpCodes.Br, callSkip));
-                il.InsertBefore(loopInit, setActive);
-                il.InsertBefore(loopInit, il.Create(OpCodes.Stloc, vHasFx));
+                VitaIl.EmitBefore(il, loopInit,
+                    il.Create(OpCodes.Brfalse, popToCall), il.Create(OpCodes.Ldfld, fIsSwitch),
+                    il.Create(OpCodes.Brtrue, setActive), il.Create(OpCodes.Br, callSkip), popToCall,
+                    il.Create(OpCodes.Br, callSkip), setActive, il.Create(OpCodes.Stloc, vHasFx));
                 // if (ShouldSkipPejAiBodyCleanReset(this, hasFx)) goto afterLoop;
-                il.InsertBefore(loopInit, callSkip);
-                il.InsertBefore(loopInit, il.Create(OpCodes.Ldloc, vHasFx));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Call, skipBodyRef));
-                il.InsertBefore(loopInit, il.Create(OpCodes.Brtrue, afterLoop));
+                VitaIl.EmitBefore(il, loopInit,
+                    callSkip, il.Create(OpCodes.Ldloc, vHasFx), il.Create(OpCodes.Call, skipBodyRef),
+                    il.Create(OpCodes.Brtrue, afterLoop));
 
                 changed.Add(aiBodyUpdate);
                 sites++;
@@ -5946,7 +5315,7 @@ static class VitaScriptOpt
             MethodDefinition md = td != null
                 ? td.Methods.SingleOrDefault(m => m.Name == target.MethodName && m.HasBody)
                 : null;
-            if (md == null || HasCallTo(md, ScriptOptCompatType, "PlayCollisionSoundThrottled"))
+            if (md == null || VitaIl.HasCallTo(md, ScriptOptCompatType, "PlayCollisionSoundThrottled"))
                 continue;
             bool mod = false;
             foreach (Instruction ins in md.Body.Instructions)
@@ -5959,12 +5328,7 @@ static class VitaScriptOpt
                     mr.Parameters[0].ParameterType.FullName == "UnityEngine.GameObject" &&
                     mr.Parameters[1].ParameterType.FullName == "UnityEngine.Vector3")
                 {
-                    var throttledRef = new MethodReference("PlayCollisionSoundThrottled", mr.ReturnType, scriptOptType) { HasThis = false };
-                    throttledRef.Parameters.Add(new ParameterDefinition(mr.DeclaringType));
-                    throttledRef.Parameters.Add(new ParameterDefinition(gameObjectType));
-                    throttledRef.Parameters.Add(new ParameterDefinition(vec3Type));
-                    throttledRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                    throttledRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
+                    var throttledRef = VitaIl.StaticRef(scriptOptType, mr.ReturnType, "PlayCollisionSoundThrottled", mr.DeclaringType, gameObjectType, vec3Type, module.TypeSystem.Single, module.TypeSystem.Int32);
                     ins.OpCode = OpCodes.Call;
                     ins.Operand = throttledRef;
                     colSoundSites++;
@@ -5985,7 +5349,7 @@ static class VitaScriptOpt
             ? audioMgrType.Methods.SingleOrDefault(m => m.Name == "PlaySound" && m.HasBody && m.Parameters.Count == 4 &&
                 m.Parameters[0].ParameterType.FullName == "UnityEngine.GameObject")
             : null;
-        if (audioPlaySound != null && !HasCallTo(audioPlaySound, ScriptOptCompatType, "PlayAudioSourceIfNotPlaying"))
+        if (audioPlaySound != null && !VitaIl.HasCallTo(audioPlaySound, ScriptOptCompatType, "PlayAudioSourceIfNotPlaying"))
         {
             bool mod = false;
             foreach (Instruction ins in audioPlaySound.Body.Instructions)
@@ -5995,8 +5359,7 @@ static class VitaScriptOpt
                     mr != null && mr.Name == "Play" && mr.Parameters.Count == 0 &&
                     mr.DeclaringType != null && mr.DeclaringType.FullName == "UnityEngine.AudioSource")
                 {
-                    var playIfRef = new MethodReference("PlayAudioSourceIfNotPlaying", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                    playIfRef.Parameters.Add(new ParameterDefinition(mr.DeclaringType));
+                    var playIfRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "PlayAudioSourceIfNotPlaying", mr.DeclaringType);
                     ins.OpCode = OpCodes.Call;
                     ins.Operand = playIfRef;
                     mod = true;
@@ -6036,7 +5399,7 @@ static class VitaScriptOpt
         var gameObjectType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
         var vec3Type = new TypeReference("UnityEngine", "Vector3", module, coreRef) { IsValueType = true };
         var behaviourType = new TypeReference("UnityEngine", "Behaviour", module, coreRef);
-        var getActiveEnabledRef = new MethodReference("get_isActiveAndEnabled", module.TypeSystem.Boolean, behaviourType) { HasThis = true };
+        var getActiveEnabledRef = VitaIl.InstRef(behaviourType, module.TypeSystem.Boolean, "get_isActiveAndEnabled");
 
         // 18w1. Centralize PejAiBodyPart.FixedUpdate() into SHReplays.SHReplays.FixedUpdate()
         //       + cap dead-enemy same-step shotgun shatters + guard ConstantForce without Rigidbody.
@@ -6049,18 +5412,18 @@ static class VitaScriptOpt
         }
         else
         {
-            MethodDefinition bpFixed = bpType.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.HasBody && m.Parameters.Count == 0);
-            MethodDefinition bpOnCol = bpType.Methods.SingleOrDefault(m => m.Name == "OnCollisionEnter" && m.HasBody && m.Parameters.Count == 1);
-            MethodDefinition bpHandle = bpType.Methods.SingleOrDefault(m => m.Name == "HandleCollision" && m.HasBody && m.Parameters.Count == 1);
-            FieldDefinition fCol = bpType.Fields.SingleOrDefault(f => f.Name == "collisionToBeHandled");
-            FieldDefinition fBody = bpType.Fields.SingleOrDefault(f => f.Name == "_body");
-            FieldDefinition fRemOnBullet = bpType.Fields.SingleOrDefault(f => f.Name == "RemoveBodyPartOnBulletCollision");
+            MethodDefinition bpFixed = VitaIl.Method(bpType, "FixedUpdate", 0);
+            MethodDefinition bpOnCol = VitaIl.Method(bpType, "OnCollisionEnter", 1);
+            MethodDefinition bpHandle = VitaIl.Method(bpType, "HandleCollision", 1);
+            FieldDefinition fCol = VitaIl.Field(bpType, "collisionToBeHandled");
+            FieldDefinition fBody = VitaIl.Field(bpType, "_body");
+            FieldDefinition fRemOnBullet = VitaIl.Field(bpType, "RemoveBodyPartOnBulletCollision");
 
             if (bpFixed == null || bpOnCol == null || bpHandle == null || fCol == null || fBody == null || fRemOnBullet == null)
             {
                 errors.Add("VitaScriptOpt: Wave 6 missing PejAiBodyPart methods/fields");
             }
-            else if (!HasCallTo(bpOnCol, ScriptOptCompatType, "RegisterPendingBodyPartCollision"))
+            else if (!VitaIl.HasCallTo(bpOnCol, ScriptOptCompatType, "RegisterPendingBodyPartCollision"))
             {
                 // 1a. After `this.collisionToBeHandled = collision;` in OnCollisionEnter, enqueue this body part.
                 Instruction stCol = null;
@@ -6079,16 +5442,14 @@ static class VitaScriptOpt
                 }
                 else
                 {
-                    var regBpRef = new MethodReference("RegisterPendingBodyPartCollision", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                    regBpRef.Parameters.Add(new ParameterDefinition(bpType));
-                    var popBpRef = new MethodReference("PopPendingBodyPartCollision", bpType, scriptOptType) { HasThis = false };
-                    var budgetBpRef = new MethodReference("GetBodyPartCollisionStepBudget", module.TypeSystem.Int32, scriptOptType) { HasThis = false };
+                    var regBpRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterPendingBodyPartCollision", bpType);
+                    var popBpRef = VitaIl.StaticRef(scriptOptType, bpType, "PopPendingBodyPartCollision");
+                    var budgetBpRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Int32, "GetBodyPartCollisionStepBudget");
 
                     Repairs.Cleanup.LongBranches(bpOnCol.Body);
                     ILProcessor oil = bpOnCol.Body.GetILProcessor();
                     Instruction afterSt = stCol.Next;
-                    oil.InsertBefore(afterSt, oil.Create(OpCodes.Ldarg_0));
-                    oil.InsertBefore(afterSt, oil.Create(OpCodes.Call, regBpRef));
+                    VitaIl.EmitBefore(oil, afterSt, oil.Create(OpCodes.Ldarg_0), oil.Create(OpCodes.Call, regBpRef));
                     changed.Add(bpOnCol);
 
                     // Rename PejAiBodyPart.FixedUpdate() so Unity stops dispatching 95 idle calls/step.
@@ -6149,7 +5510,7 @@ static class VitaScriptOpt
                     changed.Add(flushMethod);
 
                     // Call PejAiBodyPart.__VitaFlushPendingCollisions() at the start of SHReplays.SHReplays.FixedUpdate().
-                    MethodDefinition replaysFixed = shReplaysType.Methods.SingleOrDefault(m => m.Name == "FixedUpdate" && m.HasBody && m.Parameters.Count == 0);
+                    MethodDefinition replaysFixed = VitaIl.Method(shReplaysType, "FixedUpdate", 0);
                     if (replaysFixed == null)
                     {
                         errors.Add("VitaScriptOpt: Wave 6 SHReplays.SHReplays.FixedUpdate() not found");
@@ -6171,7 +5532,7 @@ static class VitaScriptOpt
             // 1b. In PejAiBodyPart.HandleCollision(), cap extra shatters on an already-dead enemy in the
             //     same step on Vita, and guard ConstantForce addition on body part without Rigidbody.
             if (bpHandle != null && fBody != null && fRemOnBullet != null &&
-                !HasCallTo(bpHandle, ScriptOptCompatType, "ShouldSkipExtraShatterOnDeadEnemy"))
+                !VitaIl.HasCallTo(bpHandle, ScriptOptCompatType, "ShouldSkipExtraShatterOnDeadEnemy"))
             {
                 Instruction remBranch = null;
                 foreach (Instruction ins in bpHandle.Body.Instructions)
@@ -6189,16 +5550,14 @@ static class VitaScriptOpt
                     Instruction skipTarget = remBranch.Operand as Instruction;
                     if (skipTarget != null)
                     {
-                        var skipShatterRef = new MethodReference("ShouldSkipExtraShatterOnDeadEnemy", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                        skipShatterRef.Parameters.Add(new ParameterDefinition(aiBodyType));
+                        var skipShatterRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipExtraShatterOnDeadEnemy", aiBodyType);
 
                         Repairs.Cleanup.LongBranches(bpHandle.Body);
                         ILProcessor hil = bpHandle.Body.GetILProcessor();
                         Instruction afterRem = remBranch.Next;
-                        hil.InsertBefore(afterRem, hil.Create(OpCodes.Ldarg_0));
-                        hil.InsertBefore(afterRem, hil.Create(OpCodes.Ldfld, fBody));
-                        hil.InsertBefore(afterRem, hil.Create(OpCodes.Call, skipShatterRef));
-                        hil.InsertBefore(afterRem, hil.Create(OpCodes.Brtrue, skipTarget));
+                        VitaIl.EmitBefore(hil, afterRem,
+                            hil.Create(OpCodes.Ldarg_0), hil.Create(OpCodes.Ldfld, fBody),
+                            hil.Create(OpCodes.Call, skipShatterRef), hil.Create(OpCodes.Brtrue, skipTarget));
                         changed.Add(bpHandle);
                         sites++;
                         log.Add("VitaScriptOpt: capped same-step dead-enemy shotgun shatters in PejAiBodyPart.HandleCollision()");
@@ -6241,8 +5600,7 @@ static class VitaScriptOpt
                     var cfType = ((GenericInstanceMethod)addCfCall.Operand).GenericArguments[0];
                     if (cfVar != null && cfType != null)
                     {
-                        var tryCfRef = new MethodReference("TryGetOrAddConstantForce", cfType, scriptOptType) { HasThis = false };
-                        tryCfRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+                        var tryCfRef = VitaIl.StaticRef(scriptOptType, cfType, "TryGetOrAddConstantForce", gameObjectType);
 
                         Repairs.Cleanup.LongBranches(bpHandle.Body);
                         ILProcessor hil = bpHandle.Body.GetILProcessor();
@@ -6252,8 +5610,8 @@ static class VitaScriptOpt
                         // Right after `stloc cfVar`, if cfVar == null skip past `Object.Destroy(cfVar, dur)`.
                         Instruction afterStore = addCfCall.Next.Next;
                         Instruction afterDestroy = cfSetForceCall.Next;
-                        hil.InsertBefore(afterStore, hil.Create(OpCodes.Ldloc, cfVar));
-                        hil.InsertBefore(afterStore, hil.Create(OpCodes.Brfalse, afterDestroy));
+                        VitaIl.EmitBefore(hil, afterStore,
+                            hil.Create(OpCodes.Ldloc, cfVar), hil.Create(OpCodes.Brfalse, afterDestroy));
                         if (!changed.Contains(bpHandle))
                             changed.Add(bpHandle);
                         sites++;
@@ -6267,28 +5625,22 @@ static class VitaScriptOpt
         TypeDefinition aiCtrl = module.GetType("PejAiController");
         if (aiCtrl != null)
         {
-            MethodDefinition goToPlayer = aiCtrl.Methods.SingleOrDefault(m => m.Name == "GoToPlayer" && m.HasBody && m.Parameters.Count == 0);
+            MethodDefinition goToPlayer = VitaIl.Method(aiCtrl, "GoToPlayer", 0);
             MethodDefinition getPlayerPos = aiCtrl.Methods.SingleOrDefault(m => m.Name == "get_PlayerPosition" && m.Parameters.Count == 0);
-            FieldDefinition fAgent = aiCtrl.Fields.SingleOrDefault(f => f.Name == "_agent");
+            FieldDefinition fAgent = VitaIl.Field(aiCtrl, "_agent");
             if (goToPlayer != null && getPlayerPos != null && fAgent != null &&
-                !HasCallTo(goToPlayer, ScriptOptCompatType, "ShouldSkipGoToPlayerRepath"))
+                !VitaIl.HasCallTo(goToPlayer, ScriptOptCompatType, "ShouldSkipGoToPlayerRepath"))
             {
-                var skipGoRef = new MethodReference("ShouldSkipGoToPlayerRepath", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                skipGoRef.Parameters.Add(new ParameterDefinition(aiCtrl));
-                skipGoRef.Parameters.Add(new ParameterDefinition(fAgent.FieldType));
-                skipGoRef.Parameters.Add(new ParameterDefinition(vec3Type));
+                var skipGoRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipGoToPlayerRepath", aiCtrl, fAgent.FieldType, vec3Type);
 
                 Repairs.Cleanup.LongBranches(goToPlayer.Body);
                 ILProcessor gil = goToPlayer.Body.GetILProcessor();
                 Instruction first = goToPlayer.Body.Instructions[0];
-                gil.InsertBefore(first, gil.Create(OpCodes.Ldarg_0));
-                gil.InsertBefore(first, gil.Create(OpCodes.Ldarg_0));
-                gil.InsertBefore(first, gil.Create(OpCodes.Ldfld, fAgent));
-                gil.InsertBefore(first, gil.Create(OpCodes.Ldarg_0));
-                gil.InsertBefore(first, gil.Create(OpCodes.Call, getPlayerPos));
-                gil.InsertBefore(first, gil.Create(OpCodes.Call, skipGoRef));
-                gil.InsertBefore(first, gil.Create(OpCodes.Brfalse, first));
-                gil.InsertBefore(first, gil.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(gil, first,
+                    gil.Create(OpCodes.Ldarg_0), gil.Create(OpCodes.Ldarg_0), gil.Create(OpCodes.Ldfld, fAgent),
+                    gil.Create(OpCodes.Ldarg_0), gil.Create(OpCodes.Call, getPlayerPos),
+                    gil.Create(OpCodes.Call, skipGoRef), gil.Create(OpCodes.Brfalse, first),
+                    gil.Create(OpCodes.Ret));
                 changed.Add(goToPlayer);
                 sites++;
                 log.Add("VitaScriptOpt: throttled redundant GoToPlayer() NavMesh repaths on Vita");
@@ -6299,26 +5651,19 @@ static class VitaScriptOpt
         TypeDefinition aiEnv = module.GetType("AIEnvironment");
         if (aiEnv != null)
         {
-            MethodDefinition getCamp = aiEnv.Methods.SingleOrDefault(m => m.Name == "GetClosestCampingPoint" && m.HasBody && m.Parameters.Count == 2);
-            FieldDefinition fCampPts = aiEnv.Fields.SingleOrDefault(f => f.Name == "campingPoints");
-            if (getCamp != null && fCampPts != null && !HasCallTo(getCamp, ScriptOptCompatType, "FastGetClosestCampingPoint"))
+            MethodDefinition getCamp = VitaIl.Method(aiEnv, "GetClosestCampingPoint", 2);
+            FieldDefinition fCampPts = VitaIl.Field(aiEnv, "campingPoints");
+            if (getCamp != null && fCampPts != null && !VitaIl.HasCallTo(getCamp, ScriptOptCompatType, "FastGetClosestCampingPoint"))
             {
-                var fastCampRef = new MethodReference("FastGetClosestCampingPoint", getCamp.ReturnType, scriptOptType) { HasThis = false };
-                fastCampRef.Parameters.Add(new ParameterDefinition(fCampPts.FieldType));
-                fastCampRef.Parameters.Add(new ParameterDefinition(getCamp.Parameters[0].ParameterType));
-                fastCampRef.Parameters.Add(new ParameterDefinition(getCamp.Parameters[1].ParameterType));
+                var fastCampRef = VitaIl.StaticRef(scriptOptType, getCamp.ReturnType, "FastGetClosestCampingPoint", fCampPts.FieldType, getCamp.Parameters[0].ParameterType, getCamp.Parameters[1].ParameterType);
 
                 Repairs.Cleanup.LongBranches(getCamp.Body);
                 ILProcessor cil = getCamp.Body.GetILProcessor();
                 Instruction first = getCamp.Body.Instructions[0];
-                cil.InsertBefore(first, cil.Create(OpCodes.Call, enabledRef));
-                cil.InsertBefore(first, cil.Create(OpCodes.Brfalse, first));
-                cil.InsertBefore(first, cil.Create(OpCodes.Ldarg_0));
-                cil.InsertBefore(first, cil.Create(OpCodes.Ldfld, fCampPts));
-                cil.InsertBefore(first, cil.Create(OpCodes.Ldarg_1));
-                cil.InsertBefore(first, cil.Create(OpCodes.Ldarg_2));
-                cil.InsertBefore(first, cil.Create(OpCodes.Call, fastCampRef));
-                cil.InsertBefore(first, cil.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(cil, first,
+                    cil.Create(OpCodes.Call, enabledRef), cil.Create(OpCodes.Brfalse, first),
+                    cil.Create(OpCodes.Ldarg_0), cil.Create(OpCodes.Ldfld, fCampPts), cil.Create(OpCodes.Ldarg_1),
+                    cil.Create(OpCodes.Ldarg_2), cil.Create(OpCodes.Call, fastCampRef), cil.Create(OpCodes.Ret));
                 changed.Add(getCamp);
                 sites++;
                 log.Add("VitaScriptOpt: added Vita FastGetClosestCampingPoint() to AIEnvironment");
@@ -6328,26 +5673,24 @@ static class VitaScriptOpt
         // 18w4. Centralize ObjectRotator.Update() into VitaPostFX.OnLateUpdate() on Vita
         //       (eliminates 44 Update dispatches/frame in hallOfFame + offscreen/slow-mo transform writes).
         TypeDefinition rotType = module.GetType("ObjectRotator");
-        MethodDefinition rotStart = rotType != null
-            ? rotType.Methods.SingleOrDefault(m => m.Name == "Start" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition rotStart = VitaIl.Method(rotType, "Start", 0);
         if (rotType == null || rotStart == null)
         {
             errors.Add("VitaScriptOpt: Wave 6 missing ObjectRotator.Start()");
         }
-        else if (!HasCallTo(rotStart, ScriptOptCompatType, "RegisterObjectRotator"))
+        else if (!VitaIl.HasCallTo(rotStart, ScriptOptCompatType, "RegisterObjectRotator"))
         {
-            FieldDefinition fTarget = rotType.Fields.SingleOrDefault(f => f.Name == "target");
-            FieldDefinition fRotX = rotType.Fields.SingleOrDefault(f => f.Name == "rotationX");
-            FieldDefinition fRotY = rotType.Fields.SingleOrDefault(f => f.Name == "rotationY");
-            FieldDefinition fRotZ = rotType.Fields.SingleOrDefault(f => f.Name == "rotationZ");
-            FieldDefinition fAccX = rotType.Fields.SingleOrDefault(f => f.Name == "rotationXacc");
-            FieldDefinition fAccY = rotType.Fields.SingleOrDefault(f => f.Name == "rotationYacc");
-            FieldDefinition fAccZ = rotType.Fields.SingleOrDefault(f => f.Name == "rotationZacc");
-            FieldDefinition fRandX = rotType.Fields.SingleOrDefault(f => f.Name == "rotationXrand");
-            FieldDefinition fRandY = rotType.Fields.SingleOrDefault(f => f.Name == "rotationYrand");
-            FieldDefinition fRandZ = rotType.Fields.SingleOrDefault(f => f.Name == "rotationZrand");
-            FieldDefinition fUnscaled = rotType.Fields.SingleOrDefault(f => f.Name == "unscaledTime");
+            FieldDefinition fTarget = VitaIl.Field(rotType, "target");
+            FieldDefinition fRotX = VitaIl.Field(rotType, "rotationX");
+            FieldDefinition fRotY = VitaIl.Field(rotType, "rotationY");
+            FieldDefinition fRotZ = VitaIl.Field(rotType, "rotationZ");
+            FieldDefinition fAccX = VitaIl.Field(rotType, "rotationXacc");
+            FieldDefinition fAccY = VitaIl.Field(rotType, "rotationYacc");
+            FieldDefinition fAccZ = VitaIl.Field(rotType, "rotationZacc");
+            FieldDefinition fRandX = VitaIl.Field(rotType, "rotationXrand");
+            FieldDefinition fRandY = VitaIl.Field(rotType, "rotationYrand");
+            FieldDefinition fRandZ = VitaIl.Field(rotType, "rotationZrand");
+            FieldDefinition fUnscaled = VitaIl.Field(rotType, "unscaledTime");
 
             if (fTarget == null || fRotX == null || fRotY == null || fRotZ == null ||
                 fAccX == null || fAccY == null || fAccZ == null ||
@@ -6357,9 +5700,7 @@ static class VitaScriptOpt
             }
             else
             {
-                var regRotRef = new MethodReference("RegisterObjectRotator", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                regRotRef.Parameters.Add(new ParameterDefinition(rotType));
-                regRotRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+                var regRotRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterObjectRotator", rotType, gameObjectType);
                 for (int i = 0; i < 9; i++)
                     regRotRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
                 regRotRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
@@ -6368,17 +5709,7 @@ static class VitaScriptOpt
                 ILProcessor ril = rotStart.Body.GetILProcessor();
                 Instruction retIns = rotStart.Body.Instructions[rotStart.Body.Instructions.Count - 1];
                 ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0));
-                ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0)); ril.InsertBefore(retIns, ril.Create(OpCodes.Ldfld, fTarget));
-                ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0)); ril.InsertBefore(retIns, ril.Create(OpCodes.Ldfld, fRotX));
-                ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0)); ril.InsertBefore(retIns, ril.Create(OpCodes.Ldfld, fRotY));
-                ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0)); ril.InsertBefore(retIns, ril.Create(OpCodes.Ldfld, fRotZ));
-                ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0)); ril.InsertBefore(retIns, ril.Create(OpCodes.Ldfld, fAccX));
-                ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0)); ril.InsertBefore(retIns, ril.Create(OpCodes.Ldfld, fAccY));
-                ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0)); ril.InsertBefore(retIns, ril.Create(OpCodes.Ldfld, fAccZ));
-                ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0)); ril.InsertBefore(retIns, ril.Create(OpCodes.Ldfld, fRandX));
-                ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0)); ril.InsertBefore(retIns, ril.Create(OpCodes.Ldfld, fRandY));
-                ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0)); ril.InsertBefore(retIns, ril.Create(OpCodes.Ldfld, fRandZ));
-                ril.InsertBefore(retIns, ril.Create(OpCodes.Ldarg_0)); ril.InsertBefore(retIns, ril.Create(OpCodes.Ldfld, fUnscaled));
+                VitaIl.EmitThisFields(ril, retIns, fTarget, fRotX, fRotY, fRotZ, fAccX, fAccY, fAccZ, fRandX, fRandY, fRandZ, fUnscaled);
                 ril.InsertBefore(retIns, ril.Create(OpCodes.Call, regRotRef));
                 changed.Add(rotStart);
                 sites++;
@@ -6389,12 +5720,8 @@ static class VitaScriptOpt
         // 18w4. DelayedInvokeMarshal.Update(): skip lock + 2 List<KeyValuePair<Guid, InvocationEntry>>
         //       allocations + 2 Dictionary enumerations every frame when _invocationQueue is empty.
         TypeDefinition dimType = module.GetType("Assets.Scripts.Utilities.DelayedInvokeMarshal");
-        MethodDefinition dimUpdate = dimType != null
-            ? dimType.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition fInvQueue = dimType != null
-            ? dimType.Fields.SingleOrDefault(f => f.Name == "_invocationQueue")
-            : null;
+        MethodDefinition dimUpdate = VitaIl.Method(dimType, "Update", 0);
+        FieldDefinition fInvQueue = VitaIl.Field(dimType, "_invocationQueue");
         if (dimUpdate != null && fInvQueue != null)
         {
             Instruction stIngameTime = null;
@@ -6410,7 +5737,7 @@ static class VitaScriptOpt
             var dictInst = fInvQueue.FieldType as GenericInstanceType;
             if (stIngameTime != null && dictInst != null)
             {
-                var getCountRef = new MethodReference("get_Count", module.TypeSystem.Int32, dictInst) { HasThis = true };
+                var getCountRef = VitaIl.InstRef(dictInst, module.TypeSystem.Int32, "get_Count");
                 bool alreadyPatched = dimUpdate.Body.Instructions.Any(ins =>
                     ins.Operand is MethodReference && ((MethodReference)ins.Operand).Name == "get_Count" &&
                     ins.Previous != null && ins.Previous.Operand is FieldReference &&
@@ -6422,14 +5749,11 @@ static class VitaScriptOpt
                     Instruction afterTime = stIngameTime.Next;
                     Instruction earlyRet = dil.Create(OpCodes.Ret);
 
-                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Ldarg_0));
-                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Ldfld, fInvQueue));
-                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Brfalse, earlyRet));
-                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Ldarg_0));
-                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Ldfld, fInvQueue));
-                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Callvirt, getCountRef));
-                    dil.InsertBefore(afterTime, dil.Create(OpCodes.Brtrue, afterTime));
-                    dil.InsertBefore(afterTime, earlyRet);
+                    VitaIl.EmitBefore(dil, afterTime,
+                        dil.Create(OpCodes.Ldarg_0), dil.Create(OpCodes.Ldfld, fInvQueue),
+                        dil.Create(OpCodes.Brfalse, earlyRet), dil.Create(OpCodes.Ldarg_0),
+                        dil.Create(OpCodes.Ldfld, fInvQueue), dil.Create(OpCodes.Callvirt, getCountRef),
+                        dil.Create(OpCodes.Brtrue, afterTime), earlyRet);
 
                     changed.Add(dimUpdate);
                     sites++;
@@ -6456,25 +5780,13 @@ static class VitaScriptOpt
         // 18a. SplineTrailRenderer.LateUpdate(): guard spline == null || spline.knots == null ||
         //      spline.knots.Count < 4 || mesh == null || vertices == null || advancedParameters == null.
         TypeDefinition splineTrail = module.GetType("SplineTrailRenderer");
-        MethodDefinition lateUpdate = splineTrail != null
-            ? splineTrail.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0)
-            : null;
-        FieldDefinition splineField = splineTrail != null
-            ? splineTrail.Fields.SingleOrDefault(f => f.Name == "spline")
-            : null;
-        FieldDefinition meshField = splineTrail != null
-            ? splineTrail.Fields.SingleOrDefault(f => f.Name == "mesh")
-            : null;
-        FieldDefinition verticesField = splineTrail != null
-            ? splineTrail.Fields.SingleOrDefault(f => f.Name == "vertices")
-            : null;
-        FieldDefinition advParamsField = splineTrail != null
-            ? splineTrail.Fields.SingleOrDefault(f => f.Name == "advancedParameters")
-            : null;
+        MethodDefinition lateUpdate = VitaIl.Method(splineTrail, "LateUpdate", 0);
+        FieldDefinition splineField = VitaIl.Field(splineTrail, "spline");
+        FieldDefinition meshField = VitaIl.Field(splineTrail, "mesh");
+        FieldDefinition verticesField = VitaIl.Field(splineTrail, "vertices");
+        FieldDefinition advParamsField = VitaIl.Field(splineTrail, "advancedParameters");
         TypeDefinition catmullType = module.GetType("CatmullRomSpline");
-        FieldDefinition knotsField = catmullType != null
-            ? catmullType.Fields.SingleOrDefault(f => f.Name == "knots")
-            : null;
+        FieldDefinition knotsField = VitaIl.Field(catmullType, "knots");
 
         if (splineTrail == null || lateUpdate == null || splineField == null ||
             meshField == null || verticesField == null || advParamsField == null ||
@@ -6517,28 +5829,17 @@ static class VitaScriptOpt
                     Instruction earlyRetPop = il.Create(OpCodes.Pop);
                     Instruction earlyRet = il.Create(OpCodes.Ret);
 
-                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(first, il.Create(OpCodes.Ldfld, splineField));
-                    il.InsertBefore(first, il.Create(OpCodes.Dup));
-                    il.InsertBefore(first, il.Create(OpCodes.Brfalse, earlyRetPop));
-                    il.InsertBefore(first, il.Create(OpCodes.Ldfld, knotsField));
-                    il.InsertBefore(first, il.Create(OpCodes.Dup));
-                    il.InsertBefore(first, il.Create(OpCodes.Brfalse, earlyRetPop));
-                    il.InsertBefore(first, il.Create(OpCodes.Callvirt, knotsGetCount));
-                    il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_4));
-                    il.InsertBefore(first, il.Create(OpCodes.Blt, earlyRet));
-                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(first, il.Create(OpCodes.Ldfld, meshField));
-                    il.InsertBefore(first, il.Create(OpCodes.Brfalse, earlyRet));
-                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(first, il.Create(OpCodes.Ldfld, verticesField));
-                    il.InsertBefore(first, il.Create(OpCodes.Brfalse, earlyRet));
-                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(first, il.Create(OpCodes.Ldfld, advParamsField));
-                    il.InsertBefore(first, il.Create(OpCodes.Brfalse, earlyRet));
-                    il.InsertBefore(first, il.Create(OpCodes.Br, first));
-                    il.InsertBefore(first, earlyRetPop);
-                    il.InsertBefore(first, earlyRet);
+                    VitaIl.EmitBefore(il, first,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, splineField), il.Create(OpCodes.Dup),
+                        il.Create(OpCodes.Brfalse, earlyRetPop), il.Create(OpCodes.Ldfld, knotsField),
+                        il.Create(OpCodes.Dup), il.Create(OpCodes.Brfalse, earlyRetPop),
+                        il.Create(OpCodes.Callvirt, knotsGetCount), il.Create(OpCodes.Ldc_I4_4),
+                        il.Create(OpCodes.Blt, earlyRet), il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldfld, meshField), il.Create(OpCodes.Brfalse, earlyRet),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, verticesField),
+                        il.Create(OpCodes.Brfalse, earlyRet), il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Ldfld, advParamsField), il.Create(OpCodes.Brfalse, earlyRet),
+                        il.Create(OpCodes.Br, first), earlyRetPop, earlyRet);
 
                     changed.Add(lateUpdate);
                     sites++;
@@ -6575,10 +5876,9 @@ static class VitaScriptOpt
                 ILProcessor il = matPred.Body.GetILProcessor();
                 Instruction first = matPred.Body.Instructions[0];
 
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-                il.InsertBefore(first, il.Create(OpCodes.Brtrue, first));
-                il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
-                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Brtrue, first), il.Create(OpCodes.Ldc_I4_0),
+                    il.Create(OpCodes.Ret));
 
                 changed.Add(matPred);
                 sites++;
@@ -6616,10 +5916,8 @@ static class VitaScriptOpt
         var gameObjectType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
         var transformType = new TypeReference("UnityEngine", "Transform", module, coreRef);
 
-        AssemblyNameReference audioRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.AudioModule", StringComparison.OrdinalIgnoreCase));
-        AssemblyNameReference physicsRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.PhysicsModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference audioRef = VitaIl.FindAsm(module, "UnityEngine.AudioModule");
+        AssemblyNameReference physicsRef = VitaIl.FindAsm(module, "UnityEngine.PhysicsModule");
 
         // 18a. Fix pooled AudioSource race: suppress playOnAwake and SoundClipRandomizer.OnEnable()
         //      premature Play() during AudioManager.CreateAudioSourceGameObject(GameObject).
@@ -6633,14 +5931,11 @@ static class VitaScriptOpt
         {
             errors.Add("VitaScriptOpt: Wave 7 missing AudioManager.CreateAudioSourceGameObject(GameObject)");
         }
-        else if (!HasCallTo(createGo, ScriptOptCompatType, "ActivatePooledAudioObject"))
+        else if (!VitaIl.HasCallTo(createGo, ScriptOptCompatType, "ActivatePooledAudioObject"))
         {
-            var actRef = new MethodReference("ActivatePooledAudioObject", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-            actRef.Parameters.Add(new ParameterDefinition(gameObjectType));
-            actRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+            var actRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "ActivatePooledAudioObject", gameObjectType, module.TypeSystem.Boolean);
 
-            var instRef = new MethodReference("InstantiatePooledAudioPrefab", gameObjectType, scriptOptType) { HasThis = false };
-            instRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+            var instRef = VitaIl.StaticRef(scriptOptType, gameObjectType, "InstantiatePooledAudioPrefab", gameObjectType);
 
             int poolSites = 0;
             foreach (Instruction ins in createGo.Body.Instructions)
@@ -6673,14 +5968,12 @@ static class VitaScriptOpt
         }
 
         TypeDefinition randType = module.GetType("SoundClipRandomizer");
-        MethodDefinition randEnable = randType != null
-            ? randType.Methods.SingleOrDefault(m => m.Name == "OnEnable" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition randEnable = VitaIl.Method(randType, "OnEnable", 0);
         if (randEnable == null)
         {
             errors.Add("VitaScriptOpt: Wave 7 missing SoundClipRandomizer.OnEnable()");
         }
-        else if (!HasCallTo(randEnable, ScriptOptCompatType, "PlayRandomizedClip"))
+        else if (!VitaIl.HasCallTo(randEnable, ScriptOptCompatType, "PlayRandomizedClip"))
         {
             int randSites = 0;
             foreach (Instruction ins in randEnable.Body.Instructions)
@@ -6690,8 +5983,7 @@ static class VitaScriptOpt
                     mr != null && mr.Name == "Play" && mr.Parameters.Count == 0 &&
                     mr.DeclaringType != null && mr.DeclaringType.FullName == "UnityEngine.AudioSource")
                 {
-                    var playRandRef = new MethodReference("PlayRandomizedClip", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                    playRandRef.Parameters.Add(new ParameterDefinition(mr.DeclaringType));
+                    var playRandRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "PlayRandomizedClip", mr.DeclaringType);
                     ins.OpCode = OpCodes.Call;
                     ins.Operand = playRandRef;
                     randSites++;
@@ -6711,9 +6003,7 @@ static class VitaScriptOpt
 
         // 18b. Raise player_death voice priority from 128 to 10 in PlayerActions.Kill().
         TypeDefinition playerActions = module.GetType("PlayerActions");
-        MethodDefinition playerKill = playerActions != null
-            ? playerActions.Methods.SingleOrDefault(m => m.Name == "Kill" && m.HasBody && m.Parameters.Count == 2)
-            : null;
+        MethodDefinition playerKill = VitaIl.Method(playerActions, "Kill", 2);
         if (playerKill == null)
         {
             errors.Add("VitaScriptOpt: Wave 7 missing PlayerActions.Kill()");
@@ -6770,23 +6060,19 @@ static class VitaScriptOpt
         }
         else
         {
-            var awakeBulletAudioRef = new MethodReference("OnBulletAwakeAudio", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-            awakeBulletAudioRef.Parameters.Add(new ParameterDefinition(bulletType));
-            var exitBulletAudioRef = new MethodReference("OnBulletPoolExitAudio", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-            exitBulletAudioRef.Parameters.Add(new ParameterDefinition(bulletType));
-            var enterBulletAudioRef = new MethodReference("OnBulletPoolEnterAudio", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-            enterBulletAudioRef.Parameters.Add(new ParameterDefinition(bulletType));
-            var cfgBulletAudioRef = new MethodReference("ConfigureBulletAudio", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-            cfgBulletAudioRef.Parameters.Add(new ParameterDefinition(bulletType));
+            var awakeBulletAudioRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "OnBulletAwakeAudio", bulletType);
+            var exitBulletAudioRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "OnBulletPoolExitAudio", bulletType);
+            var enterBulletAudioRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "OnBulletPoolEnterAudio", bulletType);
+            var cfgBulletAudioRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "ConfigureBulletAudio", bulletType);
 
             int bulletSites = 0;
 
-            MethodDefinition bulletAwake = bulletType.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0);
+            MethodDefinition bulletAwake = VitaIl.Method(bulletType, "Awake", 0);
             if (bulletAwake == null)
             {
                 errors.Add("VitaScriptOpt: Wave 7 missing Bullet.Awake");
             }
-            else if (!HasCallTo(bulletAwake, ScriptOptCompatType, "OnBulletAwakeAudio"))
+            else if (!VitaIl.HasCallTo(bulletAwake, ScriptOptCompatType, "OnBulletAwakeAudio"))
             {
                 Instruction lastRet = bulletAwake.Body.Instructions[bulletAwake.Body.Instructions.Count - 1];
                 if (lastRet.OpCode != OpCodes.Ret)
@@ -6797,20 +6083,20 @@ static class VitaScriptOpt
                 {
                     Repairs.Cleanup.LongBranches(bulletAwake.Body);
                     ILProcessor il = bulletAwake.Body.GetILProcessor();
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, awakeBulletAudioRef));
+                    VitaIl.EmitBefore(il, lastRet,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, awakeBulletAudioRef));
                     changed.Add(bulletAwake);
                     bulletSites++;
                     sites++;
                 }
             }
 
-            MethodDefinition bulletLaunch = bulletType.Methods.SingleOrDefault(m => m.Name == "LaunchInDirectionWithSpeed" && m.HasBody && m.Parameters.Count == 2);
+            MethodDefinition bulletLaunch = VitaIl.Method(bulletType, "LaunchInDirectionWithSpeed", 2);
             if (bulletLaunch == null)
             {
                 errors.Add("VitaScriptOpt: Wave 7 missing Bullet.LaunchInDirectionWithSpeed");
             }
-            else if (!HasCallTo(bulletLaunch, ScriptOptCompatType, "ConfigureBulletAudio"))
+            else if (!VitaIl.HasCallTo(bulletLaunch, ScriptOptCompatType, "ConfigureBulletAudio"))
             {
                 Instruction lastRet = bulletLaunch.Body.Instructions[bulletLaunch.Body.Instructions.Count - 1];
                 if (lastRet.OpCode != OpCodes.Ret)
@@ -6821,20 +6107,20 @@ static class VitaScriptOpt
                 {
                     Repairs.Cleanup.LongBranches(bulletLaunch.Body);
                     ILProcessor il = bulletLaunch.Body.GetILProcessor();
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, cfgBulletAudioRef));
+                    VitaIl.EmitBefore(il, lastRet,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, cfgBulletAudioRef));
                     changed.Add(bulletLaunch);
                     bulletSites++;
                     sites++;
                 }
             }
 
-            MethodDefinition bulletPoolEnter = bulletType.Methods.SingleOrDefault(m => m.Name == "OnPoolEnter" && m.HasBody && m.Parameters.Count == 0);
+            MethodDefinition bulletPoolEnter = VitaIl.Method(bulletType, "OnPoolEnter", 0);
             if (bulletPoolEnter == null)
             {
                 errors.Add("VitaScriptOpt: Wave 7 missing Bullet.OnPoolEnter");
             }
-            else if (!HasCallTo(bulletPoolEnter, ScriptOptCompatType, "OnBulletPoolEnterAudio"))
+            else if (!VitaIl.HasCallTo(bulletPoolEnter, ScriptOptCompatType, "OnBulletPoolEnterAudio"))
             {
                 Instruction lastRet = bulletPoolEnter.Body.Instructions[bulletPoolEnter.Body.Instructions.Count - 1];
                 if (lastRet.OpCode != OpCodes.Ret)
@@ -6845,20 +6131,20 @@ static class VitaScriptOpt
                 {
                     Repairs.Cleanup.LongBranches(bulletPoolEnter.Body);
                     ILProcessor il = bulletPoolEnter.Body.GetILProcessor();
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(lastRet, il.Create(OpCodes.Call, enterBulletAudioRef));
+                    VitaIl.EmitBefore(il, lastRet,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, enterBulletAudioRef));
                     changed.Add(bulletPoolEnter);
                     bulletSites++;
                     sites++;
                 }
             }
 
-            MethodDefinition bulletPoolExit = bulletType.Methods.SingleOrDefault(m => m.Name == "OnPoolExit" && m.HasBody && m.Parameters.Count == 0);
+            MethodDefinition bulletPoolExit = VitaIl.Method(bulletType, "OnPoolExit", 0);
             if (bulletPoolExit == null)
             {
                 errors.Add("VitaScriptOpt: Wave 7 missing Bullet.OnPoolExit");
             }
-            else if (!HasCallTo(bulletPoolExit, ScriptOptCompatType, "OnBulletPoolExitAudio"))
+            else if (!VitaIl.HasCallTo(bulletPoolExit, ScriptOptCompatType, "OnBulletPoolExitAudio"))
             {
                 // Replace `this.AudioSource.enabled = true; this.AudioSource.Play();` (7 instructions)
                 // with `VitaScriptOpt.OnBulletPoolExitAudio(this)` so playOnAwake + Play() never fire twice.
@@ -6918,9 +6204,7 @@ static class VitaScriptOpt
         foreach (string fadeTypeName in new[] { "AudioFadeOut", "AudioFadeOutAndDestroy", "AudioFadeIn" })
         {
             TypeDefinition ft = module.GetType(fadeTypeName);
-            MethodDefinition fu = ft != null
-                ? ft.Methods.SingleOrDefault(m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0)
-                : null;
+            MethodDefinition fu = VitaIl.Method(ft, "Update", 0);
             if (fu == null)
             {
                 errors.Add("VitaScriptOpt: Wave 7 missing " + fadeTypeName + ".Update()");
@@ -6952,17 +6236,13 @@ static class VitaScriptOpt
 
         // 18e. Prune excess BreakGlass shards at SetupShatteredInstance() (18 -> 8 largest shards).
         TypeDefinition breakGlass = module.GetType("BreakGlass");
-        FieldDefinition brokenGlassField = breakGlass != null
-            ? breakGlass.Fields.SingleOrDefault(f => f.Name == "brokenGlassInstance")
-            : null;
-        MethodDefinition setupShattered = breakGlass != null
-            ? breakGlass.Methods.SingleOrDefault(m => m.Name == "SetupShatteredInstance" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        FieldDefinition brokenGlassField = VitaIl.Field(breakGlass, "brokenGlassInstance");
+        MethodDefinition setupShattered = VitaIl.Method(breakGlass, "SetupShatteredInstance", 0);
         if (breakGlass == null || brokenGlassField == null || setupShattered == null)
         {
             errors.Add("VitaScriptOpt: Wave 7 missing BreakGlass.SetupShatteredInstance()");
         }
-        else if (!HasCallTo(setupShattered, ScriptOptCompatType, "PruneGlassShatterHierarchy"))
+        else if (!VitaIl.HasCallTo(setupShattered, ScriptOptCompatType, "PruneGlassShatterHierarchy"))
         {
             Instruction setScale = null;
             foreach (Instruction ins in setupShattered.Body.Instructions)
@@ -6981,15 +6261,14 @@ static class VitaScriptOpt
             }
             else
             {
-                var pruneGlassRef = new MethodReference("PruneGlassShatterHierarchy", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                pruneGlassRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+                var pruneGlassRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "PruneGlassShatterHierarchy", gameObjectType);
 
                 Repairs.Cleanup.LongBranches(setupShattered.Body);
                 ILProcessor il = setupShattered.Body.GetILProcessor();
                 Instruction afterScale = setScale.Next;
-                il.InsertBefore(afterScale, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterScale, il.Create(OpCodes.Ldfld, brokenGlassField));
-                il.InsertBefore(afterScale, il.Create(OpCodes.Call, pruneGlassRef));
+                VitaIl.EmitBefore(il, afterScale,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, brokenGlassField),
+                    il.Create(OpCodes.Call, pruneGlassRef));
 
                 changed.Add(setupShattered);
                 sites++;
@@ -6999,14 +6278,12 @@ static class VitaScriptOpt
 
         // 18f. Cap PlaySoundOnCollision attachment in BreakGlassAfter.RadiusBasedScatter() on Vita.
         TypeDefinition breakGlassAfter = module.GetType("BreakGlassAfter");
-        MethodDefinition radiusScatter = breakGlassAfter != null
-            ? breakGlassAfter.Methods.SingleOrDefault(m => m.Name == "RadiusBasedScatter" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        MethodDefinition radiusScatter = VitaIl.Method(breakGlassAfter, "RadiusBasedScatter", 0);
         if (breakGlassAfter == null || radiusScatter == null)
         {
             errors.Add("VitaScriptOpt: Wave 7 missing BreakGlassAfter.RadiusBasedScatter()");
         }
-        else if (!HasCallTo(radiusScatter, ScriptOptCompatType, "MaybeAttachGlassCollisionSound"))
+        else if (!VitaIl.HasCallTo(radiusScatter, ScriptOptCompatType, "MaybeAttachGlassCollisionSound"))
         {
             Instruction addPsCol = null;
             foreach (Instruction ins in radiusScatter.Body.Instructions)
@@ -7040,9 +6317,7 @@ static class VitaScriptOpt
             }
             else
             {
-                var maybeColRef = new MethodReference("MaybeAttachGlassCollisionSound", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                maybeColRef.Parameters.Add(new ParameterDefinition(breakGlassAfter));
-                maybeColRef.Parameters.Add(new ParameterDefinition(transformType));
+                var maybeColRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "MaybeAttachGlassCollisionSound", breakGlassAfter, transformType);
 
                 Repairs.Cleanup.LongBranches(radiusScatter.Body);
                 ILProcessor il = radiusScatter.Body.GetILProcessor();
@@ -7056,8 +6331,7 @@ static class VitaScriptOpt
                     toRemove.Add(cur);
                 foreach (Instruction r in toRemove)
                     il.Remove(r);
-                il.InsertBefore(afterBlock, il.Create(OpCodes.Ldloc_1));
-                il.InsertBefore(afterBlock, il.Create(OpCodes.Call, maybeColRef));
+                VitaIl.EmitBefore(il, afterBlock, il.Create(OpCodes.Ldloc_1), il.Create(OpCodes.Call, maybeColRef));
 
                 changed.Add(radiusScatter);
                 sites++;
@@ -7067,14 +6341,12 @@ static class VitaScriptOpt
 
         // 18g. Register shattered GunPickup Rigidbodies into Vita debris budget in GunPickup.ShatterInternal().
         TypeDefinition gunPickup = module.GetType("GunPickup");
-        MethodDefinition gunShatterInt = gunPickup != null
-            ? gunPickup.Methods.SingleOrDefault(m => m.Name == "ShatterInternal" && m.HasBody && m.Parameters.Count == 1)
-            : null;
+        MethodDefinition gunShatterInt = VitaIl.Method(gunPickup, "ShatterInternal", 1);
         if (gunShatterInt == null || physicsRef == null)
         {
             errors.Add("VitaScriptOpt: Wave 7 missing GunPickup.ShatterInternal() or PhysicsModule");
         }
-        else if (!HasCallTo(gunShatterInt, ScriptOptCompatType, "RegisterVitaDebrisRigidbodies"))
+        else if (!VitaIl.HasCallTo(gunShatterInt, ScriptOptCompatType, "RegisterVitaDebrisRigidbodies"))
         {
             Instruction playShatterSound = null;
             foreach (Instruction ins in gunShatterInt.Body.Instructions)
@@ -7096,13 +6368,12 @@ static class VitaScriptOpt
             else
             {
                 var rigidbodyType = new TypeReference("UnityEngine", "Rigidbody", module, physicsRef);
-                var regRbsRef = new MethodReference("RegisterVitaDebrisRigidbodies", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                regRbsRef.Parameters.Add(new ParameterDefinition(new ArrayType(rigidbodyType)));
+                var regRbsRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterVitaDebrisRigidbodies", new ArrayType(rigidbodyType));
 
                 Repairs.Cleanup.LongBranches(gunShatterInt.Body);
                 ILProcessor il = gunShatterInt.Body.GetILProcessor();
-                il.InsertBefore(playShatterSound, il.Create(OpCodes.Ldloc_3));
-                il.InsertBefore(playShatterSound, il.Create(OpCodes.Call, regRbsRef));
+                VitaIl.EmitBefore(il, playShatterSound,
+                    il.Create(OpCodes.Ldloc_3), il.Create(OpCodes.Call, regRbsRef));
                 changed.Add(gunShatterInt);
                 sites++;
                 log.Add("VitaScriptOpt: registered GunPickup shattered shards into Vita debris budget");
@@ -7111,14 +6382,10 @@ static class VitaScriptOpt
 
         // 18h. Cap Shatterable cachedFragments before SetActive(true) in Shatterable.ShatterInternal().
         TypeDefinition shatterable = module.GetType("Shatterable");
-        FieldDefinition cachedFragField = shatterable != null
-            ? shatterable.Fields.SingleOrDefault(f => f.Name == "cachedFragments")
-            : null;
-        MethodDefinition shatInt = shatterable != null
-            ? shatterable.Methods.SingleOrDefault(m => m.Name == "ShatterInternal" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        FieldDefinition cachedFragField = VitaIl.Field(shatterable, "cachedFragments");
+        MethodDefinition shatInt = VitaIl.Method(shatterable, "ShatterInternal", 0);
         if (shatterable != null && cachedFragField != null && shatInt != null &&
-            !HasCallTo(shatInt, ScriptOptCompatType, "PrepareShatterableBeforeActivate"))
+            !VitaIl.HasCallTo(shatInt, ScriptOptCompatType, "PrepareShatterableBeforeActivate"))
         {
             Instruction setActiveStart = null;
             foreach (Instruction ins in shatInt.Body.Instructions)
@@ -7138,8 +6405,7 @@ static class VitaScriptOpt
             }
             if (setActiveStart != null)
             {
-                var prepShatRef = new MethodReference("PrepareShatterableBeforeActivate", module.TypeSystem.Void, scriptOptType) { HasThis = false };
-                prepShatRef.Parameters.Add(new ParameterDefinition(gameObjectType));
+                var prepShatRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "PrepareShatterableBeforeActivate", gameObjectType);
 
                 Repairs.Cleanup.LongBranches(shatInt.Body);
                 ILProcessor il = shatInt.Body.GetILProcessor();
@@ -7161,14 +6427,13 @@ static class VitaScriptOpt
     }
 
     // =========================================================================
-    // 19. Wave 8 Intact-enemy single-SkinnedMeshRenderer proxy & weapon submesh-1 fold
+    // 19. Wave 8 Weapon submesh-1 barrel-bore fold
     // =========================================================================
 
-    static int PatchWave8EnemyProxyAndWeaponFold(
+    static int PatchWave8WeaponFold(
         ModuleDefinition module,
         AssemblyNameReference coreRef,
         TypeReference scriptOptType,
-        TypeReference enemyProxyType,
         List<MethodDefinition> changed,
         List<string> log,
         List<string> errors)
@@ -7178,20 +6443,20 @@ static class VitaScriptOpt
         var rendererType = new TypeReference("UnityEngine", "Renderer", module, coreRef);
 
         TypeDefinition rwType = module.GetType("RendererWrapper");
-        FieldDefinition rwRendererField = rwType != null ? rwType.Fields.SingleOrDefault(f => f.Name == "Renderer") : null;
+        FieldDefinition rwRendererField = VitaIl.Field(rwType, "Renderer");
         if (rwType == null || rwRendererField == null)
         {
             errors.Add("VitaScriptOpt: Wave 8 missing RendererWrapper or Renderer field");
             return 0;
         }
 
-        // 19a. Weapon submesh-1 barrel-bore fold inside RendererWrapper.Init() BEFORE sharedMaterials is cached.
-        MethodDefinition rwInit = rwType.Methods.SingleOrDefault(m => m.Name == "Init" && m.HasBody && m.Parameters.Count == 0);
+        // Weapon submesh-1 barrel-bore fold inside RendererWrapper.Init() BEFORE sharedMaterials is cached.
+        MethodDefinition rwInit = VitaIl.Method(rwType, "Init", 0);
         if (rwInit == null)
         {
             errors.Add("VitaScriptOpt: Wave 8 missing RendererWrapper.Init()");
         }
-        else if (!HasCallTo(rwInit, ScriptOptCompatType, "TryFoldWeaponSubmesh"))
+        else if (!VitaIl.HasCallTo(rwInit, ScriptOptCompatType, "TryFoldWeaponSubmesh"))
         {
             Instruction getMats = null;
             foreach (Instruction ins in rwInit.Body.Instructions)
@@ -7211,155 +6476,20 @@ static class VitaScriptOpt
             }
             else
             {
-                var foldRef = new MethodReference("TryFoldWeaponSubmesh", module.TypeSystem.Boolean, scriptOptType) { HasThis = false };
-                foldRef.Parameters.Add(new ParameterDefinition(rendererType));
+                var foldRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "TryFoldWeaponSubmesh", rendererType);
 
                 Repairs.Cleanup.LongBranches(rwInit.Body);
                 ILProcessor il = rwInit.Body.GetILProcessor();
-                Instruction anchor = getMats.Previous.Previous; // ldarg.0 (target of brfalse?) -> insert after it!
-                // Wait: brfalse jumps to ret, not here; still insert BEFORE anchor cleanly.
-                il.InsertBefore(anchor, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(anchor, il.Create(OpCodes.Ldfld, rwRendererField));
-                il.InsertBefore(anchor, il.Create(OpCodes.Call, foldRef));
-                il.InsertBefore(anchor, il.Create(OpCodes.Pop));
+                Instruction anchor = getMats.Previous.Previous;
+                VitaIl.EmitBefore(il, anchor,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, rwRendererField),
+                    il.Create(OpCodes.Call, foldRef), il.Create(OpCodes.Pop));
                 changed.Add(rwInit);
                 sites++;
                 log.Add("VitaScriptOpt: wired Vita weapon submesh-1 fold in RendererWrapper.Init()");
             }
         }
 
-        // 19b. RendererWrapper.get_enabled() & get_isVisible(): keep SHReplays/AnimHDRPhase reporting
-        //      true for intact parts while VitaEnemyProxy draws the combined SkinnedMeshRenderer.
-        var isCovEnRef = new MethodReference("IsCoveredEnabled", module.TypeSystem.Boolean, enemyProxyType) { HasThis = false };
-        isCovEnRef.Parameters.Add(new ParameterDefinition(rwType));
-        var isCovVisRef = new MethodReference("IsCoveredVisible", module.TypeSystem.Boolean, enemyProxyType) { HasThis = false };
-        isCovVisRef.Parameters.Add(new ParameterDefinition(rwType));
-
-        foreach (var pair in new[]
-        {
-            new KeyValuePair<string, MethodReference>("get_enabled", isCovEnRef),
-            new KeyValuePair<string, MethodReference>("get_isVisible", isCovVisRef),
-        })
-        {
-            MethodDefinition gm = rwType.Methods.SingleOrDefault(m => m.Name == pair.Key && m.HasBody && m.Parameters.Count == 0);
-            if (gm == null)
-            {
-                errors.Add("VitaScriptOpt: Wave 8 missing RendererWrapper." + pair.Key);
-                continue;
-            }
-            if (HasCallTo(gm, EnemyProxyCompatType, pair.Value.Name))
-                continue;
-            Instruction lastRet = gm.Body.Instructions[gm.Body.Instructions.Count - 1];
-            if (lastRet.OpCode != OpCodes.Ret)
-            {
-                errors.Add("VitaScriptOpt: Wave 8 RendererWrapper." + pair.Key + " does not end with ret");
-                continue;
-            }
-            Repairs.Cleanup.LongBranches(gm.Body);
-            ILProcessor il = gm.Body.GetILProcessor();
-            il.InsertBefore(lastRet, il.Create(OpCodes.Dup));
-            il.InsertBefore(lastRet, il.Create(OpCodes.Brtrue, lastRet));
-            il.InsertBefore(lastRet, il.Create(OpCodes.Pop));
-            il.InsertBefore(lastRet, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(lastRet, il.Create(OpCodes.Call, pair.Value));
-            changed.Add(gm);
-            sites++;
-        }
-
-        // 19c. RendererWrapper.set_enabled(bool) & set_RequiresUpdate(bool): instant fallback to
-        //      individual body parts on ANY hide/cut or material-property write.
-        var deactWrapRef = new MethodReference("DeactivateForWrapper", module.TypeSystem.Void, enemyProxyType) { HasThis = false };
-        deactWrapRef.Parameters.Add(new ParameterDefinition(rwType));
-
-        MethodDefinition rwSetEnabled = rwType.Methods.SingleOrDefault(m => m.Name == "set_enabled" && m.HasBody && m.Parameters.Count == 1);
-        if (rwSetEnabled == null)
-        {
-            errors.Add("VitaScriptOpt: Wave 8 missing RendererWrapper.set_enabled(bool)");
-        }
-        else if (!HasCallTo(rwSetEnabled, EnemyProxyCompatType, "DeactivateForWrapper"))
-        {
-            Repairs.Cleanup.LongBranches(rwSetEnabled.Body);
-            ILProcessor il = rwSetEnabled.Body.GetILProcessor();
-            Instruction first = rwSetEnabled.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Call, deactWrapRef));
-            changed.Add(rwSetEnabled);
-            sites++;
-        }
-
-        MethodDefinition rwSetReq = rwType.Methods.SingleOrDefault(m => m.Name == "set_RequiresUpdate" && m.HasBody && m.Parameters.Count == 1);
-        if (rwSetReq == null)
-        {
-            errors.Add("VitaScriptOpt: Wave 8 missing RendererWrapper.set_RequiresUpdate(bool)");
-        }
-        else if (!HasCallTo(rwSetReq, EnemyProxyCompatType, "OnWrapperMaterialDirty"))
-        {
-            var dirtyMatRef = new MethodReference("OnWrapperMaterialDirty", module.TypeSystem.Void, enemyProxyType) { HasThis = false };
-            dirtyMatRef.Parameters.Add(new ParameterDefinition(rwType));
-            dirtyMatRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
-
-            Repairs.Cleanup.LongBranches(rwSetReq.Body);
-            ILProcessor il = rwSetReq.Body.GetILProcessor();
-            Instruction first = rwSetReq.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(first, il.Create(OpCodes.Call, dirtyMatRef));
-            changed.Add(rwSetReq);
-            sites++;
-        }
-
-        // 19d. PejAiBody kill/explode/material/head-replace hooks + BodyPartMeshCutter.RemoveBodyPart()
-        //      for immediate zero-frame fallback before damage/BakeMesh/material transitions.
-        TypeDefinition aiBody = module.GetType("PejAiBody");
-        if (aiBody == null)
-        {
-            errors.Add("VitaScriptOpt: Wave 8 missing PejAiBody");
-        }
-        else
-        {
-            var deactBodyRef = new MethodReference("DeactivateBody", module.TypeSystem.Void, enemyProxyType) { HasThis = false };
-            deactBodyRef.Parameters.Add(new ParameterDefinition(aiBody));
-            foreach (string mname in new[] { "Kill", "Explode", "SetMaterial", "SetMaterialToDead", "ReplaceHead" })
-            {
-                foreach (MethodDefinition bm in aiBody.Methods.Where(m => m.Name == mname && m.HasBody))
-                {
-                    if (HasCallTo(bm, EnemyProxyCompatType, "DeactivateBody"))
-                        continue;
-                    Repairs.Cleanup.LongBranches(bm.Body);
-                    ILProcessor il = bm.Body.GetILProcessor();
-                    Instruction first = bm.Body.Instructions[0];
-                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(first, il.Create(OpCodes.Call, deactBodyRef));
-                    changed.Add(bm);
-                    sites++;
-                }
-            }
-        }
-
-        TypeDefinition bpCutter = module.GetType("BodyPartMeshCutter");
-        FieldDefinition cutterRwField = bpCutter != null ? bpCutter.Fields.SingleOrDefault(f => f.Name == "RendererWrapper") : null;
-        MethodDefinition removeBp = bpCutter != null
-            ? bpCutter.Methods.SingleOrDefault(m => m.Name == "RemoveBodyPart" && m.HasBody)
-            : null;
-        if (bpCutter == null || cutterRwField == null || removeBp == null)
-        {
-            errors.Add("VitaScriptOpt: Wave 8 missing BodyPartMeshCutter.RemoveBodyPart()");
-        }
-        else if (!HasCallTo(removeBp, EnemyProxyCompatType, "DeactivateForWrapperPermanent"))
-        {
-            var deactWrapPermRef = new MethodReference("DeactivateForWrapperPermanent", module.TypeSystem.Void, enemyProxyType) { HasThis = false };
-            deactWrapPermRef.Parameters.Add(new ParameterDefinition(rwType));
-            Repairs.Cleanup.LongBranches(removeBp.Body);
-            ILProcessor il = removeBp.Body.GetILProcessor();
-            Instruction first = removeBp.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, cutterRwField));
-            il.InsertBefore(first, il.Create(OpCodes.Call, deactWrapPermRef));
-            changed.Add(removeBp);
-            sites++;
-        }
-
-        log.Add("VitaScriptOpt: wired VitaEnemyProxy replay-safe RendererWrapper & damage fallback hooks (" + sites + " sites)");
         return sites;
     }
 
@@ -7404,34 +6534,4 @@ static class VitaScriptOpt
         return count;
     }
 
-    // =========================================================================
-    // Helpers
-    // =========================================================================
-
-    static bool HasCallTo(MethodDefinition method, string declaringType, string methodName)
-    {
-        if (method == null || !method.HasBody)
-            return false;
-        foreach (Instruction ins in method.Body.Instructions)
-        {
-            var mr = ins.Operand as MethodReference;
-            if (mr != null && mr.DeclaringType != null &&
-                mr.DeclaringType.FullName == declaringType &&
-                mr.Name == methodName)
-                return true;
-        }
-        return false;
-    }
-
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)
-    {
-        AssemblyNameReference scope = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (scope == null)
-        {
-            scope = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(scope);
-        }
-        return new TypeReference(CompatAssembly, typeName, module, scope);
-    }
 }

@@ -83,27 +83,23 @@ static class VitaPostFX
             return 0;
         }
 
-        AssemblyNameReference coreRef = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, "UnityEngine.CoreModule", StringComparison.OrdinalIgnoreCase));
+        AssemblyNameReference coreRef = VitaIl.FindAsm(module, "UnityEngine.CoreModule");
         if (coreRef == null)
         {
             errors.Add("VitaPostFX: UnityEngine.CoreModule reference not found in " + asmName);
             return 0;
         }
 
-        TypeReference compatType = FindOrMakeCompatType(module, "VitaPostFX");
-        var enabledRef = new MethodReference("Enabled", module.TypeSystem.Boolean, compatType) { HasThis = false };
+        TypeReference compatType = VitaIl.CompatType(module, "VitaPostFX");
+        var enabledRef = VitaIl.StaticRef(compatType, module.TypeSystem.Boolean, "Enabled");
 
         var behaviourType = new TypeReference("UnityEngine", "Behaviour", module, coreRef);
-        var setEnabledRef = new MethodReference("set_enabled", module.TypeSystem.Void, behaviourType) { HasThis = true };
-        setEnabledRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+        var setEnabledRef = VitaIl.InstRef(behaviourType, module.TypeSystem.Void, "set_enabled", module.TypeSystem.Boolean);
 
         var graphicsType = new TypeReference("UnityEngine", "Graphics", module, coreRef);
         var textureType = new TypeReference("UnityEngine", "Texture", module, coreRef);
         var renderTextureType = new TypeReference("UnityEngine", "RenderTexture", module, coreRef);
-        var blitRef = new MethodReference("Blit", module.TypeSystem.Void, graphicsType) { HasThis = false };
-        blitRef.Parameters.Add(new ParameterDefinition(textureType));
-        blitRef.Parameters.Add(new ParameterDefinition(renderTextureType));
+        var blitRef = VitaIl.StaticRef(graphicsType, module.TypeSystem.Void, "Blit", textureType, renderTextureType);
 
         var changed = new List<MethodDefinition>();
         int sites = 0;
@@ -204,14 +200,14 @@ static class VitaPostFX
         if (cmos.Fields.Any(f => f.Name == "__vitaKind"))
             return 0;
 
-        MethodDefinition awake = cmos.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0);
-        MethodDefinition hasPower = cmos.Methods.SingleOrDefault(m => m.Name == "HasEffectBoolPower" && m.HasBody && m.Parameters.Count == 0);
-        MethodDefinition getPower = cmos.Methods.SingleOrDefault(m => m.Name == "GetEffectBoolPower" && m.HasBody && m.Parameters.Count == 0);
+        MethodDefinition awake = VitaIl.Method(cmos, "Awake", 0);
+        MethodDefinition hasPower = VitaIl.Method(cmos, "HasEffectBoolPower", 0);
+        MethodDefinition getPower = VitaIl.Method(cmos, "GetEffectBoolPower", 0);
         MethodDefinition getProp = cmos.Methods.SingleOrDefault(
             m => m.Name == "GetMaterialProperty" && m.Parameters.Count == 1 &&
                  m.Parameters[0].ParameterType.MetadataType == MetadataType.String);
-        FieldDefinition shaderField = cmos.Fields.SingleOrDefault(f => f.Name == "Shader");
-        FieldDefinition powerPropField = cmos.Fields.SingleOrDefault(f => f.Name == "powerProperty");
+        FieldDefinition shaderField = VitaIl.Field(cmos, "Shader");
+        FieldDefinition powerPropField = VitaIl.Field(cmos, "powerProperty");
         TypeDefinition floatPropType = cmos.NestedTypes.SingleOrDefault(t => t.Name == "MaterialFloatProperty");
         TypeDefinition texPropType = cmos.NestedTypes.SingleOrDefault(t => t.Name == "MaterialTextureProperty");
         TypeDefinition colorPropType = cmos.NestedTypes.SingleOrDefault(t => t.Name == "MaterialColorProperty");
@@ -314,7 +310,7 @@ static class VitaPostFX
         var textureType = new TypeReference("UnityEngine", "Texture", module, coreRef);
         var behaviourType = new TypeReference("UnityEngine", "Behaviour", module, coreRef);
         var colorType = new TypeReference("UnityEngine", "Color", module, coreRef) { IsValueType = true };
-        var colorBlackRef = new MethodReference("get_black", colorType, colorType) { HasThis = false };
+        var colorBlackRef = VitaIl.StaticRef(colorType, colorType, "get_black");
 
         // Helper: private static Color __VitaColorVal(MaterialColorProperty p) => p != null ? p.Value : Color.black;
         var colorValHelper = new MethodDefinition(
@@ -364,60 +360,37 @@ static class VitaPostFX
         cmos.Methods.Add(getTexPropHelper);
         changed.Add(getTexPropHelper);
 
-        var classifyRef = new MethodReference("ClassifyCustomShader", module.TypeSystem.Int32, compatType) { HasThis = false };
-        classifyRef.Parameters.Add(new ParameterDefinition(shaderType));
+        var classifyRef = VitaIl.StaticRef(compatType, module.TypeSystem.Int32, "ClassifyCustomShader", shaderType);
 
-        var registerBlitRef = new MethodReference("RegisterBlitSHGUI", module.TypeSystem.Void, compatType) { HasThis = false };
-        registerBlitRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        var registerBlitRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "RegisterBlitSHGUI", behaviourType);
 
-        var registerVigRef = new MethodReference("RegisterVignetteEffect", module.TypeSystem.Void, compatType) { HasThis = false };
-        registerVigRef.Parameters.Add(new ParameterDefinition(behaviourType));
-        registerVigRef.Parameters.Add(new ParameterDefinition(textureType));
-        registerVigRef.Parameters.Add(new ParameterDefinition(textureType));
-        registerVigRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+        var registerVigRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "RegisterVignetteEffect", behaviourType, textureType, textureType, module.TypeSystem.Single);
 
-        var registerSubRef = new MethodReference("RegisterSubtitleEffect", module.TypeSystem.Void, compatType) { HasThis = false };
-        registerSubRef.Parameters.Add(new ParameterDefinition(behaviourType));
-        registerSubRef.Parameters.Add(new ParameterDefinition(textureType));
-        registerSubRef.Parameters.Add(new ParameterDefinition(textureType));
+        var registerSubRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "RegisterSubtitleEffect", behaviourType, textureType, textureType);
         for (int i = 0; i < 5; i++)
             registerSubRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
 
-        var registerGradRef = new MethodReference("RegisterGradCCEffect", module.TypeSystem.Void, compatType) { HasThis = false };
-        registerGradRef.Parameters.Add(new ParameterDefinition(behaviourType));
-        registerGradRef.Parameters.Add(new ParameterDefinition(textureType));
-        registerGradRef.Parameters.Add(new ParameterDefinition(textureType));
+        var registerGradRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "RegisterGradCCEffect", behaviourType, textureType, textureType);
         for (int i = 0; i < 3; i++)
             registerGradRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
 
-        var registerFadeRef = new MethodReference("RegisterFadeEffect", module.TypeSystem.Void, compatType) { HasThis = false };
-        registerFadeRef.Parameters.Add(new ParameterDefinition(behaviourType));
-        registerFadeRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-        registerFadeRef.Parameters.Add(new ParameterDefinition(colorType));
+        var registerFadeRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "RegisterFadeEffect", behaviourType, module.TypeSystem.Single, colorType);
 
-        var evalVigRef = new MethodReference("EvaluateVignetteEffect", module.TypeSystem.Boolean, compatType) { HasThis = false };
-        evalVigRef.Parameters.Add(new ParameterDefinition(behaviourType));
-        evalVigRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+        var evalVigRef = VitaIl.StaticRef(compatType, module.TypeSystem.Boolean, "EvaluateVignetteEffect", behaviourType, module.TypeSystem.Single);
 
-        var evalSubRef = new MethodReference("EvaluateSubtitleEffect", module.TypeSystem.Boolean, compatType) { HasThis = false };
-        evalSubRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        var evalSubRef = VitaIl.StaticRef(compatType, module.TypeSystem.Boolean, "EvaluateSubtitleEffect", behaviourType);
         for (int i = 0; i < 5; i++)
             evalSubRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
 
-        var evalGradRef = new MethodReference("EvaluateGradCCEffect", module.TypeSystem.Boolean, compatType) { HasThis = false };
-        evalGradRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        var evalGradRef = VitaIl.StaticRef(compatType, module.TypeSystem.Boolean, "EvaluateGradCCEffect", behaviourType);
         for (int i = 0; i < 3; i++)
             evalGradRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
 
-        var evalFadeRef = new MethodReference("EvaluateFadeEffect", module.TypeSystem.Boolean, compatType) { HasThis = false };
-        evalFadeRef.Parameters.Add(new ParameterDefinition(behaviourType));
-        evalFadeRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-        evalFadeRef.Parameters.Add(new ParameterDefinition(colorType));
+        var evalFadeRef = VitaIl.StaticRef(compatType, module.TypeSystem.Boolean, "EvaluateFadeEffect", behaviourType, module.TypeSystem.Single, colorType);
 
-        var isGammaRef = new MethodReference("IsGammaNeeded", module.TypeSystem.Boolean, compatType) { HasThis = false };
+        var isGammaRef = VitaIl.StaticRef(compatType, module.TypeSystem.Boolean, "IsGammaNeeded");
 
-        var isBlitRef = new MethodReference("IsBlitSHGUINeeded", module.TypeSystem.Boolean, compatType) { HasThis = false };
-        isBlitRef.Parameters.Add(new ParameterDefinition(behaviourType));
+        var isBlitRef = VitaIl.StaticRef(compatType, module.TypeSystem.Boolean, "IsBlitSHGUINeeded", behaviourType);
         for (int i = 0; i < 9; i++)
             isBlitRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
 
@@ -573,11 +546,9 @@ static class VitaPostFX
             Repairs.Cleanup.LongBranches(hasPower.Body);
             ILProcessor il = hasPower.Body.GetILProcessor();
             Instruction first = hasPower.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, vitaKindField));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_1));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, vitaKindField),
+                il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ldc_I4_1), il.Create(OpCodes.Ret));
             changed.Add(hasPower);
         }
 
@@ -754,9 +725,8 @@ static class VitaPostFX
             Repairs.Cleanup.LongBranches(m.Body);
             ILProcessor il = m.Body.GetILProcessor();
             Instruction first = m.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
             changed.Add(m);
             sites++;
             log.Add("VitaPostFX: guarded ReplaySetup::" + methodName + "()");
@@ -782,17 +752,16 @@ static class VitaPostFX
             errors.Add("VitaPostFX: ScreenCaptureToMonitorTexture not found");
             return 0;
         }
-        FieldDefinition nameField = capType.Fields.SingleOrDefault(f => f.Name == "Name");
-        MethodDefinition awake = capType.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0);
-        MethodDefinition onRenderImage = capType.Methods.SingleOrDefault(m => m.Name == "OnRenderImage" && m.HasBody && m.Parameters.Count == 2);
+        FieldDefinition nameField = VitaIl.Field(capType, "Name");
+        MethodDefinition awake = VitaIl.Method(capType, "Awake", 0);
+        MethodDefinition onRenderImage = VitaIl.Method(capType, "OnRenderImage", 2);
         if (nameField == null || awake == null || onRenderImage == null)
         {
             errors.Add("VitaPostFX: missing ScreenCaptureToMonitorTexture members");
             return 0;
         }
 
-        var shouldDisableRef = new MethodReference("ShouldDisableMonitorCapture", module.TypeSystem.Boolean, compatType) { HasThis = false };
-        shouldDisableRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        var shouldDisableRef = VitaIl.StaticRef(compatType, module.TypeSystem.Boolean, "ShouldDisableMonitorCapture", module.TypeSystem.String);
 
         // 1. Add helper __VitaMaybeDisable(): if (ShouldDisableMonitorCapture(Name)) enabled = false;
         if (!capType.Methods.Any(m => m.Name == "__VitaMaybeDisable"))
@@ -845,17 +814,12 @@ static class VitaPostFX
             Repairs.Cleanup.LongBranches(onRenderImage.Body);
             ILProcessor il = onRenderImage.Body.GetILProcessor();
             Instruction first = onRenderImage.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, nameField));
-            il.InsertBefore(first, il.Create(OpCodes.Call, shouldDisableRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
-            il.InsertBefore(first, il.Create(OpCodes.Call, setEnabledRef));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
-            il.InsertBefore(first, il.Create(OpCodes.Call, blitRef));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, nameField),
+                il.Create(OpCodes.Call, shouldDisableRef), il.Create(OpCodes.Brfalse, first),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Call, setEnabledRef),
+                il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Call, blitRef),
+                il.Create(OpCodes.Ret));
             changed.Add(onRenderImage);
             sites++;
             log.Add("VitaPostFX: gated ScreenCaptureToMonitorTexture::OnRenderImage()");
@@ -868,8 +832,8 @@ static class VitaPostFX
             errors.Add("VitaPostFX: MonitorScreenController not found");
             return sites;
         }
-        FieldDefinition overrideField = msc.Fields.SingleOrDefault(f => f.Name == "overrideScreenWithCamera");
-        MethodDefinition updateMat = msc.Methods.SingleOrDefault(m => m.Name == "UpdateMaterialValues" && m.HasBody && m.Parameters.Count == 0);
+        FieldDefinition overrideField = VitaIl.Field(msc, "overrideScreenWithCamera");
+        MethodDefinition updateMat = VitaIl.Method(msc, "UpdateMaterialValues", 0);
         if (overrideField == null || updateMat == null)
         {
             errors.Add("VitaPostFX: missing MonitorScreenController.UpdateMaterialValues() or overrideScreenWithCamera");
@@ -877,14 +841,13 @@ static class VitaPostFX
         }
         if (!HasCompatCall(updateMat))
         {
-            var notifyRef = new MethodReference("NotifyMonitorCaptureNeeded", module.TypeSystem.Void, compatType) { HasThis = false };
+            var notifyRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "NotifyMonitorCaptureNeeded");
             Repairs.Cleanup.LongBranches(updateMat.Body);
             ILProcessor il = updateMat.Body.GetILProcessor();
             Instruction first = updateMat.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, overrideField));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Call, notifyRef));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, overrideField),
+                il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Call, notifyRef));
             changed.Add(updateMat);
             sites++;
             log.Add("VitaPostFX: wired MonitorScreenController.UpdateMaterialValues() on-demand monitor capture");
@@ -906,15 +869,15 @@ static class VitaPostFX
             errors.Add("VitaPostFX: SHGUI not found");
             return 0;
         }
-        MethodDefinition print = shgui.Methods.SingleOrDefault(m => m.Name == "Print" && m.HasBody && m.Parameters.Count == 0);
-        FieldDefinition dirtyField = shgui.Fields.SingleOrDefault(f => f.Name == "mDirtyFlags");
-        FieldDefinition displayField = shgui.Fields.SingleOrDefault(f => f.Name == "display");
-        FieldDefinition colorField = shgui.Fields.SingleOrDefault(f => f.Name == "color");
-        FieldDefinition bgField = shgui.Fields.SingleOrDefault(f => f.Name == "background");
-        FieldDefinition bgColorField = shgui.Fields.SingleOrDefault(f => f.Name == "backgroundColor");
-        FieldDefinition hifiField = shgui.Fields.SingleOrDefault(f => f.Name == "hifiColors");
-        FieldDefinition sColorsField = shgui.Fields.SingleOrDefault(f => f.Name == "sColors");
-        FieldDefinition sColorsLimitField = shgui.Fields.SingleOrDefault(f => f.Name == "sColorsLimit");
+        MethodDefinition print = VitaIl.Method(shgui, "Print", 0);
+        FieldDefinition dirtyField = VitaIl.Field(shgui, "mDirtyFlags");
+        FieldDefinition displayField = VitaIl.Field(shgui, "display");
+        FieldDefinition colorField = VitaIl.Field(shgui, "color");
+        FieldDefinition bgField = VitaIl.Field(shgui, "background");
+        FieldDefinition bgColorField = VitaIl.Field(shgui, "backgroundColor");
+        FieldDefinition hifiField = VitaIl.Field(shgui, "hifiColors");
+        FieldDefinition sColorsField = VitaIl.Field(shgui, "sColors");
+        FieldDefinition sColorsLimitField = VitaIl.Field(shgui, "sColorsLimit");
         if (print == null || dirtyField == null || displayField == null || colorField == null ||
             bgField == null || bgColorField == null || hifiField == null ||
             sColorsField == null || sColorsLimitField == null)
@@ -925,45 +888,20 @@ static class VitaPostFX
         if (HasCompatCall(print))
             return 0;
 
-        var syncOrSkipRef = new MethodReference("SyncOrSkipSHGUIPrint", module.TypeSystem.Boolean, compatType) { HasThis = false };
-        syncOrSkipRef.Parameters.Add(new ParameterDefinition(shgui));
-        syncOrSkipRef.Parameters.Add(new ParameterDefinition(displayField.FieldType));
-        syncOrSkipRef.Parameters.Add(new ParameterDefinition(colorField.FieldType));
-        syncOrSkipRef.Parameters.Add(new ParameterDefinition(bgField.FieldType));
-        syncOrSkipRef.Parameters.Add(new ParameterDefinition(bgColorField.FieldType));
-        syncOrSkipRef.Parameters.Add(new ParameterDefinition(hifiField.FieldType));
-        syncOrSkipRef.Parameters.Add(new ParameterDefinition(sColorsField.FieldType));
-        syncOrSkipRef.Parameters.Add(new ParameterDefinition(sColorsLimitField.FieldType));
+        var syncOrSkipRef = VitaIl.StaticRef(compatType, module.TypeSystem.Boolean, "SyncOrSkipSHGUIPrint", shgui, displayField.FieldType, colorField.FieldType, bgField.FieldType, bgColorField.FieldType, hifiField.FieldType, sColorsField.FieldType, sColorsLimitField.FieldType);
 
         Repairs.Cleanup.LongBranches(print.Body);
         ILProcessor il = print.Body.GetILProcessor();
         Instruction first = print.Body.Instructions[0];
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, dirtyField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ble, first));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, displayField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, colorField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, bgField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, bgColorField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, hifiField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldsfld, sColorsField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldsfld, sColorsLimitField));
-        il.InsertBefore(first, il.Create(OpCodes.Call, syncOrSkipRef));
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldfld, dirtyField));
-        il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_1));
-        il.InsertBefore(first, il.Create(OpCodes.Shr));
-        il.InsertBefore(first, il.Create(OpCodes.Stfld, dirtyField));
-        il.InsertBefore(first, il.Create(OpCodes.Ret));
+        VitaIl.EmitBefore(il, first,
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, dirtyField), il.Create(OpCodes.Ldc_I4_0),
+            il.Create(OpCodes.Ble, first), il.Create(OpCodes.Ldarg_0));
+        VitaIl.EmitThisFields(il, first, displayField, colorField, bgField, bgColorField, hifiField);
+        VitaIl.EmitBefore(il, first,
+            il.Create(OpCodes.Ldsfld, sColorsField), il.Create(OpCodes.Ldsfld, sColorsLimitField),
+            il.Create(OpCodes.Call, syncOrSkipRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ldarg_0),
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, dirtyField), il.Create(OpCodes.Ldc_I4_1),
+            il.Create(OpCodes.Shr), il.Create(OpCodes.Stfld, dirtyField), il.Create(OpCodes.Ret));
 
         changed.Add(print);
         log.Add("VitaPostFX: added unchanged-frame deduplication to SHGUI.Print()");
@@ -978,7 +916,7 @@ static class VitaPostFX
         List<string> errors)
     {
         int sites = 0;
-        var onAsciiInitRef = new MethodReference("OnAsciiMaterialInit", module.TypeSystem.Void, compatType) { HasThis = false };
+        var onAsciiInitRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "OnAsciiMaterialInit");
 
         TypeDefinition ascii = module.GetType("AsciiText");
         MethodDefinition matInit = ascii != null
@@ -1037,16 +975,13 @@ static class VitaPostFX
             return 0;
 
         var monoBehaviourType = new TypeReference("UnityEngine", "MonoBehaviour", module, coreRef);
-        var notifyRef = new MethodReference("OnCameraEffectSetActive", module.TypeSystem.Void, compatType) { HasThis = false };
-        notifyRef.Parameters.Add(new ParameterDefinition(monoBehaviourType));
-        notifyRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+        var notifyRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "OnCameraEffectSetActive", monoBehaviourType, module.TypeSystem.Boolean);
 
         Repairs.Cleanup.LongBranches(setActive.Body);
         ILProcessor il = setActive.Body.GetILProcessor();
         Instruction first = setActive.Body.Instructions[0];
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
-        il.InsertBefore(first, il.Create(OpCodes.Call, notifyRef));
+        VitaIl.EmitBefore(il, first,
+            il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Call, notifyRef));
         changed.Add(setActive);
         log.Add("VitaPostFX: hooked CameraEffectsManager.SetActive() for Vita bloom boost tracking");
         return 1;
@@ -1065,8 +1000,7 @@ static class VitaPostFX
         {
             foreach (TypeDefinition nt in lfc.NestedTypes)
             {
-                fallback = nt.Methods.SingleOrDefault(
-                    m => m.Name == "<StandarizedFadeIn>b__37_1" && m.HasBody && m.Parameters.Count == 0);
+                fallback = VitaIl.Method(nt, "<StandarizedFadeIn>b__37_1", 0);
                 if (fallback != null)
                     break;
             }
@@ -1079,7 +1013,7 @@ static class VitaPostFX
         if (HasCompatCallTo(fallback, "ForceClearKaszeta"))
             return 0;
 
-        var forceClearRef = new MethodReference("ForceClearKaszeta", module.TypeSystem.Void, compatType) { HasThis = false };
+        var forceClearRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "ForceClearKaszeta");
         AppendStaticCallBeforeAllRets(fallback, forceClearRef);
         changed.Add(fallback);
         log.Add("VitaPostFX: hooked LevelFlowControl.<StandarizedFadeIn>b__37_1() to sync GlobalKaszetaX/Y");
@@ -1093,7 +1027,7 @@ static class VitaPostFX
         List<string> log,
         List<string> errors)
     {
-        var applyRef = new MethodReference("ApplyShadowSettings", module.TypeSystem.Void, compatType) { HasThis = false };
+        var applyRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "ApplyShadowSettings");
         int sites = 0;
 
         var targets = new[]
@@ -1138,10 +1072,8 @@ static class VitaPostFX
         var matrixType = new TypeReference("UnityEngine", "Matrix4x4", module, coreRef) { IsValueType = true };
         var cameraType = new TypeReference("UnityEngine", "Camera", module, coreRef);
         var unityObjectType = new TypeReference("UnityEngine", "Object", module, coreRef);
-        var getMainRef = new MethodReference("get_main", cameraType, cameraType) { HasThis = false };
-        var opEqRef = new MethodReference("op_Equality", module.TypeSystem.Boolean, unityObjectType) { HasThis = false };
-        opEqRef.Parameters.Add(new ParameterDefinition(unityObjectType));
-        opEqRef.Parameters.Add(new ParameterDefinition(unityObjectType));
+        var getMainRef = VitaIl.StaticRef(cameraType, cameraType, "get_main");
+        var opEqRef = VitaIl.StaticRef(unityObjectType, module.TypeSystem.Boolean, "op_Equality", unityObjectType, unityObjectType);
 
         // 1. CustomProjectionMatrix.Update(): build Reversed-Z + DirectBB-aware _CustomProjectionMatrix
         //    on both PC (D3D11 Reversed-Z) and Vita (GXM Reversed-Z).
@@ -1154,18 +1086,16 @@ static class VitaPostFX
         {
             MethodDefinition update = cpm.Methods.SingleOrDefault(
                 m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0 && !m.IsStatic);
-            FieldDefinition fovField = cpm.Fields.SingleOrDefault(f => f.Name == "CustomFOV");
-            FieldDefinition isOpenGLField = cpm.Fields.SingleOrDefault(f => f.Name == "isOpenGL");
-            FieldDefinition projField = cpm.Fields.SingleOrDefault(f => f.Name == "customProjection");
+            FieldDefinition fovField = VitaIl.Field(cpm, "CustomFOV");
+            FieldDefinition isOpenGLField = VitaIl.Field(cpm, "isOpenGL");
+            FieldDefinition projField = VitaIl.Field(cpm, "customProjection");
             if (update == null || fovField == null || isOpenGLField == null || projField == null)
             {
                 errors.Add("VitaPostFX: missing expected CustomProjectionMatrix members");
             }
             else if (!HasCompatCall(update))
             {
-                var updateProjRef = new MethodReference("UpdateCustomProjectionMatrix", matrixType, compatType) { HasThis = false };
-                updateProjRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                updateProjRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                var updateProjRef = VitaIl.StaticRef(compatType, matrixType, "UpdateCustomProjectionMatrix", module.TypeSystem.Single, module.TypeSystem.Boolean);
 
                 update.Body.Variables.Clear();
                 update.Body.ExceptionHandlers.Clear();
@@ -1204,7 +1134,7 @@ static class VitaPostFX
             MethodDefinition setMatrix = bmf.Methods.SingleOrDefault(
                 m => m.Name == "SetMatrix" && m.HasBody && m.Parameters.Count == 1 &&
                      m.Parameters[0].ParameterType.MetadataType == MetadataType.Single && !m.IsStatic);
-            FieldDefinition projField = bmf.Fields.SingleOrDefault(f => f.Name == "customProjection");
+            FieldDefinition projField = VitaIl.Field(bmf, "customProjection");
             if (setMatrix == null || projField == null)
             {
                 errors.Add("VitaPostFX: missing expected BlendMaterialFov members");
@@ -1232,9 +1162,7 @@ static class VitaPostFX
                 }
                 else
                 {
-                    var buildBlendRef = new MethodReference("BuildBlendMaterialFovMatrix", matrixType, compatType) { HasThis = false };
-                    buildBlendRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
-                    buildBlendRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                    var buildBlendRef = VitaIl.StaticRef(compatType, matrixType, "BuildBlendMaterialFovMatrix", module.TypeSystem.Single, module.TypeSystem.Boolean);
 
                     ILProcessor il = body.GetILProcessor();
                     Instruction first = ins[0];
@@ -1242,8 +1170,7 @@ static class VitaPostFX
                     Instruction tailStart = ins[getCompIdx - 1];
 
                     // Prepend `this` (for stfld) and `fov` before the existing isOpenGL check.
-                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                    il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+                    VitaIl.EmitBefore(il, first, il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1));
 
                     // Remove the two Matrix4x4.Perspective branches between StartsWith and the Renderer.material tail.
                     Instruction cur = afterStartsWith.Next;
@@ -1293,12 +1220,9 @@ static class VitaPostFX
         Repairs.Cleanup.LongBranches(checkSupport.Body);
         ILProcessor il = checkSupport.Body.GetILProcessor();
         Instruction first = checkSupport.Body.Instructions[0];
-        il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Call, notSupported));
-        il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ret));
+        VitaIl.EmitBefore(il, first,
+            il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ldarg_0),
+            il.Create(OpCodes.Call, notSupported), il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Ret));
         changed.Add(checkSupport);
         log.Add("VitaPostFX: guarded PostEffectsBase.CheckSupport(bool)");
         return 1;
@@ -1361,15 +1285,10 @@ static class VitaPostFX
             Repairs.Cleanup.LongBranches(onRenderImage.Body);
             ILProcessor il = onRenderImage.Body.GetILProcessor();
             Instruction first = onRenderImage.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
-            il.InsertBefore(first, il.Create(OpCodes.Call, setEnabledRef));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
-            il.InsertBefore(first, il.Create(OpCodes.Call, blitRef));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Call, setEnabledRef), il.Create(OpCodes.Ldarg_1),
+                il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Call, blitRef), il.Create(OpCodes.Ret));
             changed.Add(onRenderImage);
             sites++;
             log.Add("VitaPostFX: guarded " + type.FullName + "::OnRenderImage()");
@@ -1392,12 +1311,9 @@ static class VitaPostFX
         Repairs.Cleanup.LongBranches(method.Body);
         ILProcessor il = method.Body.GetILProcessor();
         Instruction first = method.Body.Instructions[0];
-        il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
-        il.InsertBefore(first, il.Create(OpCodes.Call, setEnabledRef));
-        il.InsertBefore(first, il.Create(OpCodes.Ret));
+        VitaIl.EmitBefore(il, first,
+            il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ldarg_0),
+            il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Call, setEnabledRef), il.Create(OpCodes.Ret));
         changed.Add(method);
         return true;
     }
@@ -1421,8 +1337,7 @@ static class VitaPostFX
 
         // 1. GlobalShaderValueControl.updateSometimes(): keep AAEffectComponent and
         //    ChromaticAberrationEffect disabled on Vita instead of re-enabling them every frame.
-        MethodDefinition updateSometimes = gsvc.Methods.SingleOrDefault(
-            m => m.Name == "updateSometimes" && m.HasBody);
+        MethodDefinition updateSometimes = VitaIl.Method(gsvc, "updateSometimes");
         if (updateSometimes == null)
         {
             errors.Add("VitaPostFX: GlobalShaderValueControl.updateSometimes() not found");
@@ -1470,25 +1385,22 @@ static class VitaPostFX
         MethodDefinition menuRTQualityCtor = menuRTQuality != null
             ? menuRTQuality.Methods.SingleOrDefault(m => m.IsConstructor && !m.IsStatic && m.Parameters.Count == 2)
             : null;
-        MethodDefinition getMenuRT = gsvc.Methods.SingleOrDefault(
-            m => m.Name == "GetMenuRTQuality" && m.HasBody && m.Parameters.Count == 0);
+        MethodDefinition getMenuRT = VitaIl.Method(gsvc, "GetMenuRTQuality", 0);
         if (menuRTQuality == null || menuRTQualityCtor == null || getMenuRT == null)
         {
             errors.Add("VitaPostFX: missing GlobalShaderValueControl.GetMenuRTQuality() or SHQualitySettings.MenuRTQuality");
         }
         else if (!HasCompatCall(getMenuRT))
         {
-            var widthRef = new MethodReference("MenuRTWidth", module.TypeSystem.Int32, compatType) { HasThis = false };
-            var heightRef = new MethodReference("MenuRTHeight", module.TypeSystem.Int32, compatType) { HasThis = false };
+            var widthRef = VitaIl.StaticRef(compatType, module.TypeSystem.Int32, "MenuRTWidth");
+            var heightRef = VitaIl.StaticRef(compatType, module.TypeSystem.Int32, "MenuRTHeight");
             Repairs.Cleanup.LongBranches(getMenuRT.Body);
             ILProcessor il = getMenuRT.Body.GetILProcessor();
             Instruction first = getMenuRT.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Call, widthRef));
-            il.InsertBefore(first, il.Create(OpCodes.Call, heightRef));
-            il.InsertBefore(first, il.Create(OpCodes.Newobj, menuRTQualityCtor));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, first),
+                il.Create(OpCodes.Call, widthRef), il.Create(OpCodes.Call, heightRef),
+                il.Create(OpCodes.Newobj, menuRTQualityCtor), il.Create(OpCodes.Ret));
             changed.Add(getMenuRT);
             sites++;
             log.Add("VitaPostFX: guarded GlobalShaderValueControl.GetMenuRTQuality() for 960x544 Vita UI RT");
@@ -1497,12 +1409,8 @@ static class VitaPostFX
         // 3. SHQualitySettings.MenuRTQuality.get_ScaleFactor(): on Vita, return Height / 1080f
         //    (instead of 1080f / Height) so ConstantPixelSize CanvasScaler preserves 1080p layout size
         //    on the 960x544 UICamera RenderTexture.
-        MethodDefinition getScaleFactor = menuRTQuality != null
-            ? menuRTQuality.Methods.SingleOrDefault(m => m.Name == "get_ScaleFactor" && m.HasBody)
-            : null;
-        FieldDefinition heightField = menuRTQuality != null
-            ? menuRTQuality.Fields.SingleOrDefault(f => f.Name == "Height")
-            : null;
+        MethodDefinition getScaleFactor = VitaIl.Method(menuRTQuality, "get_ScaleFactor");
+        FieldDefinition heightField = VitaIl.Field(menuRTQuality, "Height");
         if (getScaleFactor == null || heightField == null)
         {
             errors.Add("VitaPostFX: missing MenuRTQuality.get_ScaleFactor() or Height field");
@@ -1512,14 +1420,10 @@ static class VitaPostFX
             Repairs.Cleanup.LongBranches(getScaleFactor.Body);
             ILProcessor il = getScaleFactor.Body.GetILProcessor();
             Instruction first = getScaleFactor.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Call, enabledRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, heightField));
-            il.InsertBefore(first, il.Create(OpCodes.Conv_R4));
-            il.InsertBefore(first, il.Create(OpCodes.Ldc_R4, 1080f));
-            il.InsertBefore(first, il.Create(OpCodes.Div));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Call, enabledRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldfld, heightField), il.Create(OpCodes.Conv_R4),
+                il.Create(OpCodes.Ldc_R4, 1080f), il.Create(OpCodes.Div), il.Create(OpCodes.Ret));
             changed.Add(getScaleFactor);
             sites++;
             log.Add("VitaPostFX: guarded SHQualitySettings.MenuRTQuality.get_ScaleFactor() for Vita UI scale");
@@ -1529,7 +1433,7 @@ static class VitaPostFX
         //    to sync idle UICamera / AsciiText / BlitSHGUI state after all Update() scripts finish.
         MethodDefinition lateUpdate = gsvc.Methods.SingleOrDefault(
             m => m.Name == "LateUpdate" && m.Parameters.Count == 0 && !m.IsStatic);
-        var onLateUpdateRef = new MethodReference("OnLateUpdate", module.TypeSystem.Void, compatType) { HasThis = false };
+        var onLateUpdateRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "OnLateUpdate");
         if (lateUpdate == null)
         {
             lateUpdate = new MethodDefinition(
@@ -1626,15 +1530,4 @@ static class VitaPostFX
         return false;
     }
 
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)
-    {
-        AssemblyNameReference scope = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (scope == null)
-        {
-            scope = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(scope);
-        }
-        return new TypeReference(CompatAssembly, typeName, module, scope);
-    }
 }

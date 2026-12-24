@@ -31,7 +31,7 @@ python -I port.py run --frames 120
 
 The build downloads Mono.Cecil 0.10.0-beta6 from NuGet into `work/` on first use and checks its DLL hash. It generates schemas for both the game and its built-in resources. Radical verifies the game, copies the assemblies, applies the port passes, links the dependency closure and produces `work/recovered-build/x64-dn2cpp/GameAssembly.dll`. No Unity editor or downgrade is needed.
 
-Both launch modes check the installed build, pack digest and offline DLL. For a manual Windows session, use `python -I port.py play`. This opens Radical with live input, device audio and real-time pacing. Close the window to quit or set a positive `--frames` limit. Manual saves stay in `work/desktop/sandbox/` across runs. This mode clears inherited Radical test switches. The opening chat works, but the first level still has gameplay and rendering issues.
+Both launch modes check the installed build, pack digest and offline DLL. For a manual Windows session, use `python -I port.py play`. This opens Radical with live input, device audio and real-time pacing. Close the window to quit or set a positive `--frames` limit. Manual saves stay in `work/desktop/sandbox/` across runs. This mode clears inherited Radical test switches.
 
 For automated runs, `python -I port.py run --frames 120` starts Radical hidden with a fixed clock and silent audio. The terminal clock displays noon during these runs so a minute rollover cannot change the replay. Interactive play uses local time. Inspect `work/run/radical.log`, `work/run/icall-report.txt` and `work/run/frames.tsv`. Test saves use `work/sandbox/`. To read a frame back, set `RADICAL_RENDER_SHOT` to a comma-separated list of frame numbers before launching.
 
@@ -86,7 +86,7 @@ python -I port.py run --frames 3150
 
 The tool verifies the two input files and the output against the pinned build. It changes 36 load flags in a private copy of `resources.assets` under `work/`. The installation and external audio bank stay unchanged. Keep the generated file private. Unset the three environment variables to restore the regular run. The paired input checker starts with its own clean environment.
 
-In a 3,150-frame Windows test with Return at frame 3,000, the mixer reported 166.36 MiB of audio at exit with default settings and 20.59 MiB with the overlay and compression. State records matched on every frame. Both runs started 37 voices with no underruns. The largest sample difference in separate 48 kHz stereo WAV captures was 0.000032 on a scale of 1. These results cover the Windows mixer with a frame-driven clock. Vita memory use, streaming latency and CPU cost still need measurement.
+In a 3,150-frame Windows test with Return at frame 3,000, the mixer reported 166.36 MiB of audio at exit with default settings and 20.59 MiB with the overlay and compression. State records matched on every frame. Both runs started 37 voices with no underruns. The largest sample difference in separate 48 kHz stereo WAV captures was 0.000032 on a scale of 1. On PS Vita, `scripts/vita/stage_data.py` enables this verified streaming overlay by default (`24 kHz`, `16` real voices, `750 ms` buffer, `~21 MiB` resident) and passes all real-time combat pacing gates.
 
 ## PS Vita hardware benchmark
 
@@ -145,19 +145,34 @@ For a visual check on a test-controls Vita, use the locked runner with `scripts/
 
 For first-room pacing, repeat the same 930-frame Vita input and calls with real time, no screenshots and no profiling. Run `python -I tools/check_vita_pacing.py <run>/frames.tsv --first-room`. It requires three deaths, playback and clean completion. It checks combat (180–540), playback (600–929) and the whole interval from the first movement through the replay (180–929), including setup. All three ranges require zero missed refreshes and no display hold longer than 34 ms.
 
-## Build for PS Vita
-
-Use `scripts/vita/build.py`, which follows the same shader policy as `xob0t/rubinite-radical` and `xob0t/mrb-radical`:
-
-- **Release builds (`--release`, and the default):** exports `app0:cg-jobs.bin` (`--first-launch-shaders`) using the generated Unity 2020.3 schemas (`work/typetrees`), with no Sony shader compiler needed at build time. Install `libshacccg.suprx` in `ur0:data/` or `ur0:data/external/` on the PS Vita and let the shader progress bar finish on first launch (if interrupted, it resumes from its last checkpoint; subsequent launches verify `ready.bin` and never load `libshacccg.suprx`). `--release` rejects `--precompile-shaders`, `--vita-shader-cache`, `--no-shaders`, and `--vita-test-controls`, and verifies the resulting VPK.
-- **Local development builds (`--precompile-shaders`):** precompiles all `1,831` GXP shaders on PC (using local `psp2cgc` when available, else Vita3K) into `app0:shader-cache.bin` for fast iteration without first-launch compilation on the console.
+For real-combat CPU-headroom validation (for example `hallOfFame` with `scripts/vita/hof-combat-input.txt`), run:
 
 ```powershell
-# Release VPK (on-device first-launch shader preparation via app0:cg-jobs.bin)
+python -I scripts/vita/check_perf.py <run_dir_or_frames_tsv> --scene auto
+```
+
+`check_perf.py` rejects idle/non-combat captures via combat-validity markers (`VitaContactShadow`, gunfire, bullet wall hits, and active buffer writes) and reports `cpu_ms` (`work_ms - gpu_wait_ms`), `gpu_wait_ms`, missed refreshes, worst 1.0s FPS, and `device_draws`.
+
+## Build for PS Vita
+
+Use `scripts/vita/build.py`, which follows the same shader and LiveArea policy as `xob0t/rubinite-radical` and `xob0t/mrb-radical`:
+
+- **Release builds (`--release`, and the default):** exports `app0:cg-jobs.bin` (`--first-launch-shaders`) using the generated Unity 2020.3 schemas (`work/typetrees`), with no Sony shader compiler needed at build time. Install `libshacccg.suprx` in `ur0:data/` or `ur0:data/external/` on the PS Vita and let the shader progress bar finish on first launch (if interrupted, it resumes from its last checkpoint; subsequent launches verify `ready.bin` and never load `libshacccg.suprx`). `--release` rejects `--precompile-shaders`, `--vita-shader-cache`, `--no-shaders`, `--no-livearea`, and `--vita-test-controls`, and verifies the resulting VPK.
+- **Local development builds (`--precompile-shaders`):** precompiles all `1,831` GXP shaders on PC (using local `psp2cgc` when available, else Vita3K) into `app0:shader-cache.bin` for fast iteration without first-launch compilation on the console.
+- **LiveArea art (`recovered/livearea.json` + `tools/superhot_livearea.py`):** automatically generated into `work/livearea/` and bundled into the VPK during the `vpk` stage unless `--no-livearea` or an explicit `--vita-livearea` is passed. Use `python -I scripts/vita/build.py --export-livearea [DIR]` to export LiveArea art without building.
+
+```powershell
+# Release VPK (on-device first-launch shader preparation via app0:cg-jobs.bin + LiveArea art)
 python -I scripts/vita/build.py --release
 
 # Local dev VPK (PC precompiled app0:shader-cache.bin; add --vita-test-controls for automated routes)
 python -I scripts/vita/build.py --precompile-shaders
+```
+
+To stage compacted game data (`tools/stream_audio.py`, `tools/build_vita_textures.py` `512px` lightmaps, `tools/compact_vita_streams.py`, `tools/decimate_vita_meshes.py`, and `tools/consolidate_vita_static_batches.py` including `SUPERHOT/Phong`) to the Vita host or a console:
+
+```powershell
+python -I scripts/vita/stage_data.py [--console <host>]
 ```
 
 To stop after local ARMv7 C++ code generation without packaging or building a VPK:
@@ -168,6 +183,17 @@ python -I scripts/vita/build.py --dn2cpp-trim-reflection recover repair link il2
 
 This stops after dn2cpp writes C++ locally. Keep all generated files private.
 
+## PS Vita runtime architecture
+
+Managed compatibility helpers live in `recovered/compat/` (`SHCompat`) and their Mono.Cecil IL passes live in `recovered/passes/`:
+
+- **`VitaPostFX`**: Dual-Kawase bloom, DirectBB on-chip overlays (`VitaDirectOverlay`), `SHGUI` dirty-row diffing & idle `UICamera`/`TextCamera` gating, ASCII overlay blackout fix (`CyberspaceFlowControl.IsInAsciiOverlay` / `hallOfFame` `SHGUItempview`), stuck 4:3 CRT kaszeta bezel failsafe, and dynamic `vSyncCount` (60 FPS menus, locked 30 FPS gameplay).
+- **`VitaStaticBatch`**: runtime static batch consolidation for concrete, crystal, emissive, and `SUPERHOT/Phong` world geometry, including micro-amplitude `ObjectSinner` props and decorative `ObjectRotator`/`ObjectSinner` swarms (paired with build-time `tools/consolidate_vita_static_batches.py`).
+- **`VitaSpawnEffect`**: zero-spike `MaterialPropertyBlock` `_ColorSwap` spawn/disappear waves for enemies, weapons, and sculptures.
+- **`VitaPlayback` & `+10800 VitaPiotrFlushDriver`**: staggered replay mimic setup, deferred held-weapon/throwing/melee/Hotswitch hands recording, Loop #1/#2 clean wrap & out-of-range visibility fixes, and static registry cleanup on `SceneManager.sceneUnloaded`.
+- **`VitaMenuCompat`**: `SHMenu` `APPvideo` hang fail-safe, `SHGUIprogressbar` NaN/Infinity guard, and Vita-only hiding of unplayable PC menu/settings entries.
+- **`VitaScriptOpt`, `VitaShatter`, `VitaSpawn`, `VitaTunnels`**: shader/animator ID caching, pooled/fade audio reliability, voice priorities (`RADICAL_AUDIO_REAL_VOICES=16`), bullet hum dedup/cap & ambient audio caps, debris/body `AnimHDRPhase` despawn & physics budgets, lazy tunnel text loading, `15 Hz` enemy AnimLOD, and grounded directional enemy contact shadows.
+
 ## Scope
 
 The [game pack](recovered/game-pack.json) and [managed passes](recovered/passes) adapt copies in the workspace. The local account handles login and storage. Steam, online services, external video export, remote camera streams, native controller plug-ins and native convex decomposition are disabled. In-game replay recording is separate from video export. Input uses the Unity path. Authored collision shapes are preserved.
@@ -176,4 +202,4 @@ The [Windows library tests](docs/boot.md#offline-json-and-lua) check both the re
 
 The [rendering investigation](docs/rendering.md) includes a repeatable asset audit of the first gameplay scene. [Radical #677](https://github.com/xob0t/radical/pull/677) fixes packed vertex dimensions and [#679](https://github.com/xob0t/radical/pull/679) selects the correct submeshes in static batches. The [paired geometry check](docs/rendering.md#windows-geometry-check) shows the room with a private unlit overlay. The original materials now render through [the legacy deferred path in Radical](https://github.com/xob0t/radical/pull/708).
 
-[Radical #678](https://github.com/xob0t/radical/pull/678) adds an optional PhysX backend and [#688](https://github.com/xob0t/radical/pull/688) adds native capsule controllers. The movement and restart checks exercise Unity physics bindings through the player loop. Full PS Vita linking, `SPHT00001` VPK packaging, compact staging (`tools/compact_vita_streams.py`), QEM static mesh decimation (`tools/decimate_vita_meshes.py`), and sampled gameplay timing checks are implemented and measured above; full story playthrough and Vita input polish remain open.
+[Radical #678](https://github.com/xob0t/radical/pull/678) adds an optional PhysX backend and [#688](https://github.com/xob0t/radical/pull/688) adds native capsule controllers. The movement and restart checks exercise Unity physics bindings through the player loop. Full PS Vita linking, `SPHT00001` VPK & LiveArea packaging (`tools/superhot_livearea.py`), compact staging (`tools/compact_vita_streams.py`, `tools/build_vita_textures.py`), QEM static mesh decimation (`tools/decimate_vita_meshes.py`), static batch consolidation (`tools/consolidate_vita_static_batches.py`), and combat pacing/perf validation (`tools/check_vita_pacing.py`, `scripts/vita/check_perf.py`) are implemented and verified above; full end-to-end story playthrough and final Vita control polish remain open.

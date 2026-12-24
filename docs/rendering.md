@@ -1,5 +1,7 @@
 # First 3D scene
 
+> **Current status:** This page documents the initial Windows rendering investigation, diagnostic tools (`scene_audit.py`, `check_geometry.py`, `check_poses.py`), and original asset audit. All 32 direct scene startups now render via Radical's Legacy Deferred path on Windows, and PS Vita ships a dedicated Cg shader set (`recovered/cg/cg-programs.txt`) with `VitaPostFX` (Dual-Kawase bloom, DirectBB on-chip overlays, ASCII blackout fix), `VitaStaticBatch` + `tools/consolidate_vita_static_batches.py`, `VitaSpawnEffect` MPB spawn waves, `tools/decimate_vita_meshes.py`, and `tools/build_vita_textures.py` (`512px` lightmaps); see [README.md](../README.md#ps-vita-runtime-architecture).
+
 Run [scene_audit.py](../tools/scene_audit.py) on a local PC install. It reads serialized files without starting Unity, Radical or Steam. The scene inventory includes inactive objects. Details for the selected scene count enabled components with active ancestors before scripts, instantiation and camera frustum culling.
 
 ```sh

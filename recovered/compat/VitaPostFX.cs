@@ -295,39 +295,12 @@ namespace SHCompat
                     catch { s_Enabled = false; }
                 }
 
-                string skipUiEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_SKIP_EMPTY_UI");
-                if (skipUiEnv == "0")
-                    s_SkipEmptyUI = false;
-                else if (skipUiEnv == "1")
-                    s_SkipEmptyUI = true;
-
-                string skipTextCamEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_SKIP_TEXT_CAM");
-                if (skipTextCamEnv == "0")
-                    s_SkipIdleTextCam = false;
-                else if (skipTextCamEnv == "1")
-                    s_SkipIdleTextCam = true;
-
-                string cacheUiEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_CACHE_UI");
-                if (cacheUiEnv == "0")
-                    s_CacheStaticUI = false;
-                else if (cacheUiEnv == "1")
-                    s_CacheStaticUI = true;
-
-                string directBbEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_DIRECT_BB");
-                if (directBbEnv == "0")
-                    s_DirectBBEnabled = false;
-                else if (directBbEnv == "1")
-                    s_DirectBBEnabled = true;
-
-                string bloomEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_BLOOM");
-                if (string.IsNullOrEmpty(bloomEnv))
-                    bloomEnv = Environment.GetEnvironmentVariable("RADICAL_SUPERHOT_VITA_BLOOM");
-                if (bloomEnv == "0")
-                    s_BloomEnabled = false;
-                else if (bloomEnv == "1")
-                    s_BloomEnabled = true;
-
-                s_DiagEnabled = Environment.GetEnvironmentVariable("SUPERHOT_VITA_DIAG") == "1";
+                s_SkipEmptyUI = VitaEnv.GetFlag("SUPERHOT_VITA_SKIP_EMPTY_UI", s_SkipEmptyUI);
+                s_SkipIdleTextCam = VitaEnv.GetFlag("SUPERHOT_VITA_SKIP_TEXT_CAM", s_SkipIdleTextCam);
+                s_CacheStaticUI = VitaEnv.GetFlag("SUPERHOT_VITA_CACHE_UI", s_CacheStaticUI);
+                s_DirectBBEnabled = VitaEnv.GetFlag("SUPERHOT_VITA_DIRECT_BB", s_DirectBBEnabled);
+                s_BloomEnabled = VitaEnv.GetFlag("SUPERHOT_VITA_BLOOM", "RADICAL_SUPERHOT_VITA_BLOOM", s_BloomEnabled);
+                s_DiagEnabled = VitaEnv.GetFlag("SUPERHOT_VITA_DIAG", false);
 
                 if (s_Enabled)
                     Debug.Log("SHCompat.VitaPostFX: Vita post-FX cuts enabled (directBB=" + s_DirectBBEnabled + ", bloom=" + s_BloomEnabled + ")");
@@ -777,18 +750,6 @@ namespace SHCompat
                 Color = color,
             });
             s_DirectBBRegistryVersion++;
-        }
-
-        public static bool ShouldSuppressForDirectBB(Behaviour component)
-        {
-            if (!IsOverlaySuppressingEffects() || component == null)
-                return false;
-            return component == s_PrimaryVignetteBehaviour ||
-                   component == s_PrimarySubtitleBehaviour ||
-                   component == s_PrimaryGradCCBehaviour ||
-                   component == s_PrimaryPreGuiFadeBehaviour ||
-                   component == s_PrimaryPostGuiFadeBehaviour ||
-                   component == s_PrimaryBlitBehaviour;
         }
 
         public static bool EvaluateGradCCEffect(
@@ -2677,20 +2638,11 @@ namespace SHCompat
                 return;
             s_ShadowConfigParsed = true;
 
-            string shadowsEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_SHADOWS");
-            if (shadowsEnv == "0")
-                s_ShadowsEnabled = false;
-            else if (shadowsEnv == "1")
-                s_ShadowsEnabled = true;
+            s_ShadowsEnabled = VitaEnv.GetFlag("SUPERHOT_VITA_SHADOWS", s_ShadowsEnabled);
 
-            string cascEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_SHADOW_CASCADES");
             int casc;
-            if (!string.IsNullOrEmpty(cascEnv) && int.TryParse(cascEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out casc))
-            {
-                if (casc <= 1) s_ShadowCascades = 1;
-                else if (casc <= 2) s_ShadowCascades = 2;
-                else s_ShadowCascades = 4;
-            }
+            if (VitaEnv.TryGetInt("SUPERHOT_VITA_SHADOW_CASCADES", out casc))
+                s_ShadowCascades = casc <= 1 ? 1 : (casc <= 2 ? 2 : 4);
 
             string resEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_SHADOW_RESOLUTION");
             if (!string.IsNullOrEmpty(resEnv))
@@ -2702,15 +2654,8 @@ namespace SHCompat
                 else if (r == "3" || r == "veryhigh") s_ShadowResolution = ShadowResolution.VeryHigh;
             }
 
-            string distEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_SHADOW_DISTANCE");
-            float dist;
-            if (!string.IsNullOrEmpty(distEnv) && float.TryParse(distEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out dist) && dist >= 0f)
-                s_MaxShadowDistance = dist;
-
-            string lightsEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_PIXEL_LIGHTS");
-            int pl;
-            if (!string.IsNullOrEmpty(lightsEnv) && int.TryParse(lightsEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out pl) && pl >= 0)
-                s_MaxPixelLights = pl;
+            s_MaxShadowDistance = VitaEnv.GetFloat("SUPERHOT_VITA_SHADOW_DISTANCE", s_MaxShadowDistance, 0f, float.MaxValue);
+            s_MaxPixelLights = VitaEnv.GetIntIfAtLeast("SUPERHOT_VITA_PIXEL_LIGHTS", s_MaxPixelLights, 0);
         }
 
         public static bool ShadowsEnabled()
@@ -2836,20 +2781,8 @@ namespace SHCompat
             if (!s_MaxDtConfigParsed)
             {
                 s_MaxDtConfigParsed = true;
-                string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_DT");
-                if (!string.IsNullOrEmpty(env))
-                {
-                    float parsed;
-                    if (float.TryParse(env.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
-                        s_VitaMaxDt = parsed > 0f ? parsed : 0f;
-                }
-                string fdtEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_FIXED_DT");
-                if (!string.IsNullOrEmpty(fdtEnv))
-                {
-                    float parsed;
-                    if (float.TryParse(fdtEnv.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out parsed))
-                        s_VitaFixedDt = parsed > 0f ? parsed : 0f;
-                }
+                s_VitaMaxDt = VitaEnv.GetFloat("SUPERHOT_VITA_MAX_DT", s_VitaMaxDt, 0f, float.MaxValue);
+                s_VitaFixedDt = VitaEnv.GetFloat("SUPERHOT_VITA_FIXED_DT", s_VitaFixedDt, 0f, float.MaxValue);
             }
             if (s_VitaMaxDt <= 0f && s_VitaFixedDt <= 0f)
                 return;

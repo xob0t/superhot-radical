@@ -209,20 +209,8 @@ namespace SHCompat
             if (s_ConfigParsed)
                 return;
             s_ConfigParsed = true;
-            string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_STATIC_COMBINE");
-            if (env == "0")
-                s_Enabled = false;
-            else if (env == "1")
-                s_Enabled = true;
-
-            string minEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_STATIC_COMBINE_MIN");
-            int val;
-            if (!string.IsNullOrEmpty(minEnv) &&
-                int.TryParse(minEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out val) &&
-                val >= 2)
-            {
-                s_MinRenderers = val;
-            }
+            s_Enabled = VitaEnv.GetFlag("SUPERHOT_VITA_STATIC_COMBINE", s_Enabled);
+            s_MinRenderers = VitaEnv.GetIntIfAtLeast("SUPERHOT_VITA_STATIC_COMBINE_MIN", s_MinRenderers, 2);
         }
 
         public static bool IsOpaqueWorldShaderName(string shaderName)

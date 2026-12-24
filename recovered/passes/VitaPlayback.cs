@@ -66,10 +66,10 @@ static class VitaPlayback
         var clear = manager.Methods.Single(m => m.Name == "Clear");
         var waits = flow.Methods.Where(m => m.Name == "SuperHotSuperHotEnding" ||
                                             m.Name == "SuperHotSuperHotEndingClickThrough").ToArray();
-        var endingStartedField = flow.Fields.SingleOrDefault(f => f.Name == "SuperHotEndingStarted");
-        var animStartedField = flow.Fields.SingleOrDefault(f => f.Name == "SuperHotAnimationStarted");
-        var replayStartedField = flow.Fields.SingleOrDefault(f => f.Name == "SuperHotReplayStarted");
-        var countSuperhotField = flow.Fields.SingleOrDefault(f => f.Name == "countSUPERHOT");
+        var endingStartedField = VitaIl.Field(flow, "SuperHotEndingStarted");
+        var animStartedField = VitaIl.Field(flow, "SuperHotAnimationStarted");
+        var replayStartedField = VitaIl.Field(flow, "SuperHotReplayStarted");
+        var countSuperhotField = VitaIl.Field(flow, "countSUPERHOT");
         if (waits.Length != 2 || endingStartedField == null || animStartedField == null ||
             replayStartedField == null || countSuperhotField == null || body.Length != 34 ||
             !Calls(body[1], "PrepareTimelineForPlayback") || !Calls(body[26], "PrepareMimicObjectInternal") ||
@@ -162,22 +162,15 @@ static class VitaPlayback
             Repairs.Cleanup.LongBranches(waits[j].Body);
             il = waits[j].Body.GetILProcessor();
             var entry = waits[j].Body.Instructions[0];
-            il.InsertBefore(entry, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(entry, il.Create(OpCodes.Ldfld, endingStartedField));
-            il.InsertBefore(entry, il.Create(OpCodes.Brfalse, entry));
-            il.InsertBefore(entry, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(entry, il.Create(OpCodes.Ldfld, animStartedField));
-            il.InsertBefore(entry, il.Create(OpCodes.Brfalse, entry));
-            il.InsertBefore(entry, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(entry, il.Create(OpCodes.Ldfld, replayStartedField));
-            il.InsertBefore(entry, il.Create(OpCodes.Brtrue, entry));
-            il.InsertBefore(entry, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(entry, il.Create(OpCodes.Ldfld, countSuperhotField));
-            il.InsertBefore(entry, il.Create(OpCodes.Ldc_I4_2));
-            il.InsertBefore(entry, il.Create(OpCodes.Bge, entry));
-            il.InsertBefore(entry, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(entry, il.Create(OpCodes.Ldc_I4_S, (sbyte)24));
-            il.InsertBefore(entry, il.Create(OpCodes.Call, tick));
+            VitaIl.EmitBefore(il, entry,
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, endingStartedField),
+                il.Create(OpCodes.Brfalse, entry), il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldfld, animStartedField), il.Create(OpCodes.Brfalse, entry),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, replayStartedField),
+                il.Create(OpCodes.Brtrue, entry), il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldfld, countSuperhotField), il.Create(OpCodes.Ldc_I4_2),
+                il.Create(OpCodes.Bge, entry), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_S, (sbyte)24),
+                il.Create(OpCodes.Call, tick));
             changed.Add(waits[j]);
         }
 
@@ -192,25 +185,16 @@ static class VitaPlayback
         var skipTl = Hook(compat, "SkipTimelinePrep", ts.Boolean, leaf);
         var take = Hook(compat, "Take", ts.Boolean, leaf, mimicBase);
         var takeEntry = il.Create(OpCodes.Ldarg_0);
-        il.InsertBefore(body[0], il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(body[0], il.Create(OpCodes.Call, skipChild));
-        il.InsertBefore(body[0], il.Create(OpCodes.Brtrue, body[33]));
-        il.InsertBefore(body[0], il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(body[0], il.Create(OpCodes.Call, staging));
-        il.InsertBefore(body[0], il.Create(OpCodes.Brtrue, body[2]));
-        il.InsertBefore(body[0], il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(body[0], il.Create(OpCodes.Call, skipTl));
-        il.InsertBefore(body[0], il.Create(OpCodes.Brtrue, takeEntry));
-        il.InsertBefore(body[2], il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(body[2], il.Create(OpCodes.Call, isPrepTl));
-        il.InsertBefore(body[2], il.Create(OpCodes.Brtrue, body[33]));
-        il.InsertBefore(body[2], takeEntry);
-        il.InsertBefore(body[2], il.Create(OpCodes.Ldarg_1));
-        il.InsertBefore(body[2], il.Create(OpCodes.Call, take));
-        il.InsertBefore(body[2], il.Create(OpCodes.Brtrue, body[31]));
-        il.InsertBefore(body[31], il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(body[31], il.Create(OpCodes.Call, staging));
-        il.InsertBefore(body[31], il.Create(OpCodes.Brtrue, body[33]));
+        VitaIl.EmitBefore(il, body[0],
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, skipChild), il.Create(OpCodes.Brtrue, body[33]),
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, staging), il.Create(OpCodes.Brtrue, body[2]),
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, skipTl), il.Create(OpCodes.Brtrue, takeEntry));
+        VitaIl.EmitBefore(il, body[2],
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, isPrepTl), il.Create(OpCodes.Brtrue, body[33]),
+            takeEntry, il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Call, take),
+            il.Create(OpCodes.Brtrue, body[31]));
+        VitaIl.EmitBefore(il, body[31],
+            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, staging), il.Create(OpCodes.Brtrue, body[33]));
         changed.Add(build);
 
         var reset = Hook(compat, "Clear", ts.Void);
@@ -226,17 +210,16 @@ static class VitaPlayback
         // (they are released cleanly on SHMimicsManager.Clear()) so replay handoff and playback
         // toggles do not repeatedly clone and destroy Materials.
         var rwType = module.GetType("RendererWrapper");
-        var rwDisable = rwType != null ? rwType.Methods.SingleOrDefault(m => m.Name == "OnDisable" && m.HasBody && m.Parameters.Count == 0) : null;
+        var rwDisable = VitaIl.Method(rwType, "OnDisable", 0);
         if (rwDisable != null)
         {
             Repairs.Cleanup.LongBranches(rwDisable.Body);
             var rwIl = rwDisable.Body.GetILProcessor();
             var rwFirst = rwDisable.Body.Instructions[0];
             var skipRw = Hook(compat, "SkipMimicWrapperDisable", ts.Boolean, rwType);
-            rwIl.InsertBefore(rwFirst, rwIl.Create(OpCodes.Ldarg_0));
-            rwIl.InsertBefore(rwFirst, rwIl.Create(OpCodes.Call, skipRw));
-            rwIl.InsertBefore(rwFirst, rwIl.Create(OpCodes.Brfalse, rwFirst));
-            rwIl.InsertBefore(rwFirst, rwIl.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(rwIl, rwFirst,
+                rwIl.Create(OpCodes.Ldarg_0), rwIl.Create(OpCodes.Call, skipRw),
+                rwIl.Create(OpCodes.Brfalse, rwFirst), rwIl.Create(OpCodes.Ret));
             changed.Add(rwDisable);
             ++count;
         }
@@ -244,15 +227,15 @@ static class VitaPlayback
         // Re-enable replay shatter/impact/blood/muzzle particles on Vita while capping each
         // instantiated mimic ParticleSystem's maxParticles and guarding TimelineForPlayback null
         // during ending-wait pre-warming (ResimulateParticles allocates evaluated keyframes lazily).
-        var psInternal = particleObj.Methods.SingleOrDefault(m => m.Name == "PrepareMimicObjectInternal" && m.HasBody);
+        var psInternal = VitaIl.Method(particleObj, "PrepareMimicObjectInternal");
         var postFxType = new TypeReference("SHCompat", "VitaPostFX", module, compat.Scope);
         var vitaEnabled = Hook(postFxType, "Enabled", ts.Boolean);
         if (psInternal != null)
         {
             var mimicCompType = module.GetType("SHReplays.SHMimicComponent");
-            var psField = mimicCompType != null ? mimicCompType.Fields.SingleOrDefault(f => f.Name == "ParticleSystem") : null;
+            var psField = VitaIl.Field(mimicCompType, "ParticleSystem");
             var getMimicComp = leaf.Methods.SingleOrDefault(m => m.Name == "get_MimicComponent");
-            var tlPlaybackField = timeline.Fields.SingleOrDefault(f => f.Name == "TimelineForPlayback");
+            var tlPlaybackField = VitaIl.Field(timeline, "TimelineForPlayback");
             if (psField != null && getMimicComp != null && tlPlaybackField != null)
             {
                 Repairs.Cleanup.LongBranches(psInternal.Body);
@@ -277,18 +260,17 @@ static class VitaPlayback
                 {
                     var capPs = Hook(compat, "CapReplayParticleSystem", ts.Void, psField.FieldType);
                     Instruction afterSt = stPs.Next;
-                    psIl.InsertBefore(afterSt, psIl.Create(OpCodes.Ldarg_0));
-                    psIl.InsertBefore(afterSt, psIl.Create(OpCodes.Call, getMimicComp));
-                    psIl.InsertBefore(afterSt, psIl.Create(OpCodes.Ldfld, psField));
-                    psIl.InsertBefore(afterSt, psIl.Create(OpCodes.Call, capPs));
+                    VitaIl.EmitBefore(psIl, afterSt,
+                        psIl.Create(OpCodes.Ldarg_0), psIl.Create(OpCodes.Call, getMimicComp),
+                        psIl.Create(OpCodes.Ldfld, psField), psIl.Create(OpCodes.Call, capPs));
                 }
                 if (checkTlBrFalse != null && checkTlBrFalse.Operand is Instruction)
                 {
                     Instruction skipLoop = (Instruction)checkTlBrFalse.Operand;
                     Instruction loopStart = checkTlBrFalse.Next;
-                    psIl.InsertBefore(loopStart, psIl.Create(OpCodes.Ldloc_2));
-                    psIl.InsertBefore(loopStart, psIl.Create(OpCodes.Ldfld, tlPlaybackField));
-                    psIl.InsertBefore(loopStart, psIl.Create(OpCodes.Brfalse, skipLoop));
+                    VitaIl.EmitBefore(psIl, loopStart,
+                        psIl.Create(OpCodes.Ldloc_2), psIl.Create(OpCodes.Ldfld, tlPlaybackField),
+                        psIl.Create(OpCodes.Brfalse, skipLoop));
                 }
                 changed.Add(psInternal);
                 ++count;
@@ -296,7 +278,7 @@ static class VitaPlayback
         }
 
         // Replace SHTimeline.PrepareForPlayback() with snapshot-aware exact copy + O(1) list reset.
-        var tlPrep = timeline.Methods.SingleOrDefault(m => m.Name == "PrepareForPlayback" && m.HasBody);
+        var tlPrep = VitaIl.Method(timeline, "PrepareForPlayback");
         if (tlPrep != null)
         {
             var prepTl = Hook(compat, "PrepareTimeline", ts.Void, timeline);
@@ -312,7 +294,7 @@ static class VitaPlayback
         }
 
         // Replace Enumerable.ToArray<SHMimicObject> in SHMimic.PrepareMimics() with exact-sized copy.
-        var mimicPrep = mimicBase.Methods.SingleOrDefault(m => m.Name == "PrepareMimics" && m.HasBody);
+        var mimicPrep = VitaIl.Method(mimicBase, "PrepareMimics");
         if (mimicPrep != null)
         {
             var moField = mimicBase.Fields.Single(f => f.Name == "MimicObjects");
@@ -331,8 +313,8 @@ static class VitaPlayback
         }
 
         // Replace FindObjectsOfType scans during replay setup with live tracked registries.
-        var piotrEnable = piotr.Methods.SingleOrDefault(m => m.Name == "OnEnable" && m.HasBody && m.Parameters.Count == 0);
-        var prepScene = player.Methods.SingleOrDefault(m => m.Name == "PreprareSceneForPlayback" && m.HasBody);
+        var piotrEnable = VitaIl.Method(piotr, "OnEnable", 0);
+        var prepScene = VitaIl.Method(player, "PreprareSceneForPlayback");
         if (piotrEnable != null && prepScene != null)
         {
             var regPiotr = Hook(compat, "RegisterPiotr", ts.Void, piotr);
@@ -341,8 +323,7 @@ static class VitaPlayback
             {
                 var pIl = piotrEnable.Body.GetILProcessor();
                 var pFirst = piotrEnable.Body.Instructions[0];
-                pIl.InsertBefore(pFirst, pIl.Create(OpCodes.Ldarg_0));
-                pIl.InsertBefore(pFirst, pIl.Create(OpCodes.Call, regPiotr));
+                VitaIl.EmitBefore(pIl, pFirst, pIl.Create(OpCodes.Ldarg_0), pIl.Create(OpCodes.Call, regPiotr));
                 changed.Add(piotrEnable);
                 changed.Add(prepScene);
                 count += 2;
@@ -352,8 +333,7 @@ static class VitaPlayback
             // to hand off the screen to replay mimics at t=T_end. Skipping the redundant final
             // keyframe write in SHMimicObject.Release() avoids ~10 ms of PiotrThis.OnDisable work
             // AND preserves VitaPlayback's pre-snapshotted timeline arrays (zero-copy handoff).
-            var releaseMethod = leaf.Methods.SingleOrDefault(
-                m => m.Name == "Release" && m.HasBody && m.Parameters.Count == 1);
+            var releaseMethod = VitaIl.Method(leaf, "Release", 1);
             if (releaseMethod != null)
             {
                 var beginPrep = Hook(compat, "BeginPlaybackScenePrep", ts.Void);
@@ -385,21 +365,20 @@ static class VitaPlayback
                 {
                     Repairs.Cleanup.LongBranches(releaseMethod.Body);
                     var rIl = releaseMethod.Body.GetILProcessor();
-                    rIl.InsertBefore(afterAcquire, rIl.Create(OpCodes.Ldarg_1));
-                    rIl.InsertBefore(afterAcquire, rIl.Create(OpCodes.Call, skipRel));
-                    rIl.InsertBefore(afterAcquire, rIl.Create(OpCodes.Brfalse, afterAcquire));
-                    rIl.InsertBefore(afterAcquire, rIl.Create(OpCodes.Ret));
+                    VitaIl.EmitBefore(rIl, afterAcquire,
+                        rIl.Create(OpCodes.Ldarg_1), rIl.Create(OpCodes.Call, skipRel),
+                        rIl.Create(OpCodes.Brfalse, afterAcquire), rIl.Create(OpCodes.Ret));
                     changed.Add(releaseMethod);
                     count += 2;
                 }
             }
         }
 
-        var cleanupAi = aiManager.Methods.SingleOrDefault(m => m.Name == "CleanupAllEnemies" && m.HasBody);
-        var ctrlAwake = aiCtrl.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0);
-        var ctrlDestroy = aiCtrl.Methods.SingleOrDefault(m => m.Name == "OnDestroy" && m.HasBody && m.Parameters.Count == 0);
-        var animAwake = aiAnim.Methods.SingleOrDefault(m => m.Name == "Awake" && m.HasBody && m.Parameters.Count == 0);
-        var animDestroy = aiAnim.Methods.SingleOrDefault(m => m.Name == "OnDestroy" && m.HasBody && m.Parameters.Count == 0);
+        var cleanupAi = VitaIl.Method(aiManager, "CleanupAllEnemies");
+        var ctrlAwake = VitaIl.Method(aiCtrl, "Awake", 0);
+        var ctrlDestroy = VitaIl.Method(aiCtrl, "OnDestroy", 0);
+        var animAwake = VitaIl.Method(aiAnim, "Awake", 0);
+        var animDestroy = VitaIl.Method(aiAnim, "OnDestroy", 0);
         if (cleanupAi != null && ctrlAwake != null && ctrlDestroy != null && animAwake != null && animDestroy != null)
         {
             bool c1 = ReplaceFindObjectsOfType(cleanupAi, "PejAiController",
@@ -421,8 +400,8 @@ static class VitaPlayback
                 {
                     var mIl = pair.Key.Body.GetILProcessor();
                     var mFirst = pair.Key.Body.Instructions[0];
-                    mIl.InsertBefore(mFirst, mIl.Create(OpCodes.Ldarg_0));
-                    mIl.InsertBefore(mFirst, mIl.Create(OpCodes.Call, pair.Value));
+                    VitaIl.EmitBefore(mIl, mFirst,
+                        mIl.Create(OpCodes.Ldarg_0), mIl.Create(OpCodes.Call, pair.Value));
                     changed.Add(pair.Key);
                 }
                 changed.Add(cleanupAi);
@@ -452,20 +431,20 @@ static class VitaPlayback
         }
 
         // Hide/suppress broken Killstagram APPeditreplay trigger and prompts on Vita where ReplayRecorder is disabled.
-        var launchEdit = player.Methods.SingleOrDefault(m => m.Name == "LaunchEditingApp" && m.HasBody && m.Parameters.Count == 0);
+        var launchEdit = VitaIl.Method(player, "LaunchEditingApp", 0);
         if (launchEdit != null)
         {
             Repairs.Cleanup.LongBranches(launchEdit.Body);
             var leIl = launchEdit.Body.GetILProcessor();
             var leFirst = launchEdit.Body.Instructions[0];
-            leIl.InsertBefore(leFirst, leIl.Create(OpCodes.Call, vitaEnabled));
-            leIl.InsertBefore(leFirst, leIl.Create(OpCodes.Brfalse, leFirst));
-            leIl.InsertBefore(leFirst, leIl.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(leIl, leFirst,
+                leIl.Create(OpCodes.Call, vitaEnabled), leIl.Create(OpCodes.Brfalse, leFirst),
+                leIl.Create(OpCodes.Ret));
             changed.Add(launchEdit);
             ++count;
         }
 
-        var superhotBatch = flow.Methods.SingleOrDefault(m => m.Name == "DisplaySUPERHOTBatch" && m.HasBody && m.Parameters.Count == 0);
+        var superhotBatch = VitaIl.Method(flow, "DisplaySUPERHOTBatch", 0);
         if (superhotBatch != null)
         {
             Repairs.Cleanup.LongBranches(superhotBatch.Body);
@@ -477,17 +456,15 @@ static class VitaPlayback
             {
                 Instruction skipKs = (Instruction)ksLdstr.Previous.Operand;
                 var sbIl = superhotBatch.Body.GetILProcessor();
-                sbIl.InsertBefore(ksLdstr, sbIl.Create(OpCodes.Call, vitaEnabled));
-                sbIl.InsertBefore(ksLdstr, sbIl.Create(OpCodes.Brtrue, skipKs));
+                VitaIl.EmitBefore(sbIl, ksLdstr,
+                    sbIl.Create(OpCodes.Call, vitaEnabled), sbIl.Create(OpCodes.Brtrue, skipKs));
                 changed.Add(superhotBatch);
                 ++count;
             }
         }
 
         var endlessSummary = module.GetType("APPendlesssummary");
-        var endlessShow = endlessSummary != null
-            ? endlessSummary.Methods.SingleOrDefault(m => m.Name == "Show" && m.HasBody && m.Parameters.Count == 0)
-            : null;
+        var endlessShow = VitaIl.Method(endlessSummary, "Show", 0);
         if (endlessShow != null)
         {
             Repairs.Cleanup.LongBranches(endlessShow.Body);
@@ -501,8 +478,8 @@ static class VitaPlayback
                 Instruction skipKs = (Instruction)ksLdstr.Previous.Previous.Operand;
                 Instruction target = ksLdstr.Previous;
                 var esIl = endlessShow.Body.GetILProcessor();
-                esIl.InsertBefore(target, esIl.Create(OpCodes.Call, vitaEnabled));
-                esIl.InsertBefore(target, esIl.Create(OpCodes.Brtrue, skipKs));
+                VitaIl.EmitBefore(esIl, target,
+                    esIl.Create(OpCodes.Call, vitaEnabled), esIl.Create(OpCodes.Brtrue, skipKs));
                 changed.Add(endlessShow);
                 ++count;
             }
@@ -532,23 +509,21 @@ static class VitaPlayback
                 var peIl = piotrEnable.Body.GetILProcessor();
                 var peFirst = piotrEnable.Body.Instructions[0];
                 var tryDefer = Hook(compat, "TryDeferPiotrOnEnable", ts.Boolean, piotr);
-                peIl.InsertBefore(peFirst, peIl.Create(OpCodes.Ldarg_0));
-                peIl.InsertBefore(peFirst, peIl.Create(OpCodes.Call, tryDefer));
-                peIl.InsertBefore(peFirst, peIl.Create(OpCodes.Brfalse, peFirst));
-                peIl.InsertBefore(peFirst, peIl.Create(OpCodes.Ret));
+                VitaIl.EmitBefore(peIl, peFirst,
+                    peIl.Create(OpCodes.Ldarg_0), peIl.Create(OpCodes.Call, tryDefer),
+                    peIl.Create(OpCodes.Brfalse, peFirst), peIl.Create(OpCodes.Ret));
                 if (!changed.Contains(piotrEnable))
                     changed.Add(piotrEnable);
                 ++count;
             }
-            var piotrInit = piotr.Methods.SingleOrDefault(m => m.Name == "Initialize" && m.HasBody && m.Parameters.Count == 0);
+            var piotrInit = VitaIl.Method(piotr, "Initialize", 0);
             if (piotrInit != null)
             {
                 Repairs.Cleanup.LongBranches(piotrInit.Body);
                 var piIl = piotrInit.Body.GetILProcessor();
                 var piFirst = piotrInit.Body.Instructions[0];
                 var normMode = Hook(compat, "NormalizeHeldWeaponPiotrMode", ts.Void, piotr);
-                piIl.InsertBefore(piFirst, piIl.Create(OpCodes.Ldarg_0));
-                piIl.InsertBefore(piFirst, piIl.Create(OpCodes.Call, normMode));
+                VitaIl.EmitBefore(piIl, piFirst, piIl.Create(OpCodes.Ldarg_0), piIl.Create(OpCodes.Call, normMode));
                 changed.Add(piotrInit);
                 ++count;
             }
@@ -561,7 +536,7 @@ static class VitaPlayback
             var flushDeferred = Hook(compat, "FlushDeferredWeaponPiotrs", ts.Void, goType);
             if (handMgr != null)
             {
-                var hmPickup = handMgr.Methods.SingleOrDefault(m => m.Name == "Pickup" && m.HasBody && m.Parameters.Count == 3);
+                var hmPickup = VitaIl.Method(handMgr, "Pickup", 3);
                 if (hmPickup != null)
                 {
                     bool patchedInst = false;
@@ -591,14 +566,14 @@ static class VitaPlayback
                     {
                         Repairs.Cleanup.LongBranches(hmPickup.Body);
                         var ilHm = hmPickup.Body.GetILProcessor();
-                        ilHm.InsertBefore(afterPickup, ilHm.Create(OpCodes.Ldloc_0));
-                        ilHm.InsertBefore(afterPickup, ilHm.Create(OpCodes.Call, flushDeferred));
+                        VitaIl.EmitBefore(ilHm, afterPickup,
+                            ilHm.Create(OpCodes.Ldloc_0), ilHm.Create(OpCodes.Call, flushDeferred));
                         changed.Add(hmPickup);
                         ++count;
                     }
                 }
 
-                var hmGiveTd = handMgr.Methods.SingleOrDefault(m => m.Name == "GiveTakeDownWeapon" && m.HasBody && m.Parameters.Count == 1);
+                var hmGiveTd = VitaIl.Method(handMgr, "GiveTakeDownWeapon", 1);
                 if (hmGiveTd != null)
                 {
                     bool patchedInst = false;
@@ -628,8 +603,8 @@ static class VitaPlayback
                     {
                         Repairs.Cleanup.LongBranches(hmGiveTd.Body);
                         var ilTd = hmGiveTd.Body.GetILProcessor();
-                        ilTd.InsertBefore(afterPickup, ilTd.Create(OpCodes.Ldloc_0));
-                        ilTd.InsertBefore(afterPickup, ilTd.Create(OpCodes.Call, flushDeferred));
+                        VitaIl.EmitBefore(ilTd, afterPickup,
+                            ilTd.Create(OpCodes.Ldloc_0), ilTd.Create(OpCodes.Call, flushDeferred));
                         changed.Add(hmGiveTd);
                         ++count;
                     }
@@ -644,7 +619,7 @@ static class VitaPlayback
                 var onAnimStart = Hook(compat, "OnPlayerHandAnimStart", ts.Void, playerHand);
                 var onAnimExit = Hook(compat, "OnPlayerHandAnimExit", ts.Void, playerHand, animStateInfoType);
                 var onLateUpdate = Hook(compat, "OnPlayerHandLateUpdate", ts.Boolean, playerHand);
-                var recAddField = playerHand.Fields.SingleOrDefault(f => f.Name == "recordAdditionalFrame");
+                var recAddField = VitaIl.Field(playerHand, "recordAdditionalFrame");
 
                 foreach (string animMethodName in new[] { "Throw", "Punch" })
                 {
@@ -676,32 +651,30 @@ static class VitaPlayback
                     }
                 }
 
-                var phLate = playerHand.Methods.SingleOrDefault(m => m.Name == "LateUpdate" && m.HasBody && m.Parameters.Count == 0);
+                var phLate = VitaIl.Method(playerHand, "LateUpdate", 0);
                 if (phLate != null && recAddField != null)
                 {
                     Repairs.Cleanup.LongBranches(phLate.Body);
                     var ilPh = phLate.Body.GetILProcessor();
                     var phFirst = phLate.Body.Instructions[0];
-                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Ldarg_0));
-                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Call, onLateUpdate));
-                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Brfalse, phFirst));
-                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Ldarg_0));
-                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Ldc_I4_0));
-                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Stfld, recAddField));
-                    ilPh.InsertBefore(phFirst, ilPh.Create(OpCodes.Ret));
+                    VitaIl.EmitBefore(ilPh, phFirst,
+                        ilPh.Create(OpCodes.Ldarg_0), ilPh.Create(OpCodes.Call, onLateUpdate),
+                        ilPh.Create(OpCodes.Brfalse, phFirst), ilPh.Create(OpCodes.Ldarg_0),
+                        ilPh.Create(OpCodes.Ldc_I4_0), ilPh.Create(OpCodes.Stfld, recAddField),
+                        ilPh.Create(OpCodes.Ret));
                     changed.Add(phLate);
                     ++count;
                 }
 
-                var phExit = playerHand.Methods.SingleOrDefault(m => m.Name == "OnAnimatorStateExit" && m.HasBody && m.Parameters.Count == 2);
+                var phExit = VitaIl.Method(playerHand, "OnAnimatorStateExit", 2);
                 if (phExit != null)
                 {
                     Repairs.Cleanup.LongBranches(phExit.Body);
                     var ilEx = phExit.Body.GetILProcessor();
                     var exFirst = phExit.Body.Instructions[0];
-                    ilEx.InsertBefore(exFirst, ilEx.Create(OpCodes.Ldarg_0));
-                    ilEx.InsertBefore(exFirst, ilEx.Create(OpCodes.Ldarg_1));
-                    ilEx.InsertBefore(exFirst, ilEx.Create(OpCodes.Call, onAnimExit));
+                    VitaIl.EmitBefore(ilEx, exFirst,
+                        ilEx.Create(OpCodes.Ldarg_0), ilEx.Create(OpCodes.Ldarg_1),
+                        ilEx.Create(OpCodes.Call, onAnimExit));
                     changed.Add(phExit);
                     ++count;
                 }
@@ -714,9 +687,7 @@ static class VitaPlayback
             var instSingleDef = Hook(compat, "InstantiateWeaponSingleDeferred", goType, goType);
 
             var shardsChunk = module.GetType("ShardsChunk");
-            var useChunk = shardsChunk != null
-                ? shardsChunk.Methods.SingleOrDefault(m => m.Name == "UseChunkAsMeleeWeapon" && m.HasBody && m.Parameters.Count == 0)
-                : null;
+            var useChunk = VitaIl.Method(shardsChunk, "UseChunkAsMeleeWeapon", 0);
             var getChunkRec = shardsChunk != null ? shardsChunk.Methods.SingleOrDefault(m => m.Name == "get_Recorder") : null;
             if (useChunk != null && getChunkRec != null)
             {
@@ -746,18 +717,16 @@ static class VitaPlayback
                 {
                     Repairs.Cleanup.LongBranches(useChunk.Body);
                     var ilSc = useChunk.Body.GetILProcessor();
-                    ilSc.InsertBefore(afterStMode, ilSc.Create(OpCodes.Ldarg_0));
-                    ilSc.InsertBefore(afterStMode, ilSc.Create(OpCodes.Call, getChunkRec));
-                    ilSc.InsertBefore(afterStMode, ilSc.Create(OpCodes.Call, prepHeld));
+                    VitaIl.EmitBefore(ilSc, afterStMode,
+                        ilSc.Create(OpCodes.Ldarg_0), ilSc.Create(OpCodes.Call, getChunkRec),
+                        ilSc.Create(OpCodes.Call, prepHeld));
                     changed.Add(useChunk);
                     ++count;
                 }
             }
 
             var simpleMelee = module.GetType("SimpleMeleeWeapon");
-            var smPickup = simpleMelee != null
-                ? simpleMelee.Methods.SingleOrDefault(m => m.Name == "Pickup" && m.HasBody && m.Parameters.Count == 2)
-                : null;
+            var smPickup = VitaIl.Method(simpleMelee, "Pickup", 2);
             if (smPickup != null)
             {
                 bool patchedToggle = false;
@@ -785,9 +754,7 @@ static class VitaPlayback
             }
 
             var throwableWpn = module.GetType("ThrowableItemWeapon");
-            var tiPickup = throwableWpn != null
-                ? throwableWpn.Methods.SingleOrDefault(m => m.Name == "Pickup" && m.HasBody && m.Parameters.Count == 2)
-                : null;
+            var tiPickup = VitaIl.Method(throwableWpn, "Pickup", 2);
             if (tiPickup != null)
             {
                 bool patchedInst = false;
@@ -826,9 +793,7 @@ static class VitaPlayback
         // 5. SHCameraMimicObject.SetMimicObjectActive(bool): activate MimicObject before
         //    ReplaceStandardCamera() and keep camera mimic alive across loop wrap near T_end.
         var camMimicObj = module.GetType("SHReplays.SHCameraMimicObject");
-        var camSetActive = camMimicObj != null
-            ? camMimicObj.Methods.SingleOrDefault(m => m.Name == "SetMimicObjectActive" && m.HasBody && m.Parameters.Count == 1)
-            : null;
+        var camSetActive = VitaIl.Method(camMimicObj, "SetMimicObjectActive", 1);
         if (camSetActive != null)
         {
             var setCamSafe = Hook(compat, "SetCameraMimicActiveSafe", ts.Void, camMimicObj, ts.Boolean);
@@ -846,7 +811,7 @@ static class VitaPlayback
 
         // 6. SHReplaysManager.CorrectPlaybackTime(float) & PiotreplaysPlayer.UpdateCurrentTimeAndCheckLooping():
         //    Wrap strictly before ReplayTotalTime so playback never lands on the closing Visible=false frame.
-        var correctTime = replay.Methods.SingleOrDefault(m => m.Name == "CorrectPlaybackTime" && m.HasBody && m.Parameters.Count == 1);
+        var correctTime = VitaIl.Method(replay, "CorrectPlaybackTime", 1);
         if (correctTime != null)
         {
             var corrHook = Hook(compat, "CorrectPlaybackTime", ts.Single, replay, ts.Single);
@@ -862,7 +827,7 @@ static class VitaPlayback
             ++count;
         }
 
-        var checkLoop = player.Methods.SingleOrDefault(m => m.Name == "UpdateCurrentTimeAndCheckLooping" && m.HasBody && m.Parameters.Count == 0);
+        var checkLoop = VitaIl.Method(player, "UpdateCurrentTimeAndCheckLooping", 0);
         if (checkLoop != null)
         {
             bool patchedLoop = false;
@@ -895,8 +860,8 @@ static class VitaPlayback
 
         // 7. SHTimeline.UpdateMimicObject(SHMimicObject, float): at out-of-range tail (IL_022A),
         //    force SetMimicObjectActive(false) when rewinding below kf[0].Time > 0f.
-        var updateMimic = timeline.Methods.SingleOrDefault(m => m.Name == "UpdateMimicObject" && m.HasBody && m.Parameters.Count == 2);
-        var tlIndexField = timeline.Fields.SingleOrDefault(f => f.Name == "index");
+        var updateMimic = VitaIl.Method(timeline, "UpdateMimicObject", 2);
+        var tlIndexField = VitaIl.Field(timeline, "index");
         if (updateMimic != null && tlIndexField != null)
         {
             Repairs.Cleanup.LongBranches(updateMimic.Body);
@@ -944,10 +909,9 @@ static class VitaPlayback
                 var uIl = updateMimic.Body.GetILProcessor();
                 Instruction afterEntry = tailEntry.Next;
                 // tailEntry is `ldarg.0` (kept as branch target): compute `this.index < 0`, then re-push `ldarg.0`.
-                uIl.InsertBefore(afterEntry, uIl.Create(OpCodes.Ldfld, tlIndexField));
-                uIl.InsertBefore(afterEntry, uIl.Create(OpCodes.Ldc_I4_0));
-                uIl.InsertBefore(afterEntry, uIl.Create(OpCodes.Clt));
-                uIl.InsertBefore(afterEntry, uIl.Create(OpCodes.Ldarg_0));
+                VitaIl.EmitBefore(uIl, afterEntry,
+                    uIl.Create(OpCodes.Ldfld, tlIndexField), uIl.Create(OpCodes.Ldc_I4_0), uIl.Create(OpCodes.Clt),
+                    uIl.Create(OpCodes.Ldarg_0));
                 tailCall.Previous.OpCode = OpCodes.Ldarg_2;
                 tailCall.Previous.Operand = null;
                 tailCall.OpCode = OpCodes.Call;
@@ -959,8 +923,8 @@ static class VitaPlayback
 
         // 8. PiotreplaysPlayer.StopPlayback(): fix stock typo checking replayAmbientForward
         //    instead of replayRewindAmbient before fading out replayRewindAmbient.
-        var stopPb = player.Methods.SingleOrDefault(m => m.Name == "StopPlayback" && m.HasBody && m.Parameters.Count == 0);
-        var rewindAmbField = player.Fields.SingleOrDefault(f => f.Name == "replayRewindAmbient");
+        var stopPb = VitaIl.Method(player, "StopPlayback", 0);
+        var rewindAmbField = VitaIl.Field(player, "replayRewindAmbient");
         if (stopPb != null && rewindAmbField != null)
         {
             bool fixedTypo = false;

@@ -27,19 +27,6 @@ static class VitaMenuCompat
         return sites;
     }
 
-    static bool HasCallTo(MethodDefinition method, string typeFullName, string methodName)
-    {
-        if (method == null || !method.HasBody) return false;
-        foreach (Instruction ins in method.Body.Instructions)
-        {
-            var mr = ins.Operand as MethodReference;
-            if (mr != null && mr.Name == methodName && mr.DeclaringType != null &&
-                mr.DeclaringType.FullName == typeFullName)
-                return true;
-        }
-        return false;
-    }
-
     // 1. SHGUIprogressbar.Redraw(): clamp non-finite/out-of-range currentProgress to [0, 1]
     //    so (int)(+Infinity * length * fade) == INT_MAX can never cause an infinite loop.
     static int PatchProgressBarRedraw(
@@ -50,24 +37,21 @@ static class VitaMenuCompat
         List<string> errors)
     {
         TypeDefinition barType = module.GetType("SHGUIprogressbar");
-        MethodDefinition redraw = barType == null ? null : barType.Methods.SingleOrDefault(
-            m => m.Name == "Redraw" && m.HasBody && m.Parameters.Count == 2);
+        MethodDefinition redraw = VitaIl.Method(barType, "Redraw", 2);
         if (redraw == null)
         {
             errors.Add("VitaMenuCompat: missing SHGUIprogressbar.Redraw(int, int)");
             return 0;
         }
-        if (HasCallTo(redraw, CompatFullName, "SanitizeProgress"))
+        if (VitaIl.HasCallTo(redraw, CompatFullName, "SanitizeProgress"))
             return 0;
 
-        var sanitizeRef = new MethodReference("SanitizeProgress", module.TypeSystem.Void, compatType) { HasThis = false };
-        sanitizeRef.Parameters.Add(new ParameterDefinition(barType));
+        var sanitizeRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "SanitizeProgress", barType);
 
         Repairs.Cleanup.LongBranches(redraw.Body);
         ILProcessor il = redraw.Body.GetILProcessor();
         Instruction first = redraw.Body.Instructions[0];
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-        il.InsertBefore(first, il.Create(OpCodes.Call, sanitizeRef));
+        VitaIl.EmitBefore(il, first, il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, sanitizeRef));
 
         changed.Add(redraw);
         log.Add("VitaMenuCompat: guarded SHGUIprogressbar.Redraw() against NaN/Infinity progress infinite loop");
@@ -90,20 +74,18 @@ static class VitaMenuCompat
 
         // 2a. SHGUI.ShowVideo(string): no-op on Vita.
         TypeDefinition shgui = module.GetType("SHGUI");
-        MethodDefinition showVideo = shgui == null ? null : shgui.Methods.SingleOrDefault(
-            m => m.Name == "ShowVideo" && m.HasBody && m.Parameters.Count == 1);
+        MethodDefinition showVideo = VitaIl.Method(shgui, "ShowVideo", 1);
         if (showVideo == null)
         {
             errors.Add("VitaMenuCompat: missing SHGUI.ShowVideo(string)");
         }
-        else if (!HasCallTo(showVideo, CompatFullName, "ShouldSkipVideoPlayback"))
+        else if (!VitaIl.HasCallTo(showVideo, CompatFullName, "ShouldSkipVideoPlayback"))
         {
             Repairs.Cleanup.LongBranches(showVideo.Body);
             ILProcessor il = showVideo.Body.GetILProcessor();
             Instruction first = showVideo.Body.Instructions[0];
-            il.InsertBefore(first, il.Create(OpCodes.Call, skipVideoRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Call, skipVideoRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
             changed.Add(showVideo);
             sites++;
             log.Add("VitaMenuCompat: guarded SHGUI.ShowVideo() on Vita");
@@ -117,14 +99,14 @@ static class VitaMenuCompat
             return sites;
         }
 
-        FieldDefinition textField = appVideo.Fields.SingleOrDefault(f => f.Name == "text");
-        FieldDefinition drawVideoField = appVideo.Fields.SingleOrDefault(f => f.Name == "drawVideo");
-        FieldDefinition finishedField = appVideo.Fields.SingleOrDefault(f => f.Name == "FinishedPlaying");
-        FieldDefinition audioField = appVideo.Fields.SingleOrDefault(f => f.Name == "audio");
-        FieldDefinition playerField = appVideo.Fields.SingleOrDefault(f => f.Name == "player");
-        FieldDefinition movieRtField = appVideo.Fields.SingleOrDefault(f => f.Name == "movieRT");
-        FieldDefinition texEvenField = appVideo.Fields.SingleOrDefault(f => f.Name == "texReadEven");
-        FieldDefinition texOddField = appVideo.Fields.SingleOrDefault(f => f.Name == "texReadOdd");
+        FieldDefinition textField = VitaIl.Field(appVideo, "text");
+        FieldDefinition drawVideoField = VitaIl.Field(appVideo, "drawVideo");
+        FieldDefinition finishedField = VitaIl.Field(appVideo, "FinishedPlaying");
+        FieldDefinition audioField = VitaIl.Field(appVideo, "audio");
+        FieldDefinition playerField = VitaIl.Field(appVideo, "player");
+        FieldDefinition movieRtField = VitaIl.Field(appVideo, "movieRT");
+        FieldDefinition texEvenField = VitaIl.Field(appVideo, "texReadEven");
+        FieldDefinition texOddField = VitaIl.Field(appVideo, "texReadOdd");
 
         if (textField == null || drawVideoField == null || finishedField == null ||
             audioField == null || playerField == null || movieRtField == null ||
@@ -142,7 +124,7 @@ static class VitaMenuCompat
         {
             errors.Add("VitaMenuCompat: missing APPvideo..ctor(string, bool, float, float)");
         }
-        else if (!HasCallTo(ctor, CompatFullName, "ShouldSkipVideoPlayback"))
+        else if (!VitaIl.HasCallTo(ctor, CompatFullName, "ShouldSkipVideoPlayback"))
         {
             Instruction afterTextStore = null;
             Instruction progressBarStart = null;
@@ -170,15 +152,12 @@ static class VitaMenuCompat
             {
                 Repairs.Cleanup.LongBranches(ctor.Body);
                 ILProcessor il = ctor.Body.GetILProcessor();
-                il.InsertBefore(afterTextStore, il.Create(OpCodes.Call, skipVideoRef));
-                il.InsertBefore(afterTextStore, il.Create(OpCodes.Brfalse, afterTextStore));
-                il.InsertBefore(afterTextStore, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterTextStore, il.Create(OpCodes.Ldc_I4_0));
-                il.InsertBefore(afterTextStore, il.Create(OpCodes.Stfld, drawVideoField));
-                il.InsertBefore(afterTextStore, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(afterTextStore, il.Create(OpCodes.Ldc_I4_1));
-                il.InsertBefore(afterTextStore, il.Create(OpCodes.Stfld, finishedField));
-                il.InsertBefore(afterTextStore, il.Create(OpCodes.Br, progressBarStart));
+                VitaIl.EmitBefore(il, afterTextStore,
+                    il.Create(OpCodes.Call, skipVideoRef), il.Create(OpCodes.Brfalse, afterTextStore),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_0),
+                    il.Create(OpCodes.Stfld, drawVideoField), il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldc_I4_1), il.Create(OpCodes.Stfld, finishedField),
+                    il.Create(OpCodes.Br, progressBarStart));
 
                 changed.Add(ctor);
                 sites++;
@@ -187,27 +166,22 @@ static class VitaMenuCompat
         }
 
         // 2b-ii. APPvideo.OnEnter(): return immediately if video playback is skipped or audio/player is null.
-        MethodDefinition onEnter = appVideo.Methods.SingleOrDefault(
-            m => m.Name == "OnEnter" && m.HasBody && m.Parameters.Count == 0);
+        MethodDefinition onEnter = VitaIl.Method(appVideo, "OnEnter", 0);
         if (onEnter == null)
         {
             errors.Add("VitaMenuCompat: missing APPvideo.OnEnter()");
         }
-        else if (!HasCallTo(onEnter, CompatFullName, "ShouldSkipVideoPlayback"))
+        else if (!VitaIl.HasCallTo(onEnter, CompatFullName, "ShouldSkipVideoPlayback"))
         {
             Repairs.Cleanup.LongBranches(onEnter.Body);
             ILProcessor il = onEnter.Body.GetILProcessor();
             Instruction first = onEnter.Body.Instructions[0];
             Instruction retIns = il.Create(OpCodes.Ret);
-            il.InsertBefore(first, il.Create(OpCodes.Call, skipVideoRef));
-            il.InsertBefore(first, il.Create(OpCodes.Brtrue, retIns));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, audioField));
-            il.InsertBefore(first, il.Create(OpCodes.Brfalse, retIns));
-            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-            il.InsertBefore(first, il.Create(OpCodes.Ldfld, playerField));
-            il.InsertBefore(first, il.Create(OpCodes.Brtrue, first));
-            il.InsertBefore(first, retIns);
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Call, skipVideoRef), il.Create(OpCodes.Brtrue, retIns),
+                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, audioField),
+                il.Create(OpCodes.Brfalse, retIns), il.Create(OpCodes.Ldarg_0),
+                il.Create(OpCodes.Ldfld, playerField), il.Create(OpCodes.Brtrue, first), retIns);
 
             changed.Add(onEnter);
             sites++;
@@ -215,13 +189,12 @@ static class VitaMenuCompat
         }
 
         // 2b-iii. APPvideo.Kill(): null-guard audio/player before Stop/Destroy so base.Kill() still runs.
-        MethodDefinition kill = appVideo.Methods.SingleOrDefault(
-            m => m.Name == "Kill" && m.HasBody && m.Parameters.Count == 0);
+        MethodDefinition kill = VitaIl.Method(appVideo, "Kill", 0);
         if (kill == null)
         {
             errors.Add("VitaMenuCompat: missing APPvideo.Kill()");
         }
-        else if (!HasCallTo(kill, CompatFullName, "ShouldSkipVideoPlayback"))
+        else if (!VitaIl.HasCallTo(kill, CompatFullName, "ShouldSkipVideoPlayback"))
         {
             Instruction baseKillLoad = null;
             var insns = kill.Body.Instructions;
@@ -255,15 +228,12 @@ static class VitaMenuCompat
                 Repairs.Cleanup.LongBranches(kill.Body);
                 ILProcessor il = kill.Body.GetILProcessor();
                 Instruction guardStart = il.Create(OpCodes.Call, skipVideoRef);
-                RetargetBranches(kill.Body, audioLoad, guardStart);
-                il.InsertBefore(audioLoad, guardStart);
-                il.InsertBefore(audioLoad, il.Create(OpCodes.Brtrue, baseKillLoad));
-                il.InsertBefore(audioLoad, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(audioLoad, il.Create(OpCodes.Ldfld, audioField));
-                il.InsertBefore(audioLoad, il.Create(OpCodes.Brfalse, baseKillLoad));
-                il.InsertBefore(audioLoad, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(audioLoad, il.Create(OpCodes.Ldfld, playerField));
-                il.InsertBefore(audioLoad, il.Create(OpCodes.Brfalse, baseKillLoad));
+                VitaIl.RetargetBranches(kill.Body, audioLoad, guardStart);
+                VitaIl.EmitBefore(il, audioLoad,
+                    guardStart, il.Create(OpCodes.Brtrue, baseKillLoad), il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldfld, audioField), il.Create(OpCodes.Brfalse, baseKillLoad),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, playerField),
+                    il.Create(OpCodes.Brfalse, baseKillLoad));
 
                 changed.Add(kill);
                 sites++;
@@ -272,13 +242,12 @@ static class VitaMenuCompat
         }
 
         // 2b-iv. APPvideo.Update(): on Vita, delegate to OnSkippedVideoUpdate(this) + base.Update() and return.
-        MethodDefinition update = appVideo.Methods.SingleOrDefault(
-            m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
+        MethodDefinition update = VitaIl.Method(appVideo, "Update", 0);
         if (update == null)
         {
             errors.Add("VitaMenuCompat: missing APPvideo.Update()");
         }
-        else if (!HasCallTo(update, CompatFullName, "OnSkippedVideoUpdate"))
+        else if (!VitaIl.HasCallTo(update, CompatFullName, "OnSkippedVideoUpdate"))
         {
             Instruction baseUpdateLoad = null;
             var insns = update.Body.Instructions;
@@ -307,11 +276,10 @@ static class VitaMenuCompat
                 Repairs.Cleanup.LongBranches(update.Body);
                 ILProcessor il = update.Body.GetILProcessor();
                 Instruction first = update.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Call, skipVideoRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(first, il.Create(OpCodes.Call, onSkippedRef));
-                il.InsertBefore(first, il.Create(OpCodes.Br, baseUpdateLoad));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Call, skipVideoRef), il.Create(OpCodes.Brfalse, first),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, onSkippedRef),
+                    il.Create(OpCodes.Br, baseUpdateLoad));
 
                 changed.Add(update);
                 sites++;
@@ -320,13 +288,12 @@ static class VitaMenuCompat
         }
 
         // 2b-v. APPvideo.Redraw(): guard against null movieRT/texReadEven/texReadOdd before drawVideo check.
-        MethodDefinition redraw = appVideo.Methods.SingleOrDefault(
-            m => m.Name == "Redraw" && m.HasBody && m.Parameters.Count == 2);
+        MethodDefinition redraw = VitaIl.Method(appVideo, "Redraw", 2);
         if (redraw == null)
         {
             errors.Add("VitaMenuCompat: missing APPvideo.Redraw(int, int)");
         }
-        else if (!HasCallTo(redraw, CompatFullName, "ShouldSkipVideoPlayback"))
+        else if (!VitaIl.HasCallTo(redraw, CompatFullName, "ShouldSkipVideoPlayback"))
         {
             Instruction drawVideoLoad = null;
             var insns = redraw.Body.Instructions;
@@ -349,20 +316,14 @@ static class VitaMenuCompat
                 Repairs.Cleanup.LongBranches(redraw.Body);
                 ILProcessor il = redraw.Body.GetILProcessor();
                 Instruction forceOff = il.Create(OpCodes.Ldarg_0);
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Call, skipVideoRef));
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Brtrue, forceOff));
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Ldfld, movieRtField));
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Brfalse, forceOff));
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Ldfld, texEvenField));
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Brfalse, forceOff));
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Ldarg_0));
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Ldfld, texOddField));
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Brtrue, drawVideoLoad));
-                il.InsertBefore(drawVideoLoad, forceOff);
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Ldc_I4_0));
-                il.InsertBefore(drawVideoLoad, il.Create(OpCodes.Stfld, drawVideoField));
+                VitaIl.EmitBefore(il, drawVideoLoad,
+                    il.Create(OpCodes.Call, skipVideoRef), il.Create(OpCodes.Brtrue, forceOff),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, movieRtField),
+                    il.Create(OpCodes.Brfalse, forceOff), il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldfld, texEvenField), il.Create(OpCodes.Brfalse, forceOff),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, texOddField),
+                    il.Create(OpCodes.Brtrue, drawVideoLoad), forceOff, il.Create(OpCodes.Ldc_I4_0),
+                    il.Create(OpCodes.Stfld, drawVideoField));
 
                 changed.Add(redraw);
                 sites++;
@@ -382,16 +343,14 @@ static class VitaMenuCompat
         List<string> errors)
     {
         TypeDefinition menu = module.GetType("piOsMenu");
-        MethodDefinition shouldShow = menu == null ? null : menu.Methods.SingleOrDefault(
-            m => m.Name == "ShouldBeShown" && m.HasBody && m.Parameters.Count == 2);
-        MethodDefinition createView = menu == null ? null : menu.Methods.SingleOrDefault(
-            m => m.Name == "CreateViewFromNode" && m.HasBody);
+        MethodDefinition shouldShow = VitaIl.Method(menu, "ShouldBeShown", 2);
+        MethodDefinition createView = VitaIl.Method(menu, "CreateViewFromNode");
         if (shouldShow == null || createView == null)
         {
             errors.Add("VitaMenuCompat: missing piOsMenu.ShouldBeShown or CreateViewFromNode");
             return 0;
         }
-        if (HasCallTo(shouldShow, CompatFullName, "ShouldHideMenuNode"))
+        if (VitaIl.HasCallTo(shouldShow, CompatFullName, "ShouldHideMenuNode"))
             return 0;
 
         MethodReference xNameOpImplicit = null;
@@ -446,48 +405,36 @@ static class VitaMenuCompat
 
         // Push arg0: node.Name.ToString()
         Instruction nullNodeSkip = first;
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, nullNodeSkip));
+        VitaIl.EmitBefore(il, first, il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Brfalse, nullNodeSkip));
 
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-        il.InsertBefore(first, il.Create(OpCodes.Callvirt, xElementGetName));
-        il.InsertBefore(first, il.Create(OpCodes.Callvirt, objToString));
+        VitaIl.EmitBefore(il, first,
+            il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Callvirt, xElementGetName),
+            il.Create(OpCodes.Callvirt, objToString));
 
         // Push arg1: node.Attribute("type")?.Value
         Instruction typeNull = il.Create(OpCodes.Ldnull);
         Instruction afterType = il.Create(OpCodes.Ldarg_1);
-        il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
-        il.InsertBefore(first, il.Create(OpCodes.Ldstr, "type"));
-        il.InsertBefore(first, il.Create(OpCodes.Call, xNameOpImplicit));
-        il.InsertBefore(first, il.Create(OpCodes.Callvirt, xElementAttribute));
-        il.InsertBefore(first, il.Create(OpCodes.Stloc, attrLocal));
-        il.InsertBefore(first, il.Create(OpCodes.Ldloc, attrLocal));
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, typeNull));
-        il.InsertBefore(first, il.Create(OpCodes.Ldloc, attrLocal));
-        il.InsertBefore(first, il.Create(OpCodes.Callvirt, xAttrGetValue));
-        il.InsertBefore(first, il.Create(OpCodes.Br, afterType));
-        il.InsertBefore(first, typeNull);
+        VitaIl.EmitBefore(il, first,
+            il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldstr, "type"), il.Create(OpCodes.Call, xNameOpImplicit),
+            il.Create(OpCodes.Callvirt, xElementAttribute), il.Create(OpCodes.Stloc, attrLocal),
+            il.Create(OpCodes.Ldloc, attrLocal), il.Create(OpCodes.Brfalse, typeNull),
+            il.Create(OpCodes.Ldloc, attrLocal), il.Create(OpCodes.Callvirt, xAttrGetValue),
+            il.Create(OpCodes.Br, afterType), typeNull);
 
         // Push arg2: node.Attribute("appclass")?.Value
         Instruction appNull = il.Create(OpCodes.Ldnull);
         Instruction callHide = il.Create(OpCodes.Call, shouldHideRef);
         il.InsertBefore(first, afterType); // Ldarg_1
-        il.InsertBefore(first, il.Create(OpCodes.Ldstr, "appclass"));
-        il.InsertBefore(first, il.Create(OpCodes.Call, xNameOpImplicit));
-        il.InsertBefore(first, il.Create(OpCodes.Callvirt, xElementAttribute));
-        il.InsertBefore(first, il.Create(OpCodes.Stloc, attrLocal));
-        il.InsertBefore(first, il.Create(OpCodes.Ldloc, attrLocal));
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, appNull));
-        il.InsertBefore(first, il.Create(OpCodes.Ldloc, attrLocal));
-        il.InsertBefore(first, il.Create(OpCodes.Callvirt, xAttrGetValue));
-        il.InsertBefore(first, il.Create(OpCodes.Br, callHide));
-        il.InsertBefore(first, appNull);
+        VitaIl.EmitBefore(il, first,
+            il.Create(OpCodes.Ldstr, "appclass"), il.Create(OpCodes.Call, xNameOpImplicit),
+            il.Create(OpCodes.Callvirt, xElementAttribute), il.Create(OpCodes.Stloc, attrLocal),
+            il.Create(OpCodes.Ldloc, attrLocal), il.Create(OpCodes.Brfalse, appNull),
+            il.Create(OpCodes.Ldloc, attrLocal), il.Create(OpCodes.Callvirt, xAttrGetValue),
+            il.Create(OpCodes.Br, callHide), appNull);
 
         // if (VitaMenuCompat.ShouldHideMenuNode(name, type, appClass)) return false;
-        il.InsertBefore(first, callHide);
-        il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
-        il.InsertBefore(first, il.Create(OpCodes.Ldc_I4_0));
-        il.InsertBefore(first, il.Create(OpCodes.Ret));
+        VitaIl.EmitBefore(il, first,
+            callHide, il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Ret));
 
         changed.Add(shouldShow);
         log.Add("VitaMenuCompat: filtered VIDEOS, Physic, Killstagram, Recruit, and web nodes in piOsMenu.ShouldBeShown() on Vita");
@@ -511,7 +458,7 @@ static class VitaMenuCompat
             errors.Add("VitaMenuCompat: missing APPControlsSettings..ctor()");
             return 0;
         }
-        if (HasCallTo(ctor, CompatFullName, "ShouldTrimPcSettings"))
+        if (VitaIl.HasCallTo(ctor, CompatFullName, "ShouldTrimPcSettings"))
             return 0;
 
         Instruction sepStart = null;
@@ -548,8 +495,7 @@ static class VitaMenuCompat
 
         Repairs.Cleanup.LongBranches(ctor.Body);
         ILProcessor il = ctor.Body.GetILProcessor();
-        il.InsertBefore(sepStart, il.Create(OpCodes.Call, trimRef));
-        il.InsertBefore(sepStart, il.Create(OpCodes.Brtrue, prepereStart));
+        VitaIl.EmitBefore(il, sepStart, il.Create(OpCodes.Call, trimRef), il.Create(OpCodes.Brtrue, prepereStart));
 
         changed.Add(ctor);
         log.Add("VitaMenuCompat: hid PC keyboard/mouse keybindings in APPControlsSettings..ctor() on Vita");
@@ -585,7 +531,7 @@ static class VitaMenuCompat
         {
             errors.Add("VitaMenuCompat: missing APPGraphicsSettings..ctor()");
         }
-        else if (!HasCallTo(ctor, CompatFullName, "ShouldTrimPcSettings"))
+        else if (!VitaIl.HasCallTo(ctor, CompatFullName, "ShouldTrimPcSettings"))
         {
             Instruction vsyncStart = null;
             Instruction prepereStart = null;
@@ -616,8 +562,8 @@ static class VitaMenuCompat
             {
                 Repairs.Cleanup.LongBranches(ctor.Body);
                 ILProcessor il = ctor.Body.GetILProcessor();
-                il.InsertBefore(vsyncStart, il.Create(OpCodes.Call, trimRef));
-                il.InsertBefore(vsyncStart, il.Create(OpCodes.Brtrue, prepereStart));
+                VitaIl.EmitBefore(il, vsyncStart,
+                    il.Create(OpCodes.Call, trimRef), il.Create(OpCodes.Brtrue, prepereStart));
                 changed.Add(ctor);
                 sites++;
                 log.Add("VitaMenuCompat: trimmed PC-only options from APPGraphicsSettings..ctor() on Vita (keeping Gamma)");
@@ -625,13 +571,12 @@ static class VitaMenuCompat
         }
 
         // 5b. APPGraphicsSettings.Update(): skip Screen.fullScreen / windowedButton sync on Vita.
-        MethodDefinition update = graphics.Methods.SingleOrDefault(
-            m => m.Name == "Update" && m.HasBody && m.Parameters.Count == 0);
+        MethodDefinition update = VitaIl.Method(graphics, "Update", 0);
         if (update == null)
         {
             errors.Add("VitaMenuCompat: missing APPGraphicsSettings.Update()");
         }
-        else if (!HasCallTo(update, CompatFullName, "ShouldTrimPcSettings"))
+        else if (!VitaIl.HasCallTo(update, CompatFullName, "ShouldTrimPcSettings"))
         {
             Instruction baseCallLoad = FindBaseCallStart(update, "SHGUIcommanderview", "Update", 0);
             if (baseCallLoad == null)
@@ -643,8 +588,8 @@ static class VitaMenuCompat
                 Repairs.Cleanup.LongBranches(update.Body);
                 ILProcessor il = update.Body.GetILProcessor();
                 Instruction first = update.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Call, trimRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brtrue, baseCallLoad));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Call, trimRef), il.Create(OpCodes.Brtrue, baseCallLoad));
                 changed.Add(update);
                 sites++;
                 log.Add("VitaMenuCompat: skipped Windowed sync in APPGraphicsSettings.Update() on Vita");
@@ -652,13 +597,12 @@ static class VitaMenuCompat
         }
 
         // 5c. APPGraphicsSettings.PreApply(Settings): skip Screen.SetResolution() / monitor restart check on Vita.
-        MethodDefinition preApply = graphics.Methods.SingleOrDefault(
-            m => m.Name == "PreApply" && m.HasBody && m.Parameters.Count == 1);
+        MethodDefinition preApply = VitaIl.Method(graphics, "PreApply", 1);
         if (preApply == null)
         {
             errors.Add("VitaMenuCompat: missing APPGraphicsSettings.PreApply(Settings)");
         }
-        else if (!HasCallTo(preApply, CompatFullName, "ShouldTrimPcSettings"))
+        else if (!VitaIl.HasCallTo(preApply, CompatFullName, "ShouldTrimPcSettings"))
         {
             Instruction baseCallLoad = FindBaseCallStart(preApply, "APPSettings", "PreApply", 1);
             if (baseCallLoad == null)
@@ -670,8 +614,8 @@ static class VitaMenuCompat
                 Repairs.Cleanup.LongBranches(preApply.Body);
                 ILProcessor il = preApply.Body.GetILProcessor();
                 Instruction first = preApply.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Call, trimRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brtrue, baseCallLoad));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Call, trimRef), il.Create(OpCodes.Brtrue, baseCallLoad));
                 changed.Add(preApply);
                 sites++;
                 log.Add("VitaMenuCompat: skipped Screen.SetResolution in APPGraphicsSettings.PreApply() on Vita");
@@ -679,13 +623,12 @@ static class VitaMenuCompat
         }
 
         // 5d. APPGraphicsSettings.Apply(Settings): skip PC Screenmanager PlayerPrefs writes on Vita.
-        MethodDefinition apply = graphics.Methods.SingleOrDefault(
-            m => m.Name == "Apply" && m.HasBody && m.Parameters.Count == 1);
+        MethodDefinition apply = VitaIl.Method(graphics, "Apply", 1);
         if (apply == null)
         {
             errors.Add("VitaMenuCompat: missing APPGraphicsSettings.Apply(Settings)");
         }
-        else if (!HasCallTo(apply, CompatFullName, "ShouldTrimPcSettings"))
+        else if (!VitaIl.HasCallTo(apply, CompatFullName, "ShouldTrimPcSettings"))
         {
             Instruction baseCallLoad = FindBaseCallStart(apply, "APPSettings", "Apply", 1);
             if (baseCallLoad == null)
@@ -697,8 +640,8 @@ static class VitaMenuCompat
                 Repairs.Cleanup.LongBranches(apply.Body);
                 ILProcessor il = apply.Body.GetILProcessor();
                 Instruction first = apply.Body.Instructions[0];
-                il.InsertBefore(first, il.Create(OpCodes.Call, trimRef));
-                il.InsertBefore(first, il.Create(OpCodes.Brtrue, baseCallLoad));
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Call, trimRef), il.Create(OpCodes.Brtrue, baseCallLoad));
                 changed.Add(apply);
                 sites++;
                 log.Add("VitaMenuCompat: skipped PC Screenmanager PlayerPrefs in APPGraphicsSettings.Apply() on Vita");
@@ -706,24 +649,6 @@ static class VitaMenuCompat
         }
 
         return sites;
-    }
-
-    static void RetargetBranches(MethodBody body, Instruction oldTarget, Instruction newTarget)
-    {
-        foreach (Instruction ins in body.Instructions)
-        {
-            if (ins.Operand == oldTarget)
-                ins.Operand = newTarget;
-            var targets = ins.Operand as Instruction[];
-            if (targets != null)
-            {
-                for (int i = 0; i < targets.Length; i++)
-                {
-                    if (targets[i] == oldTarget)
-                        targets[i] = newTarget;
-                }
-            }
-        }
     }
 
     static Instruction FindBaseCallStart(MethodDefinition method, string declaringType, string name, int argCount)

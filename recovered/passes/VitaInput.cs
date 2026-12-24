@@ -93,7 +93,7 @@ static class VitaInput
         Func<string, Func<MethodDefinition, bool>, MethodReference> member = (name, match) =>
             module.ImportReference(device.Methods.Single(m => m.Name == name && match(m)));
 
-        MethodDefinition setup = manager.Methods.SingleOrDefault(m => m.Name == "SetupInternal" && m.HasBody);
+        MethodDefinition setup = VitaIl.Method(manager, "SetupInternal");
         if (setup == null)
         {
             errors.Add("VitaInput: InputManager.SetupInternal not found");
@@ -114,16 +114,15 @@ static class VitaInput
         }
         var original = (MethodReference)unityManager[0].Operand;
 
-        TypeReference padType = FindOrMakeCompatType(module, "Pad");
+        TypeReference padType = VitaIl.CompatType(module, "Pad");
         MethodReference updateLeft = member("UpdateLeftStickWithValue", m => m.Parameters.Count == 3);
         MethodReference updateRight = member("UpdateRightStickWithValue", m => m.Parameters.Count == 3);
         TypeReference vector2Type = updateLeft.Parameters[0].ParameterType;
 
-        var padNative = new MethodReference("NativeDevice", module.TypeSystem.Boolean, padType) { HasThis = false };
-        var padButton = new MethodReference("Button", module.TypeSystem.Boolean, padType) { HasThis = false };
-        padButton.Parameters.Add(new ParameterDefinition(module.TypeSystem.Int32));
-        var padLeftStick = new MethodReference("LeftStick", vector2Type, padType) { HasThis = false };
-        var padRightStick = new MethodReference("RightStick", vector2Type, padType) { HasThis = false };
+        var padNative = VitaIl.StaticRef(padType, module.TypeSystem.Boolean, "NativeDevice");
+        var padButton = VitaIl.StaticRef(padType, module.TypeSystem.Boolean, "Button", module.TypeSystem.Int32);
+        var padLeftStick = VitaIl.StaticRef(padType, vector2Type, "LeftStick");
+        var padRightStick = VitaIl.StaticRef(padType, vector2Type, "RightStick");
 
         var type = new TypeDefinition("InControl", "SHVitaInputDevice",
             TypeAttributes.Public | TypeAttributes.Sealed | TypeAttributes.BeforeFieldInit | TypeAttributes.Class, device);
@@ -246,7 +245,7 @@ static class VitaInput
     static int GuardCustomProfiles(ModuleDefinition module, List<MethodDefinition> changed, List<string> log, List<string> errors)
     {
         TypeDefinition icm = module.GetType("InControl.InControlManager");
-        MethodDefinition onEnable = icm == null ? null : icm.Methods.SingleOrDefault(m => m.Name == "OnEnable" && m.HasBody);
+        MethodDefinition onEnable = icm == null ? null : VitaIl.Method(icm, "OnEnable");
         if (onEnable == null)
         {
             errors.Add("VitaInput: InControl.InControlManager.OnEnable not found");
@@ -262,8 +261,8 @@ static class VitaInput
         }
 
         Repairs.Cleanup.LongBranches(onEnable.Body);
-        TypeReference padType = FindOrMakeCompatType(module, "Pad");
-        var noKeyboard = new MethodReference("NoKeyboard", module.TypeSystem.Boolean, padType) { HasThis = false };
+        TypeReference padType = VitaIl.CompatType(module, "Pad");
+        var noKeyboard = VitaIl.StaticRef(padType, module.TypeSystem.Boolean, "NoKeyboard");
 
         Instruction afterAttach = attachCall.Next;
         ILProcessor il = onEnable.Body.GetILProcessor();
@@ -291,7 +290,7 @@ static class VitaInput
     static int GuardActionClickMouse(ModuleDefinition module, List<MethodDefinition> changed, List<string> log, List<string> errors)
     {
         TypeDefinition gen = module.GetType("InputSystem.SHInputGeneral");
-        MethodDefinition click = gen == null ? null : gen.Methods.SingleOrDefault(m => m.Name == "GetBtnStateActionClick" && m.HasBody);
+        MethodDefinition click = gen == null ? null : VitaIl.Method(gen, "GetBtnStateActionClick");
         if (click == null)
         {
             errors.Add("VitaInput: InputSystem.SHInputGeneral.GetBtnStateActionClick not found");
@@ -306,8 +305,8 @@ static class VitaInput
             return 0;
         }
         Repairs.Cleanup.LongBranches(click.Body);
-        TypeReference padType = FindOrMakeCompatType(module, "Pad");
-        var noKeyboard = new MethodReference("NoKeyboard", module.TypeSystem.Boolean, padType) { HasThis = false };
+        TypeReference padType = VitaIl.CompatType(module, "Pad");
+        var noKeyboard = VitaIl.StaticRef(padType, module.TypeSystem.Boolean, "NoKeyboard");
         ILProcessor il = click.Body.GetILProcessor();
         // Replace `bool` result of GetMouseButton(0) with `GetMouseButton(0) & !Pad.NoKeyboard()`.
         Instruction after = mouseCall.Next;
@@ -320,15 +319,4 @@ static class VitaInput
         return 1;
     }
 
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)
-    {
-        AssemblyNameReference scope = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (scope == null)
-        {
-            scope = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(scope);
-        }
-        return new TypeReference(CompatAssembly, typeName, module, scope);
-    }
 }
