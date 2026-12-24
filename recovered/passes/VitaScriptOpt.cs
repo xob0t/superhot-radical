@@ -99,6 +99,7 @@ static class VitaScriptOpt
             var enabledRef = VitaIl.StaticRef(postFxType, module.TypeSystem.Boolean, "Enabled");
 
             sites += PatchSHGUIFastPath(module, postFxType, scriptOptType, enabledRef, changed, log, errors);
+            sites += PatchAppAsciiGame(module, postFxType, changed, log, errors);
             sites += PatchGlobalShaderValueControl(module, scriptOptType, changed, log, errors);
             sites += PatchAudioMixerCache(module, scriptOptType, changed, log, errors);
             sites += VitaMusic.Patch(module, VitaIl.CompatType(module, "VitaMusic"), changed, log, errors);
@@ -126,7 +127,7 @@ static class VitaScriptOpt
             sites += PatchWave6CombatSpikes(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchWave7AudioAndShatter(module, coreRef, scriptOptType, VitaIl.CompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
             sites += PatchWave8WeaponFold(module, coreRef, scriptOptType, changed, log, errors);
-            sites += PatchGameplayNreGuards(module, changed, log, errors);
+            sites += PatchGameplayNreGuards(module, coreRef, scriptOptType, changed, log, errors);
             sites += StripEmptyPhysicsCallbacks(module, log);
         }
 
@@ -5767,11 +5768,121 @@ static class VitaScriptOpt
     }
 
     // =========================================================================
-    // 18. Gameplay NRE guards (cross-platform safety: SplineTrailRenderer, TirAlleyFlowControl)
+    // 2c. AppAsciiGame.Redraw() Vita fast path (ping-pong RT + bulk GetPixels32)
     // =========================================================================
+
+    static int PatchAppAsciiGame(
+        ModuleDefinition module,
+        TypeReference postFxType,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        TypeDefinition asciiGame = module.GetType("AppAsciiGame");
+        MethodDefinition redraw = VitaIl.Method(asciiGame, "Redraw", 2);
+        FieldDefinition rtField = VitaIl.Field(asciiGame, "asciiGameRT");
+        FieldDefinition texField = VitaIl.Field(asciiGame, "tex");
+        FieldDefinition charsField = VitaIl.Field(asciiGame, "asciiChars");
+        FieldDefinition colorsField = VitaIl.Field(asciiGame, "asciiColors");
+        FieldDefinition widthField = VitaIl.Field(asciiGame, "width");
+        FieldDefinition heightField = VitaIl.Field(asciiGame, "height");
+        FieldDefinition aaField = VitaIl.Field(asciiGame, "AA");
+        FieldDefinition overrideFadeField = VitaIl.Field(asciiGame, "overrideTextFade");
+
+        if (asciiGame == null || redraw == null || rtField == null || texField == null ||
+            charsField == null || colorsField == null || widthField == null ||
+            heightField == null || aaField == null || overrideFadeField == null)
+        {
+            errors.Add("VitaScriptOpt: missing AppAsciiGame.Redraw(int, int) or expected fields");
+            return 0;
+        }
+
+        if (VitaIl.HasCallTo(redraw, PostFXCompatType, "TryFastRedrawAsciiGame"))
+            return 0;
+
+        Instruction blitStart = null;
+        Instruction baseRedrawStart = null;
+        var insList = redraw.Body.Instructions;
+        for (int i = 0; i < insList.Count; i++)
+        {
+            Instruction ins = insList[i];
+            if (blitStart == null && ins.OpCode == OpCodes.Ldsfld &&
+                ins.Operand is FieldReference &&
+                ((FieldReference)ins.Operand).FullName == "GlobalShaderValueControl GlobalShaderValueControl::Instance" &&
+                i + 1 < insList.Count && insList[i + 1].OpCode == OpCodes.Ldfld &&
+                insList[i + 1].Operand is FieldReference &&
+                ((FieldReference)insList[i + 1].Operand).Name == "GlobalMonitorTexture")
+            {
+                blitStart = ins;
+            }
+            else if (baseRedrawStart == null && ins.OpCode == OpCodes.Call &&
+                ins.Operand is MethodReference &&
+                ((MethodReference)ins.Operand).FullName == "System.Void SHGUIview::Redraw(System.Int32,System.Int32)" &&
+                i >= 3 &&
+                insList[i - 3].OpCode == OpCodes.Ldarg_0 &&
+                insList[i - 2].OpCode == OpCodes.Ldarg_1 &&
+                insList[i - 1].OpCode == OpCodes.Ldarg_2)
+            {
+                baseRedrawStart = insList[i - 3];
+            }
+        }
+
+        if (blitStart == null || baseRedrawStart == null)
+        {
+            errors.Add("VitaScriptOpt: unexpected AppAsciiGame.Redraw() layout (missing GlobalMonitorTexture blit or base.Redraw anchor)");
+            return 0;
+        }
+
+        var tryFastRef = VitaIl.StaticRef(
+            postFxType,
+            module.TypeSystem.Boolean,
+            "TryFastRedrawAsciiGame",
+            asciiGame,
+            rtField.FieldType,
+            texField.FieldType,
+            charsField.FieldType,
+            colorsField.FieldType,
+            widthField.FieldType,
+            heightField.FieldType,
+            aaField.FieldType,
+            overrideFadeField.FieldType);
+
+        Repairs.Cleanup.LongBranches(redraw.Body);
+        ILProcessor il = redraw.Body.GetILProcessor();
+        Instruction firstHook = il.Create(OpCodes.Ldarg_0);
+        VitaIl.RetargetBranches(redraw.Body, blitStart, firstHook);
+        il.InsertBefore(blitStart, firstHook);
+        VitaIl.EmitThisFields(il, blitStart,
+            rtField, texField, charsField, colorsField, widthField, heightField, aaField, overrideFadeField);
+        VitaIl.EmitBefore(il, blitStart,
+            il.Create(OpCodes.Call, tryFastRef),
+            il.Create(OpCodes.Brtrue, baseRedrawStart));
+
+        changed.Add(redraw);
+        log.Add("VitaScriptOpt: hooked AppAsciiGame.Redraw() Vita ping-pong RT + bulk GetPixels32 fast path");
+        return 1;
+    }
+
+    // =========================================================================
+    // 18. Gameplay NRE guards (cross-platform safety: SplineTrailRenderer, TirAlleyFlowControl, AudioFade*)
+    // =========================================================================
+
+    static bool IsSimpleFloatLoad(Instruction ins)
+    {
+        if (ins == null)
+            return false;
+        Code c = ins.OpCode.Code;
+        return c == Code.Ldc_R4 ||
+               c == Code.Ldarg_0 || c == Code.Ldarg_1 || c == Code.Ldarg_2 || c == Code.Ldarg_3 ||
+               c == Code.Ldarg_S || c == Code.Ldarg ||
+               c == Code.Ldloc_0 || c == Code.Ldloc_1 || c == Code.Ldloc_2 || c == Code.Ldloc_3 ||
+               c == Code.Ldloc_S || c == Code.Ldloc;
+    }
 
     static int PatchGameplayNreGuards(
         ModuleDefinition module,
+        AssemblyNameReference coreRef,
+        TypeReference scriptOptType,
         List<MethodDefinition> changed,
         List<string> log,
         List<string> errors)
@@ -5885,6 +5996,181 @@ static class VitaScriptOpt
                 sites++;
                 log.Add("VitaScriptOpt: added null Material guard to TirAlleyFlowControl/<>c::<Start>b__7_13()");
             }
+        }
+
+        // 18c. Sweep ALL Component.gameObject.AddComponent<AudioFadeOutAndDestroy|AudioFadeOut|AudioFadeIn>()
+        //      call sites across the entire assembly so a clip that finishes early and auto-destroys never
+        //      throws NullReferenceException or aborts subsequent timeline actions.
+        var componentType = new TypeReference("UnityEngine", "Component", module, coreRef);
+        var singleType = module.TypeSystem.Single;
+        var voidType = module.TypeSystem.Void;
+
+        var safeFadeOutDestroyRef = VitaIl.StaticRef(scriptOptType, voidType, "SafeAddAudioFadeOutAndDestroy", componentType);
+        var safeFadeOutDestroyTimeRef = VitaIl.StaticRef(scriptOptType, voidType, "SafeAddAudioFadeOutAndDestroyTime", componentType, singleType);
+        var safeFadeOutDestroyVolTimeRef = VitaIl.StaticRef(scriptOptType, voidType, "SafeAddAudioFadeOutAndDestroyVolTime", componentType, singleType, singleType);
+        var safeFadeOutTimeRef = VitaIl.StaticRef(scriptOptType, voidType, "SafeAddAudioFadeOutTime", componentType, singleType);
+        var safeFadeOutVolTimeRef = VitaIl.StaticRef(scriptOptType, voidType, "SafeAddAudioFadeOutVolTime", componentType, singleType, singleType);
+        var safeFadeInRef = VitaIl.StaticRef(scriptOptType, voidType, "SafeAddAudioFadeIn", componentType);
+        var safeFadeInTimeRef = VitaIl.StaticRef(scriptOptType, voidType, "SafeAddAudioFadeInTime", componentType, singleType);
+        var safeFadeInVolRef = VitaIl.StaticRef(scriptOptType, voidType, "SafeAddAudioFadeInDesiredVolume", componentType, singleType);
+        var safeFadeInVolTimeRef = VitaIl.StaticRef(scriptOptType, voidType, "SafeAddAudioFadeInVolTime", componentType, singleType, singleType);
+
+        int audioFadeGuarded = 0;
+        int audioFadeMethods = 0;
+        int unguardedFadeOutAndDestroy = 0;
+
+        foreach (TypeDefinition type in AssemblyRefs.AllTypes(module.Types))
+        {
+            foreach (MethodDefinition method in type.Methods)
+            {
+                if (!method.HasBody)
+                    continue;
+
+                var instrs = method.Body.Instructions;
+                HashSet<Instruction> blockStarts = null;
+                bool methodModified = false;
+
+                for (int i = 0; i < instrs.Count; i++)
+                {
+                    Instruction ins = instrs[i];
+                    if (ins.OpCode != OpCodes.Callvirt && ins.OpCode != OpCodes.Call)
+                        continue;
+
+                    var gim = ins.Operand as GenericInstanceMethod;
+                    if (gim == null || gim.Name != "AddComponent" ||
+                        gim.DeclaringType == null || gim.DeclaringType.FullName != "UnityEngine.GameObject" ||
+                        gim.GenericArguments.Count != 1)
+                        continue;
+
+                    string fadeName = gim.GenericArguments[0].FullName;
+                    bool isFod = fadeName == "AudioFadeOutAndDestroy";
+                    bool isFo = fadeName == "AudioFadeOut";
+                    bool isFi = fadeName == "AudioFadeIn";
+                    if (!isFod && !isFo && !isFi)
+                        continue;
+
+                    Instruction prev = ins.Previous;
+                    var prevMr = prev != null ? prev.Operand as MethodReference : null;
+                    if (prev == null || (prev.OpCode != OpCodes.Callvirt && prev.OpCode != OpCodes.Call) ||
+                        prevMr == null || prevMr.FullName != "UnityEngine.GameObject UnityEngine.Component::get_gameObject()")
+                        continue;
+
+                    if (blockStarts == null)
+                        blockStarts = CollectBlockStarts(method.Body);
+
+                    if (blockStarts.Contains(ins))
+                    {
+                        if (isFod) unguardedFadeOutAndDestroy++;
+                        continue;
+                    }
+
+                    Instruction next1 = ins.Next;
+                    if (next1 == null || blockStarts.Contains(next1))
+                    {
+                        if (isFod) unguardedFadeOutAndDestroy++;
+                        continue;
+                    }
+
+                    ILProcessor il = method.Body.GetILProcessor();
+
+                    // Pattern 1: comp.gameObject.AddComponent<AudioFade*>(); (discarded via pop)
+                    if (next1.OpCode == OpCodes.Pop && (isFod || isFi))
+                    {
+                        Repairs.Cleanup.LongBranches(method.Body);
+                        prev.OpCode = OpCodes.Call;
+                        prev.Operand = isFod ? safeFadeOutDestroyRef : safeFadeInRef;
+                        il.Remove(next1);
+                        il.Remove(ins);
+                        i--;
+                        audioFadeGuarded++;
+                        methodModified = true;
+                        continue;
+                    }
+
+                    // Pattern 2: comp.gameObject.AddComponent<AudioFade*>().<field> = <float>;
+                    Instruction next2 = next1.Next;
+                    if (next2 != null && !blockStarts.Contains(next2) &&
+                        IsSimpleFloatLoad(next1) &&
+                        next2.OpCode == OpCodes.Stfld && next2.Operand is FieldReference)
+                    {
+                        string fldName = ((FieldReference)next2.Operand).Name;
+                        MethodReference helper = null;
+                        if (isFod && fldName == "fadeoutTime") helper = safeFadeOutDestroyTimeRef;
+                        else if (isFo && fldName == "fadeoutTime") helper = safeFadeOutTimeRef;
+                        else if (isFi && fldName == "fadeinTime") helper = safeFadeInTimeRef;
+                        else if (isFi && fldName == "desiredVolume") helper = safeFadeInVolRef;
+
+                        if (helper != null)
+                        {
+                            Repairs.Cleanup.LongBranches(method.Body);
+                            VitaIl.RetargetBranches(method.Body, prev, next1);
+                            next2.OpCode = OpCodes.Call;
+                            next2.Operand = helper;
+                            il.Remove(ins);
+                            il.Remove(prev);
+                            i--;
+                            audioFadeGuarded++;
+                            methodModified = true;
+                            continue;
+                        }
+                    }
+
+                    // Pattern 3: var f = comp.gameObject.AddComponent<AudioFade*>(); f.<f1> = <v1>; f.<f2> = <v2>;
+                    if (next1.OpCode == OpCodes.Dup &&
+                        next2 != null && !blockStarts.Contains(next2) && IsSimpleFloatLoad(next2))
+                    {
+                        Instruction next3 = next2.Next;
+                        Instruction next4 = next3 != null ? next3.Next : null;
+                        Instruction next5 = next4 != null ? next4.Next : null;
+                        if (next3 != null && next4 != null && next5 != null &&
+                            !blockStarts.Contains(next3) && !blockStarts.Contains(next4) && !blockStarts.Contains(next5) &&
+                            next3.OpCode == OpCodes.Stfld && next3.Operand is FieldReference &&
+                            IsSimpleFloatLoad(next4) &&
+                            next5.OpCode == OpCodes.Stfld && next5.Operand is FieldReference)
+                        {
+                            string f1 = ((FieldReference)next3.Operand).Name;
+                            string f2 = ((FieldReference)next5.Operand).Name;
+                            MethodReference helper = null;
+                            if (isFod && f1 == "fadeOutVolume" && f2 == "fadeoutTime") helper = safeFadeOutDestroyVolTimeRef;
+                            else if (isFo && f1 == "fadeOutVolume" && f2 == "fadeoutTime") helper = safeFadeOutVolTimeRef;
+                            else if (isFi && f1 == "desiredVolume" && f2 == "fadeinTime") helper = safeFadeInVolTimeRef;
+
+                            if (helper != null)
+                            {
+                                Repairs.Cleanup.LongBranches(method.Body);
+                                VitaIl.RetargetBranches(method.Body, prev, next2);
+                                next5.OpCode = OpCodes.Call;
+                                next5.Operand = helper;
+                                il.Remove(next3);
+                                il.Remove(next1);
+                                il.Remove(ins);
+                                il.Remove(prev);
+                                i--;
+                                audioFadeGuarded++;
+                                methodModified = true;
+                                continue;
+                            }
+                        }
+                    }
+
+                    if (isFod)
+                        unguardedFadeOutAndDestroy++;
+                }
+
+                if (methodModified)
+                {
+                    changed.Add(method);
+                    audioFadeMethods++;
+                }
+            }
+        }
+
+        if (unguardedFadeOutAndDestroy > 0)
+            errors.Add("VitaScriptOpt: " + unguardedFadeOutAndDestroy + " unguarded Component.gameObject.AddComponent<AudioFadeOutAndDestroy>() sites remained");
+        if (audioFadeGuarded > 0)
+        {
+            sites += audioFadeGuarded;
+            log.Add("VitaScriptOpt: guarded " + audioFadeGuarded + " AudioFade* Component.gameObject.AddComponent sites across " + audioFadeMethods + " methods");
         }
 
         return sites;
