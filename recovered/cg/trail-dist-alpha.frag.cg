@@ -1,0 +1,40 @@
+// Cleanroom SUPERHOT/Transparency/Emissive Distance-based Transparency fragment program for PS Vita GXM.
+// Zero texture fetches (dep=0): evaluates _Color * vertex colour alpha, optional _CStart/_CEnd and
+// _PStart/_PEnd distance fading when reflected, and pairs with blend=SrcAlpha:OneMinusSrcAlpha
+// blend_alpha=SrcAlpha:One so glowing red bullet trails bloom richly while fading trails fade bloom to 0.
+#ifdef HAS__Color
+uniform float4 _Color;
+#else
+#define _Color float4(1.0, 0.0, 0.0, 1.0)
+#endif
+#ifdef HAS__CStart
+uniform float _CStart;
+#endif
+#ifdef HAS__CEnd
+uniform float _CEnd;
+#endif
+#ifdef HAS__Parent
+uniform float4 _Parent;
+#endif
+#ifdef HAS__PStart
+uniform float _PStart;
+#endif
+#ifdef HAS__PEnd
+uniform float _PEnd;
+#endif
+
+half4 main(half4 vcolor : COLOR0, float4 wpos_depth : TEXCOORD0) : COLOR {
+    half3 col = (half3)_Color.rgb * vcolor.rgb;
+    half alpha = saturate((half)_Color.a * vcolor.a);
+#if defined(HAS__CStart) && defined(HAS__CEnd)
+    half c_fade = (half)saturate((wpos_depth.w - _CEnd) / max(_CStart - _CEnd, 1e-4));
+    alpha *= c_fade;
+#endif
+#if defined(HAS__Parent) && defined(HAS__PStart) && defined(HAS__PEnd)
+    float3 dp = wpos_depth.xyz - _Parent.xyz;
+    float pdist = sqrt(dot(dp, dp));
+    half p_fade = (half)saturate((_PEnd - pdist) / max(_PEnd - _PStart, 1e-4));
+    alpha *= p_fade;
+#endif
+    return half4(col, alpha);
+}

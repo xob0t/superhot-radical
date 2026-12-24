@@ -955,7 +955,7 @@ namespace SHCompat
         static int s_AIProbesPerFrame = 1;
         static int s_AISlowMoStride = 4;
         static int s_ReplayStrideOverride = -1;
-        static int s_MaxBurstParticles = 24;
+        static int s_MaxBurstParticles = 48;
         static int s_ParticleSceneHandle = int.MinValue;
         static readonly HashSet<int> s_CappedParticleIds = new HashSet<int>();
         static int s_AnimHdrSceneHandle = int.MinValue;
@@ -3585,35 +3585,12 @@ namespace SHCompat
             return (d.x * d.x + d.y * d.y + d.z * d.z) < 0.25f; // < 0.5m slide
         }
 
-        // --- 9. EnemySpawnEffect Vita no-op _ColorSwap material-clone bypass ---
-        // Vita's crystal-final.frag.cg / black-crystal.frag.cg do not use _ColorSwap / _ColorSwapFlag / _Cutoff,
-        // so spawning 11 EnemyBodyPartSpawnEffect components + 11 Material clones per enemy is pure overhead (~14ms spike).
+        // --- 9. EnemySpawnEffect Vita MaterialPropertyBlock spawn/disappear driver ---
+        // Delegates to VitaSpawnEffect so enemies/weapons/sculptures animate _ColorSwap via a single
+        // reused MaterialPropertyBlock instead of spawning 11 EnemyBodyPartSpawnEffect + Material clones.
         public static bool TryFastSetupSpawnEffect(EnemySpawnEffect fx, bool reversed)
         {
-            if (!VitaPostFX.Enabled() || fx == null)
-                return false;
-            Renderer[] rends = fx.gameObject.GetComponentsInChildren<Renderer>();
-            if (rends != null)
-            {
-                for (int i = 0; i < rends.Length; i++)
-                {
-                    Renderer r = rends[i];
-                    if (r == null)
-                        continue;
-                    RendererWrapper rw = r.GetComponent<RendererWrapper>();
-                    if (rw != null)
-                    {
-                        rw.enabled = !reversed;
-                        if (rw.material != null)
-                            rw.material.Reset();
-                    }
-                    else
-                    {
-                        r.enabled = !reversed;
-                    }
-                }
-            }
-            return true;
+            return VitaSpawnEffect.TryStartChildrenSpawn(fx, reversed);
         }
 
         // =========================================================================
@@ -4155,16 +4132,16 @@ namespace SHCompat
                 for (int x = 0; x < size; x++)
                 {
                     float nx = ((x + 0.5f) / size - 0.5f) * 2.0f;
-                    // Darker grounded ankle contact core (peak alpha 0.58).
+                    // Darker grounded ankle contact core (peak alpha 0.72).
                     float dxCore = nx / 0.72f;
                     float rCore = (float)Math.Sqrt(dxCore * dxCore + dvCore * dvCore);
                     float tCore = rCore < 1.0f ? (1.0f - rCore) : 0.0f;
-                    float aCore = 0.58f * tCore * tCore * (3.0f - 2.0f * tCore);
-                    // Elongated directional cast tail tapering smoothly along +Z (~0.26 mid-tail -> 0).
+                    float aCore = 0.72f * tCore * tCore * (3.0f - 2.0f * tCore);
+                    // Elongated directional cast tail tapering smoothly along +Z (~0.38 mid-tail -> 0).
                     float dxTail = nx / halfWidthTail;
                     float rTail = (float)Math.Sqrt(dxTail * dxTail + dvTail * dvTail);
                     float tTail = rTail < 1.0f ? (1.0f - rTail) : 0.0f;
-                    float aTail = (0.30f - 0.08f * sTail) * tTail * tTail * (3.0f - 2.0f * tTail);
+                    float aTail = (0.44f - 0.12f * sTail) * tTail * tTail * (3.0f - 2.0f * tTail);
                     float a = aCore > aTail ? aCore : aTail;
                     byte ab = (byte)(a * 255f + 0.5f);
                     // Cool blue-slate shadow tint matching SUPERHOT's concrete rooms.
@@ -4183,11 +4160,11 @@ namespace SHCompat
             Mesh mesh = new Mesh();
             mesh.name = "VitaContactShadowQuad";
             mesh.hideFlags = HideFlags.HideAndDontSave;
-            // Elongated ~0.55m x 1.45m directional shadow quad: ankle centered at z=0 (v=0.18),
+            // Elongated ~0.66m x 1.80m directional shadow quad: ankle centered at z=0 (v=0.18),
             // tail cast along local +Z (oriented to scene directional light XZ vector).
-            const float halfW = 0.275f;
-            const float zMin = -0.26f;
-            const float zMax = 1.19f;
+            const float halfW = 0.33f;
+            const float zMin = -0.32f;
+            const float zMax = 1.48f;
             mesh.vertices = new Vector3[]
             {
                 new Vector3(-halfW, 0f, zMin),
@@ -4256,7 +4233,7 @@ namespace SHCompat
             go.layer = 0;
             Transform tf = go.transform;
             tf.SetParent(parent, false);
-            tf.localPosition = new Vector3(0f, 0.016f, 0f);
+            tf.localPosition = new Vector3(0f, 0.013f, 0f);
             tf.rotation = GetSceneContactShadowWorldRotation();
             tf.localScale = Vector3.one;
 

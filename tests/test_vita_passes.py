@@ -29,7 +29,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertEqual(vita["env"]["RADICAL_AUDIO_MEMORY_BUFFER_MS"], "750")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_CACHE"], "20")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_SECONDS"], "16.5")
-        self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "40")
+        self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "28")
         self.assertEqual(vita["env"]["RADICAL_RENDER_SCALE"], "1.0")
         self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.002")
 
@@ -231,10 +231,13 @@ class VitaPackAndPassTests(unittest.TestCase):
             "AttachEnemyContactShadow",
             "GetSceneContactShadowWorldRotation",
             "SyncEnemyContactShadowOrientation",
-            "0.58f",
-            "halfW = 0.275f",
-            "zMin = -0.26f",
-            "zMax = 1.19f",
+            "0.72f",
+            "0.44f",
+            "halfW = 0.33f",
+            "zMin = -0.32f",
+            "zMax = 1.48f",
+            "0.013f",
+            "s_MaxBurstParticles = 48;",
             "SUPERHOT_VITA_CONTACT_SHADOWS",
             "SUPERHOT_VITA_ANIM_CULL",
             "SUPERHOT_VITA_ANIM_LOD",
@@ -615,7 +618,10 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: routed AIEnvironment.IsPlayerInSight() through FastIsPlayerInSight()",
             "VitaScriptOpt: throttled WanderBehaviour.OnRun() stuck NavMesh.CalculatePath on Vita",
             "VitaScriptOpt: throttled WeaponPickupBehaviour.UpdateTargetPosition() slide repath on Vita",
-            "VitaScriptOpt: bypassed no-op _ColorSwap EnemySpawnEffect material cloning on Vita",
+            "VitaScriptOpt: routed EnemySpawnEffect.SetupSpawnEffect() through MaterialPropertyBlock VitaSpawnEffect",
+            "VitaScriptOpt: routed PejAiIniter.GiveWeapon() weapon spawn flash through VitaSpawnEffect MPB",
+            "VitaScriptOpt: routed SculptureDisappearEffect.Play() through VitaSpawnEffect MPB",
+            "VitaScriptOpt: added null-material guard in hallOfFameFlowControl.<Start>b__7",
             "VitaScriptOpt: wired ConfigureEnemyAnimator() + AttachEnemyContactShadow() in PejAiAnimator.Start()",
             "VitaScriptOpt: added sight raycast cache to 2 PejAiController.CanSeePlayer methods",
             "VitaScriptOpt: added Vita idle/stagger skip to EnemySFXModulation.Update()",
@@ -784,6 +790,44 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn('"karabin_001"', opt_src)
         self.assertIn('"numat black emission"', opt_src)
         self.assertIn("VitaScriptOpt.FoldSceneWeaponSubmeshes(sceneHandle);", pfx_src)
+
+    def test_spawn_effect_mpb_and_ascii_overlay_blackout_contracts(self):
+        spawn_src = (REPO / "recovered" / "compat" / "VitaSpawnEffect.cs").read_text(encoding="utf-8")
+        pfx_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
+        opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+
+        for sym in (
+            "public static class VitaSpawnEffect",
+            "MaterialPropertyBlock",
+            '"_ColorSwap"',
+            '"_ColorSwapFlag"',
+            "TryStartBodySpawn",
+            "TryStartChildrenSpawn",
+            "TryStartWeaponSpawn",
+            "TryStartSculptureDisappear",
+            "SetPropertyBlock(s_Mpb)",
+            "SetPropertyBlock(null)",
+            "public static void Tick(int sceneHandle)",
+        ):
+            self.assertIn(sym, spawn_src, f"VitaSpawnEffect.cs missing {sym}")
+
+        self.assertIn("VitaSpawnEffect.Tick(sceneHandle);", pfx_src)
+        self.assertIn("TryStartBodySpawn", opt_pass)
+        self.assertIn("TryStartWeaponSpawn", opt_pass)
+        self.assertIn("TryStartSculptureDisappear", opt_pass)
+        self.assertIn("hallOfFameFlowControl", opt_pass)
+        self.assertIn("<Start>b__7", opt_pass)
+
+        # Blackout interruption fix: check CyberspaceFlowControl.IsInAsciiOverlay unconditionally
+        # (0 icalls, 0-frame lag), global _OverlayMode, and UICamera backgroundColor.a, and
+        # exit DirectBB so StandardCamera runs Custom/BlitSHGUI during 0.85s SHGUItempview blackouts.
+        for sym in (
+            "CyberspaceFlowControl.IsInAsciiOverlay",
+            "Shader.GetGlobalFloat(s_OverlayModePropId)",
+            "uiCam.backgroundColor.a > 0.001f",
+            'blockReason = "asciiOverlay";',
+        ):
+            self.assertIn(sym, pfx_src, f"VitaPostFX.cs missing {sym}")
 
 
 if __name__ == "__main__":

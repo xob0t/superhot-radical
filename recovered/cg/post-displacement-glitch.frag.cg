@@ -1,0 +1,26 @@
+// Cleanroom XULM/postprocess/displacementGlitch fragment program for PS Vita GXM.
+// Displaces _MainTex UVs using _DisplacementMap.rb centered around 0.5 scaled by _DisplacementPower,
+// blending with the original image by _Power (exact match to stock DXBC).
+uniform sampler2D _MainTex;
+uniform sampler2D _DisplacementMap;
+#ifdef HAS__DisplacementPower
+uniform float _DisplacementPower;
+#else
+#define _DisplacementPower 0.0
+#endif
+#ifdef HAS__Power
+uniform float _Power;
+#else
+#define _Power 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half4 orig = (half4)tex2D(_MainTex, uv);
+    half power = saturate((half)_Power);
+    if (power <= half(0.001))
+        return orig;
+    half4 disp = (half4)tex2D(_DisplacementMap, uv);
+    float2 off = (float2(disp.r, disp.b) - float2(0.5, 0.5)) * _DisplacementPower;
+    half4 shifted = (half4)tex2D(_MainTex, saturate(uv + off));
+    return lerp(orig, shifted, power);
+}

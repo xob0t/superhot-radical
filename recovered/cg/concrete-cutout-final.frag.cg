@@ -47,7 +47,7 @@ half4 main(float2 uv0 : TEXCOORD0,
 #else
     half3 col = main_tex.rgb * vlit_scaled.xyz;
 #endif
-    half3 bloom_ex = max(col - half3(1.20, 0.92, 0.92), half3(0.0, 0.0, 0.0));
+    half3 bloom_ex = max(col - half3(0.98, 0.92, 0.92), half3(0.0, 0.0, 0.0));
     half bloom_a = saturate(max(bloom_ex.r, max(bloom_ex.g, bloom_ex.b)) * half(1.4));
     half3 ex = saturate(col - half3(0.72, 0.72, 0.72));
     col = saturate(col - ex * ex * half(0.36));

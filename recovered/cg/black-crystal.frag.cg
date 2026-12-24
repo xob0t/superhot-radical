@@ -8,6 +8,15 @@ uniform float _Focus;
 #else
 #define _Focus 0.0
 #endif
+#ifdef HAS__HDRPhase
+uniform float _HDRPhase;
+#endif
+#ifdef HAS__ColorSwap
+uniform float _ColorSwap;
+#endif
+#ifdef HAS__ColorSwapFlag
+uniform float _ColorSwapFlag;
+#endif
 
 half4 main(half4 wnormal : TEXCOORD0,
            half4 v_in : TEXCOORD1,
@@ -40,7 +49,20 @@ half4 main(half4 wnormal : TEXCOORD0,
               + half3(0.05, 0.11, 0.15) * (env_band * env_band)
               + half3(0.82, 0.94, 1.00) * spec_pop;
     // -0.08 black crush keeps flat weapon faces pure jet piano-black while bevels gleam crisply.
-    col = saturate(col - half3(0.08, 0.08, 0.08));
-    half bloom_a = saturate((spec_pop - half(0.45)) * half(1.8));
+    col = col - half3(0.08, 0.08, 0.08);
+#ifdef HAS__HDRPhase
+    col += half3(6.0, 6.0, 6.0) * (half)_HDRPhase;
+#endif
+    half flash = half(0.0);
+#if defined(HAS__ColorSwap) && defined(HAS__ColorSwapFlag)
+    half cs = (half)_ColorSwap;
+    half cs_f = frac(abs(cs * half(10.0)));
+    flash = (_ColorSwapFlag > 0.5)
+        ? ((half(0.5) > cs - half(0.1)) ? (half(1.0) - cs_f) : half(0.0))
+        : ((half(0.5) < cs + half(0.1)) ? cs_f : half(0.0));
+    col += half3(6.0, 6.0, 6.0) * flash;
+#endif
+    col = saturate(col);
+    half bloom_a = max(saturate((spec_pop - half(0.45)) * half(1.8)), saturate(flash * half(2.0)));
     return half4(col, bloom_a);
 }

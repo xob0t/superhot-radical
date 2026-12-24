@@ -965,9 +965,10 @@ namespace SHCompat
                 s_BlitSpecialEffectFrame = Time.frameCount;
             }
 
-            bool blitSpecialActive = s_BlitHasSpecialGuiEffect && s_BlitSpecialEffectFrame == Time.frameCount;
+            bool overlayModeActive = Math.Abs(overlayMode) >= 0.5f || CyberspaceFlowControl.IsInAsciiOverlay || s_LastAsciiOverlay;
+            bool blitSpecialActive = (s_BlitHasSpecialGuiEffect && s_BlitSpecialEffectFrame == Time.frameCount) || overlayModeActive;
             if (IsOverlaySuppressingEffects() && component == s_PrimaryBlitBehaviour &&
-                !IsKaszetaOrTransformActive() && !(s_DirectBBHasAnyUI && blitSpecialActive))
+                !IsKaszetaOrTransformActive() && !overlayModeActive && !(s_DirectBBHasAnyUI && blitSpecialActive))
                 return false;
 
             return ComputeBlitSHGUINeeded();
@@ -1714,6 +1715,7 @@ namespace SHCompat
             VitaScriptOpt.TickVitaPhysicsBudgets(sceneHandle);
             VitaScriptOpt.TickObjectSinners(sceneHandle);
             VitaScriptOpt.TickObjectRotators(sceneHandle);
+            VitaSpawnEffect.Tick(sceneHandle);
 
             if (!s_SkipEmptyUI)
                 return;
@@ -1753,26 +1755,14 @@ namespace SHCompat
             AsciiText ascii = AsciiText.Instance;
             bool asciiDirty = ascii != null && ascii.FrameBuffer != null && ascii.FrameBuffer.IsDirty();
             Material asciiMat = ascii != null ? ascii.Material : null;
-            bool asciiOverlay;
-            if (asciiMat == null)
-            {
-                asciiOverlay = false;
-            }
-            else if (object.ReferenceEquals(asciiMat, s_LastOverlayCheckMat) &&
-                     !s_LastOverlayCheckVal &&
-                     !asciiDirty &&
-                     (curFrame - s_LastOverlayCheckFrame) < 4 &&
-                     curFrame >= s_LastOverlayCheckFrame)
-            {
-                asciiOverlay = false;
-            }
-            else
-            {
-                asciiOverlay = IsAsciiOverlayModeMat(asciiMat);
-                s_LastOverlayCheckMat = asciiMat;
-                s_LastOverlayCheckVal = asciiOverlay;
-                s_LastOverlayCheckFrame = curFrame;
-            }
+            Camera uiCam = GetUICamera();
+            // Always check CyberspaceFlowControl.IsInAsciiOverlay (0 icalls, 0-frame lag), plus global
+            // _OverlayMode and UICamera opaque background alpha so 0.85s SHGUItempview blackouts
+            // (hallOfFame, Subway, TirAlley, TeleportScrambleEffect) trigger immediately without lag.
+            bool asciiOverlay = CyberspaceFlowControl.IsInAsciiOverlay || IsAsciiOverlayModeMat(asciiMat, uiCam);
+            s_LastOverlayCheckMat = asciiMat;
+            s_LastOverlayCheckVal = asciiOverlay;
+            s_LastOverlayCheckFrame = curFrame;
             bool needAscii = s_AsciiHasContent || asciiDirty || asciiOverlay;
 
             // Keep AsciiText enabled only when a dirty upload is pending, overlay mode is active,
@@ -1807,7 +1797,6 @@ namespace SHCompat
             SyncIdleTextCamera(hasTextManager);
             bool hasNonAscii = hasTextManager || HasNonTextNonAsciiUIContent();
             bool hasAnyUI = needAscii || hasNonAscii;
-            Camera uiCam = GetUICamera();
             RenderTexture curTarget = uiCam != null ? uiCam.targetTexture : null;
 
             // Detect any change to UICamera target, AsciiText config, screen dimensions, or visibility state.
@@ -1865,7 +1854,7 @@ namespace SHCompat
             //   - AsciiText.FrameBuffer is dirty (GPU texture upload happens in next AsciiText.Update()),
             //   - non-ASCII Unity UI (FadeOutTexture, TextManager animations, Canvas Graphics) is active,
             //   - or caching is disabled / UICamera renders directly to backbuffer (no persistent targetTexture).
-            if (asciiDirty || hasNonAscii || (hasAnyUI && (!s_CacheStaticUI || curTarget == null)))
+            if (asciiDirty || asciiOverlay || hasNonAscii || (hasAnyUI && (!s_CacheStaticUI || curTarget == null)))
                 MarkUICamDirty(2);
 
             bool renderUICamThisFrame = false;
@@ -1930,7 +1919,7 @@ namespace SHCompat
                     continue;
                 }
                 bool wantEnabled = needBlit && !(IsOverlaySuppressingEffects() && b == s_PrimaryBlitBehaviour &&
-                    !IsKaszetaOrTransformActive() && !(hasAnyUI && blitSpecialActive));
+                    !IsKaszetaOrTransformActive() && !asciiOverlay && !(hasAnyUI && blitSpecialActive));
                 if (b.gameObject.activeInHierarchy && b.enabled != wantEnabled)
                     b.enabled = wantEnabled;
             }
@@ -1976,6 +1965,12 @@ namespace SHCompat
                 return false;
             if (s_CachedSceneIsMenu)
                 return false;
+            if (CyberspaceFlowControl.IsInAsciiOverlay || s_LastAsciiOverlay)
+            {
+                if (s_DiagEnabled)
+                    blockReason = "asciiOverlay";
+                return false;
+            }
             if (IsKaszetaOrTransformActive())
             {
                 if (s_DiagEnabled)
@@ -2216,6 +2211,8 @@ namespace SHCompat
         {
             if (IsKaszetaOrTransformActive())
                 return true;
+            if (CyberspaceFlowControl.IsInAsciiOverlay || s_LastAsciiOverlay)
+                return true;
             AsciiText ascii = AsciiText.Instance;
             if (s_AsciiHasContent || IsAsciiOverlayMode(ascii))
                 return true;
@@ -2226,18 +2223,27 @@ namespace SHCompat
 
         static bool IsAsciiOverlayMode(AsciiText ascii)
         {
-            if (ascii == null)
-                return false;
-            return IsAsciiOverlayModeMat(ascii.Material);
+            return IsAsciiOverlayModeMat(ascii != null ? ascii.Material : null, GetUICamera());
         }
 
         static bool IsAsciiOverlayModeMat(Material mat)
         {
-            if (mat == null)
-                return false;
+            return IsAsciiOverlayModeMat(mat, GetUICamera());
+        }
+
+        static bool IsAsciiOverlayModeMat(Material mat, Camera uiCam)
+        {
+            if (CyberspaceFlowControl.IsInAsciiOverlay)
+                return true;
             if (s_OverlayModePropId == 0)
                 s_OverlayModePropId = Shader.PropertyToID("_OverlayMode");
-            return Math.Abs(mat.GetFloat(s_OverlayModePropId)) >= 0.5f;
+            if (Math.Abs(Shader.GetGlobalFloat(s_OverlayModePropId)) >= 0.5f)
+                return true;
+            if (uiCam != null && uiCam.backgroundColor.a > 0.001f)
+                return true;
+            if (mat != null && Math.Abs(mat.GetFloat(s_OverlayModePropId)) >= 0.5f)
+                return true;
+            return false;
         }
 
         public static void ForceClearKaszeta()

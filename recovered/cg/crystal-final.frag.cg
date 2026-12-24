@@ -94,6 +94,21 @@ uniform float _StripePower;
 #ifdef HAS__GlobalCrystalStripesPower
 uniform float _GlobalCrystalStripesPower;
 #endif
+#ifdef HAS__HDRPhase
+uniform float _HDRPhase;
+#endif
+#ifdef HAS__HDRPhaseB
+uniform float _HDRPhaseB;
+#endif
+#ifdef HAS__ColorSwap
+uniform float _ColorSwap;
+#endif
+#ifdef HAS__ColorSwapFlag
+uniform float _ColorSwapFlag;
+#endif
+#ifdef HAS__BlackFocus
+uniform float _BlackFocus;
+#endif
 
 half4 main(float2 uv0 : TEXCOORD0,
            half4 wnormal_fbase : TEXCOORD1,
@@ -202,10 +217,33 @@ half4 main(float2 uv0 : TEXCOORD0,
     col = lerp(col, lerp(col * half(0.65), stripe_col, bar), saturate(st_w));
 #endif
 
-    // Pack strong HDR bevel-glint bloom mask into .a before LDR clamping (up to 1.0 when
-    // max(col) > 1.1, mimicking stock's 1.2 -> 3.6 HDR crystal pop).
+    // Stock _HDRPhaseB (vertex-color blue gradient) + _HDRPhase glow + _ColorSwap spawn/disappear
+    // 10-cluster strobe flash + _BlackFocus hotswitch body darken wave (zero extra tex fetches).
+#ifdef HAS__HDRPhaseB
+    half hdr_b = (half(1.0) - v_env.w) * (half)_HDRPhaseB;
+    col += min(hdr_b * half3(3.0, 2.5, 1.0), half3(3.0, 3.0, 3.0));
+#endif
+#ifdef HAS__HDRPhase
+    col += half3(6.0, 6.0, 6.0) * (half)_HDRPhase;
+#endif
+    half flash = half(0.0);
+#if defined(HAS__ColorSwap) && defined(HAS__ColorSwapFlag)
+    half cs = (half)_ColorSwap;
+    half cs_f = frac(abs(cs * half(10.0)));
+    half vcolor_r = fog_add.w;
+    flash = (_ColorSwapFlag > 0.5)
+        ? ((vcolor_r > cs - half(0.1)) ? (half(1.0) - cs_f) : half(0.0))
+        : ((vcolor_r < cs + half(0.1)) ? cs_f : half(0.0));
+    col += half3(6.0, 6.0, 6.0) * flash;
+#endif
+#ifdef HAS__BlackFocus
+    col *= (half(1.0) - saturate((half)_BlackFocus));
+#endif
+
+    // Pack strong HDR bevel-glint + spawn-flash bloom mask into .a before LDR clamping
+    // (knee lowered to 0.96 so crystal bevels & spawns pop richly through Dual-Kawase bloom).
     half max_c = max(col.r, max(col.g, col.b));
-    half bloom_a = saturate((max_c - half(1.08)) * half(2.5)) * hv_fmul.w;
+    half bloom_a = max(saturate((max_c - half(0.96)) * half(2.5)), saturate(flash * half(2.0))) * hv_fmul.w;
 
     // Compact FP16 highlight shoulder + incandescent channel spill: prevents saturated crimson +
     // warm specular from clipping R at 1.0 while G rockets to 0.9 (garish canary-yellow triangles).
