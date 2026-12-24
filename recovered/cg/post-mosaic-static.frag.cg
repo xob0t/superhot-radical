@@ -1,0 +1,38 @@
+// Cleanroom XULM/postprocess/mosaic Static fragment program for PS Vita GXM.
+// Matches stock DXBC: time-oscillating mosaic grid whose UV lerps from uv to
+// quantized mosaic_uv by _Power (single tex2D fetch; all sin() calls fold into
+// the SGX543 secondary program).
+uniform sampler2D _MainTex;
+#ifdef HAS__GlobalScreenWidth
+uniform float _GlobalScreenWidth;
+#else
+#define _GlobalScreenWidth 960.0
+#endif
+#ifdef HAS__GlobalScreenHeight
+uniform float _GlobalScreenHeight;
+#else
+#define _GlobalScreenHeight 544.0
+#endif
+#ifdef HAS__GlobalUnscaledTime
+uniform float _GlobalUnscaledTime;
+#else
+#define _GlobalUnscaledTime 0.0
+#endif
+#ifdef HAS__Power
+uniform float _Power;
+#else
+#define _Power 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    float4 t = _GlobalUnscaledTime * float4(15.0, 4.0, 18.0, 5.0);
+    float4 s = sin(t);
+    float2 fac = s.xz * 0.35 * s.yw + float2(0.4, 0.4);
+    float2 steps = max((float2(1.0, 1.0) - fac) *
+                       float2(_GlobalScreenWidth, _GlobalScreenHeight),
+                       float2(1.0, 1.0));
+    float2 inv_steps = float2(1.0, 1.0) / steps;
+    float2 mosaic_uv = (floor(uv * steps) + float2(0.5, 0.5)) * inv_steps;
+    float2 sample_uv = lerp(uv, mosaic_uv, saturate(_Power));
+    return (half4)tex2D(_MainTex, sample_uv);
+}

@@ -1,24 +1,72 @@
-// Cleanroom XULM/postprocess/Static & mosaic Static fragment program for PS Vita GXM.
+// Cleanroom XULM/postprocess/Static fragment program for PS Vita GXM.
+// Matches stock DXBC: CRT horizontal sine-wave ripple peaked at _WavePeak plus
+// vertical _YOffset roll/jolt, blended with the original image by _Power.
 uniform sampler2D _MainTex;
-#ifdef HAS__Power
-uniform float _Power;
-#else
-#define _Power 0.0
-#endif
 #ifdef HAS__GlobalUnscaledTime
 uniform float _GlobalUnscaledTime;
 #else
 #define _GlobalUnscaledTime 0.0
 #endif
+#ifdef HAS__Power
+uniform float _Power;
+#else
+#define _Power 0.0
+#endif
+#ifdef HAS__SinPower
+uniform float _SinPower;
+#else
+#define _SinPower 0.0
+#endif
+#ifdef HAS__SinScale
+uniform float _SinScale;
+#else
+#define _SinScale 1.0
+#endif
+#ifdef HAS__SinOffset
+uniform float _SinOffset;
+#else
+#define _SinOffset 0.0
+#endif
+#ifdef HAS__YOffset
+uniform float _YOffset;
+#else
+#define _YOffset 1.0
+#endif
+#ifdef HAS__WavePeak
+uniform float _WavePeak;
+#else
+#define _WavePeak 0.5
+#endif
+#ifdef HAS__TimePower
+uniform float _TimePower;
+#else
+#define _TimePower 0.0
+#endif
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
-    half4 col = (half4)tex2D(_MainTex, uv);
-    half p = (half)saturate(_Power);
-    if (p > half(0.001)) {
-        float h = frac(sin(dot(floor(uv * float2(240.0, 136.0)) + _GlobalUnscaledTime * 17.0,
-                               float2(12.9898, 78.233))) * 43758.5453);
-        half grain = (half)(h * 0.35 - 0.175);
-        col.rgb = saturate(col.rgb + grain * p);
+    half power = (half)saturate(_Power);
+    if (power <= half(0.001)) {
+        return (half4)tex2D(_MainTex, uv);
     }
-    return col;
+
+    // Ripple envelope: pow(saturate(1 - abs(_WavePeak - uv.y)), 15) * _SinPower * 0.2
+    half d = saturate(half(1.0) - abs((half)_WavePeak - (half)uv.y));
+    half d2 = d * d;
+    half d4 = d2 * d2;
+    half d8 = d4 * d4;
+    float wave = (float)(d * d2 * d4 * d8) * (_SinPower * 0.2);
+
+    // Uniform time/offset phase folds into the SGX543 secondary program.
+    float phase = (uv.y + (_TimePower * _GlobalUnscaledTime + _SinOffset)) * _SinScale;
+    float2 disp = float2(uv.x + wave * sin(phase), uv.y + _YOffset);
+    // Exact HLSL fmod(disp, 1.0): preserves negative x clamping while wrapping >= 1.0.
+    float2 sample_uv = disp - trunc(disp);
+
+    half4 shifted = (half4)tex2D(_MainTex, sample_uv);
+    // StaticPunch holds _Power == 1.0 across ~99% of its curve: single tex2D fast path.
+    if (power >= half(0.999)) {
+        return shifted;
+    }
+    half4 orig = (half4)tex2D(_MainTex, uv);
+    return half4(lerp(orig.rgb, shifted.rgb, power), orig.a);
 }

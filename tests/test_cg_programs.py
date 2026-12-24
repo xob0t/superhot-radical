@@ -543,6 +543,50 @@ class CgProgramsTests(unittest.TestCase):
                     "_RedPower", "_EnemyRedPower", "_GlobalPower"):
             self.assertIn(sym, src)
 
+    def test_post_static_and_mosaic_static_match_stock_ripple_and_mosaic_contracts(self):
+        entries, _files = _parse_manifest(MANIFEST)
+        static_p0 = [fs for sh, pa, _kws, _vs, fs, _bl in entries
+                     if sh == "XULM/postprocess/Static" and pa == 0]
+        self.assertEqual(static_p0, ["post-static.frag.cg"])
+        mosaic_static_p0 = [fs for sh, pa, _kws, _vs, fs, _bl in entries
+                            if sh == "XULM/postprocess/mosaic Static" and pa == 0]
+        self.assertEqual(mosaic_static_p0, ["post-mosaic-static.frag.cg"])
+
+        static_src = (CG_DIR / "post-static.frag.cg").read_text(encoding="utf-8")
+        static_code = "\n".join(line.split("//", 1)[0] for line in static_src.splitlines())
+        for sym in (
+            "_MainTex",
+            "HAS__GlobalUnscaledTime",
+            "HAS__Power",
+            "HAS__SinPower",
+            "HAS__SinScale",
+            "HAS__SinOffset",
+            "HAS__YOffset",
+            "HAS__WavePeak",
+            "HAS__TimePower",
+        ):
+            self.assertIn(sym, static_src, f"post-static.frag.cg missing {sym}")
+        # Must reproduce stock ripple + vertical _YOffset jolt, never fake noise grain.
+        self.assertNotIn("43758.5453", static_code)
+        self.assertNotIn("78.233", static_code)
+        self.assertNotRegex(static_code, r"\bpow\s*\(", "use FP16 multiply chain instead of pow()")
+        self.assertIn("d * d2 * d4 * d8", static_code)
+        self.assertIn("disp - trunc(disp)", static_code)
+        self.assertIn("power >= half(0.999)", static_code)
+
+        ms_src = (CG_DIR / "post-mosaic-static.frag.cg").read_text(encoding="utf-8")
+        ms_code = "\n".join(line.split("//", 1)[0] for line in ms_src.splitlines())
+        for sym in (
+            "_MainTex",
+            "HAS__GlobalScreenWidth",
+            "HAS__GlobalScreenHeight",
+            "HAS__GlobalUnscaledTime",
+            "HAS__Power",
+        ):
+            self.assertIn(sym, ms_src, f"post-mosaic-static.frag.cg missing {sym}")
+        self.assertNotIn("43758.5453", ms_code)
+        self.assertEqual(len(re.findall(r"\btex2D\s*\(", ms_code)), 1)
+
     def test_zero_alpha_fragment_shaders_never_inherit_src_alpha_blend(self):
         # Black Crystal Always On Top pass 1 serializes Blend SrcAlpha OneMinusSrcAlpha in Unity,
         # while black-crystal.frag.cg outputs bloom_a (0.0 on flat faces, >0 on specular bevels)
