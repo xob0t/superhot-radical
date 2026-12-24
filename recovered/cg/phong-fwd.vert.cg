@@ -1,0 +1,139 @@
+// Cleanroom SUPERHOT/Phong ForwardBase vertex program for PS Vita GXM.
+// Mirrors phong-final.vert.cg with split UVs (dep=0), camera-ramp dot, and analytic VS fog.
+uniform float4 unity_ObjectToWorld[4];
+#ifdef HAS_glstate_matrix_mvp
+uniform float4 glstate_matrix_mvp[4];
+#else
+uniform float4 unity_MatrixVP[4];
+#endif
+#ifdef HAS_unity_WorldToObject
+uniform float4 unity_WorldToObject[4];
+#endif
+#ifdef HAS__MainTex_ST
+uniform float4 _MainTex_ST;
+#endif
+#ifdef HAS_unity_LightmapST
+uniform float4 unity_LightmapST;
+#endif
+#ifdef HAS_unity_SHAr
+uniform float4 unity_SHAr;
+uniform float4 unity_SHAg;
+uniform float4 unity_SHAb;
+#endif
+#ifdef HAS_unity_SHBr
+uniform float4 unity_SHBr;
+uniform float4 unity_SHBg;
+uniform float4 unity_SHBb;
+#endif
+#ifdef HAS_unity_SHC
+uniform float4 unity_SHC;
+#endif
+// Fragment-stage uniforms (bound from VS reflection when present, otherwise via GXM CrossUniform).
+uniform float3 _WorldSpaceCameraPos;
+uniform float4 _WorldSpaceLightPos0;
+uniform float3 _CameraForward;
+uniform float _LocalShowFog;
+uniform float _LocalFogScale;
+uniform float _LocalFogPower;
+uniform float _LocalShowGroundFog;
+uniform float _LocalGroundFogZero;
+uniform float _LocalGroundFogScale;
+#ifndef LIGHTMAP_ON
+uniform float4 _LightColor0;
+#endif
+
+void main(float3 position : POSITION, float3 normal : NORMAL,
+          float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOORD1,
+          out float4 o_position : POSITION,
+          out float2 o_uv0 : TEXCOORD0,
+          out float2 o_uv1 : TEXCOORD1,
+          out float4 o_wnormal_camdot : TEXCOORD2,
+          out float4 o_hv : TEXCOORD3,
+          out float4 o_fog_tp : TEXCOORD4,
+          out float4 o_vlit : TEXCOORD5) {
+    float4 w = unity_ObjectToWorld[0] * position.x;
+    w = unity_ObjectToWorld[1] * position.y + w;
+    w = unity_ObjectToWorld[2] * position.z + w;
+    w = w + unity_ObjectToWorld[3];
+#ifdef HAS_glstate_matrix_mvp
+    float4 c = glstate_matrix_mvp[0] * position.x;
+    c = glstate_matrix_mvp[1] * position.y + c;
+    c = glstate_matrix_mvp[2] * position.z + c;
+    c = c + glstate_matrix_mvp[3];
+#else
+    float4 c = unity_MatrixVP[0] * w.x;
+    c = unity_MatrixVP[1] * w.y + c;
+    c = unity_MatrixVP[2] * w.z + c;
+    c = unity_MatrixVP[3] * w.w + c;
+#endif
+    o_position = c;
+
+#ifdef HAS__MainTex_ST
+    o_uv0 = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
+#else
+    o_uv0 = uv0;
+#endif
+#ifdef HAS_unity_LightmapST
+    o_uv1 = uv1 * unity_LightmapST.xy + unity_LightmapST.zw;
+#else
+    o_uv1 = uv1;
+#endif
+
+#ifdef HAS_unity_WorldToObject
+    float3 wn = float3(dot(normal, unity_WorldToObject[0].xyz),
+                       dot(normal, unity_WorldToObject[1].xyz),
+                       dot(normal, unity_WorldToObject[2].xyz));
+#else
+    float3 wn = unity_ObjectToWorld[0].xyz * normal.x +
+                unity_ObjectToWorld[1].xyz * normal.y +
+                unity_ObjectToWorld[2].xyz * normal.z;
+#endif
+    wn *= rsqrt(max(dot(wn, wn), 1e-12));
+
+    float3 to_eye = _WorldSpaceCameraPos - w.xyz;
+    float3 v = to_eye * rsqrt(max(dot(to_eye, to_eye), 1e-6));
+    float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
+    float3 hv = ldir + v;
+    hv *= rsqrt(max(dot(hv, hv), 1e-12));
+    float ndl = saturate(dot(wn, ldir));
+
+    float cf2 = dot(_CameraForward, _CameraForward);
+    float3 cam_dir = (cf2 > 1e-6) ? (_CameraForward * rsqrt(cf2)) : v;
+    float cam_dot = dot(cam_dir, wn);
+
+    float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
+    float fog_z = c.w / max(_LocalFogScale, 1e-3);
+    float fog_pow = max(_LocalFogPower, 0.0) * show_fog;
+    float show_gf = saturate(abs(_LocalShowGroundFog) * 1000.0);
+    float gf_w = saturate((_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3)) * show_gf;
+
+    o_wnormal_camdot = float4(wn, cam_dot);
+    o_hv = float4(hv, 0.84 + 0.28 * ndl);
+    o_fog_tp = float4(fog_z, fog_pow, gf_w, 0.0);
+
+#ifdef LIGHTMAP_ON
+    o_vlit = float4(0.0, 0.0, 0.0, 0.0);
+#else
+    float3 sh = float3(0.0, 0.0, 0.0);
+#if defined(HAS_unity_SHAr) || defined(HAS_unity_SHBr) || defined(HAS_unity_SHC)
+    float3 sh_sum = float3(0.0, 0.0, 0.0);
+    float4 n4 = float4(wn, 1.0);
+#ifdef HAS_unity_SHAr
+    sh_sum += float3(dot(unity_SHAr, n4), dot(unity_SHAg, n4), dot(unity_SHAb, n4));
+#endif
+#ifdef HAS_unity_SHBr
+    float4 vB = n4.xyzz * n4.yzzx;
+    sh_sum += float3(dot(unity_SHBr, vB), dot(unity_SHBg, vB), dot(unity_SHBb, vB));
+#endif
+#ifdef HAS_unity_SHC
+    sh_sum += unity_SHC.rgb * (wn.x * wn.x - wn.y * wn.y);
+#endif
+    float3 s1 = sqrt(max(sh_sum, float3(0.0, 0.0, 0.0)));
+    sh = max(s1 * (1.14 - 0.14 * min(s1, float3(1.0, 1.0, 1.0))), float3(0.0, 0.0, 0.0));
+#endif
+    float hemi = wn.y * 0.5 + 0.5;
+    float3 amb = max(sh, float3(0.42, 0.43, 0.45) + float3(0.33, 0.33, 0.33) * hemi);
+    float3 vlit = _LightColor0.rgb * ndl + amb;
+    o_vlit = float4(vlit, 0.0);
+#endif
+}

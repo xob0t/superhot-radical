@@ -1,42 +1,82 @@
 // Cleanroom XULM/postprocess/menuImage FP16 fragment program for PS Vita GXM.
-// Branchless texture blend (eliminates divergent derivative warning and per-instance mode).
+// Matches stock DXBC: 4:3 aspect-centered coordinates, CRT fisheye warp, V-flipped
+// rectangle UV mapping, and saturate(inside * _Power) blend (unmultiplied by img.a).
 uniform sampler2D _MainTex;
 uniform sampler2D _ImageTex;
+#ifdef HAS__GlobalScreenWidth
+uniform float _GlobalScreenWidth;
+#else
+#define _GlobalScreenWidth 960.0
+#endif
+#ifdef HAS__GlobalScreenHeight
+uniform float _GlobalScreenHeight;
+#else
+#define _GlobalScreenHeight 544.0
+#endif
 #ifdef HAS__StartX
 uniform float _StartX;
 #else
-#define _StartX 0.0
+#define _StartX 0.2
 #endif
 #ifdef HAS__StartY
 uniform float _StartY;
 #else
-#define _StartY 0.0
+#define _StartY 0.2
 #endif
 #ifdef HAS__EndX
 uniform float _EndX;
 #else
-#define _EndX 1.0
+#define _EndX 0.8
 #endif
 #ifdef HAS__EndY
 uniform float _EndY;
 #else
-#define _EndY 1.0
+#define _EndY 0.8
 #endif
 #ifdef HAS__Power
 uniform float _Power;
 #else
-#define _Power 1.0
+#define _Power 0.0
+#endif
+#ifdef HAS__FishEyeIntensityX
+uniform float _FishEyeIntensityX;
+#else
+#define _FishEyeIntensityX 0.0
+#endif
+#ifdef HAS__FishEyeIntensityY
+uniform float _FishEyeIntensityY;
+#else
+#define _FishEyeIntensityY 0.0
 #endif
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
     half4 base = (half4)tex2D(_MainTex, uv);
-    float2 inv_span = 1.0 / max(float2(_EndX - _StartX, _EndY - _StartY), float2(1e-4, 1e-4));
-    float2 img_uv = (uv - float2(_StartX, _StartY)) * inv_span;
-    half4 img = (half4)tex2D(_ImageTex, saturate(img_uv));
-    half2 lo = step(half2(0.0, 0.0), (half2)img_uv);
-    half2 hi = step((half2)img_uv, half2(1.0, 1.0));
+    half power = (half)saturate(_Power);
+    if (power <= half(0.001)) {
+        return base;
+    }
+
+    float sw = max(_GlobalScreenWidth, 1.0);
+    float sh = max(_GlobalScreenHeight, 1.0);
+    float h_over_w = sh / sw;
+    float w_over_h = sw / sh;
+    float x0 = 0.5 - h_over_w * 0.666666687;
+    float2 uv43 = float2((uv.x - x0) * (w_over_h * 0.75), uv.y);
+
+    float2 centered = (uv43 - 0.5) * 2.0;
+    float2 inv_sq = 1.0 - centered.yx * centered.yx;
+    float2 fish = inv_sq * float2(_FishEyeIntensityY, _FishEyeIntensityX) * (w_over_h * 0.15625);
+    float2 warped = uv43 - fish * centered;
+
+    half2 lo = step(half2((half)_StartX, (half)_StartY), (half2)warped);
+    half2 hi = step((half2)warped, half2((half)_EndX, (half)_EndY));
     half inside = (lo.x * lo.y) * (hi.x * hi.y);
-    half w = img.a * (inside * (half)saturate(_Power));
-    base.rgb = lerp(base.rgb, img.rgb, w);
-    return base;
+    half w = saturate(inside * power);
+
+    float dx = _EndX - _StartX;
+    float dy = _StartY - _EndY;
+    float u_img = (warped.x - _StartX) / ((abs(dx) > 1e-4) ? dx : 1e-4);
+    float v_img = 1.0 - (warped.y - _EndY) / ((abs(dy) > 1e-4) ? dy : -1e-4);
+    half4 img = (half4)tex2D(_ImageTex, saturate(float2(u_img, v_img)));
+    return lerp(base, img, w);
 }

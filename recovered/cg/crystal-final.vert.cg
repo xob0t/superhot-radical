@@ -1,7 +1,6 @@
 // Cleanroom XULM/Generic Crystal 0.8 postbeta single-pass vertex program for PS Vita GXM.
-// Strips unused SH/vertex-color pow() overhead, computes unit view/half vectors, concave
-// atmospheric fog, and aspect-corrected screen-space diagonal coordinates for hotswitch/crystal
-// stripes per vertex, aligning all outputs as float2/float4 (zero misalignment warnings).
+// Computes unit view/half vectors, combined concave atmospheric + ground fog, and
+// screen-space stripe + glitch coordinates per vertex, aligning all outputs as float2/float4.
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
@@ -22,6 +21,10 @@ uniform float _LocalShowFog;
 uniform float4 _LocalFogColor;
 uniform float _LocalFogScale;
 uniform float _LocalFogPower;
+uniform float _LocalShowGroundFog;
+uniform float _LocalGroundFogZero;
+uniform float _LocalGroundFogScale;
+uniform float4 _LocalGroundFogColor;
 
 void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCOORD0, float4 color : COLOR,
           out float4 o_position : POSITION,
@@ -30,7 +33,7 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
           out float4 o_v_env : TEXCOORD2,
           out float4 o_hv_fmul : TEXCOORD3,
           out float4 o_fog_add : TEXCOORD4,
-          out float2 o_spos_diag : TEXCOORD5) {
+          out float4 o_spos_diag : TEXCOORD5) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
@@ -69,7 +72,6 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
     float dist2 = max(dot(to_eye, to_eye), 1e-6);
     float inv_dist = rsqrt(dist2);
     float3 v = to_eye * inv_dist;
-    float ndv = saturate(dot(wn, v));
 
     float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
     float ndl = saturate(dot(wn, ldir));
@@ -79,13 +81,17 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
     float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
     float fog_t = saturate((dist2 * inv_dist) / max(_LocalFogScale, 1e-3));
     float fog_w = saturate(saturate(fog_t * (2.5 - 1.5 * fog_t)) * _LocalFogPower * show_fog);
+    float show_gf = saturate(abs(_LocalShowGroundFog) * 1000.0);
+    float gf_w = saturate((_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3)) * show_gf;
+    float keep = (1.0 - fog_w) * (1.0 - gf_w);
+    float3 fog_rgb = _LocalFogColor.rgb * (fog_w * (1.0 - gf_w)) + _LocalGroundFogColor.rgb * gf_w;
 
     // Rich low-poly facet contrast: deep velvety ruby shadows on back-facing planes, crisp bright key planes.
     float side_key = saturate(dot(wn, float3(0.42, 0.72, -0.55)));
     o_wnormal_fbase = float4(wn, 0.12 + 0.62 * ndl + 0.14 * side_key);
     o_v_env = float4(v, color.b);
-    o_hv_fmul = float4(hv, 1.0 - fog_w);
-    o_fog_add = float4(_LocalFogColor.rgb * fog_w, color.r);
-    // Aspect-corrected 45-degree screen-space stripe coordinate (1.765 = 960/544).
-    o_spos_diag = float2(c.x * 1.765 + c.y, max(abs(c.w), 1e-3));
+    o_hv_fmul = float4(hv, keep);
+    o_fog_add = float4(fog_rgb, color.r);
+    // .xy = aspect-corrected 45-degree stripe coord + clip W; .zw = screen position * W for glitch UV.
+    o_spos_diag = float4(c.x * 1.765 + c.y, max(abs(c.w), 1e-3), c.x * 0.5 + c.w * 0.5, c.y * 0.5 + c.w * 0.5);
 }

@@ -1,0 +1,22 @@
+// Cleanroom SUPERHOT/Overlay/Blur 5-tap FP16 fragment program for PS Vita GXM.
+// Uses 5 VS-precomputed non-dependent taps (dep=0 on SGX543) tinted by _MainColor.
+uniform sampler2D _MainTex;
+#ifdef HAS__MainColor
+uniform float4 _MainColor;
+#else
+#define _MainColor float4(1.0, 1.0, 1.0, 0.5)
+#endif
+
+half4 main(float2 uv0 : TEXCOORD0,
+           float2 uv1 : TEXCOORD1,
+           float2 uv2 : TEXCOORD2,
+           float2 uv3 : TEXCOORD3,
+           float2 uv4 : TEXCOORD4,
+           half4 color : COLOR0) : COLOR {
+    half4 acc = (half4)tex2D(_MainTex, uv0)
+              + (half4)tex2D(_MainTex, uv1)
+              + (half4)tex2D(_MainTex, uv2)
+              + (half4)tex2D(_MainTex, uv3)
+              + (half4)tex2D(_MainTex, uv4);
+    return (acc * half(0.2)) * (half4)_MainColor * color;
+}

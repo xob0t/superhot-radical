@@ -1,9 +1,12 @@
 // Cleanroom XULM/Generic Crystal 0.8 postbeta & fovindepepndent single-pass FP16 fragment program.
-// Renders SUPERHOT's iconic faceted ruby-glass crystal enemies and glossy obsidian weapons with
-// analytic bimodal studio-softbox reflections (0 extra texture fetches), _DarkReflectionPower
-// bipolar facet carving, env-modulated incandescent bevel speculars, screen-space hotswitch/crystal
-// diagonal stripes, and zero per-pixel rsqrt/pow.
+// Renders SUPERHOT's iconic faceted ruby-glass crystal enemies, golden bullets / dark-crystal
+// gradient-mapped weapons (coherent uniform-guarded _GradientMap -> 0 extra fetches on red enemies),
+// glossy obsidian weapons, _BlackFocus / _HotswitchFocus scrolling red glitch veins (uniform-guarded
+// _GlobalGlitchMap -> 0 extra fetches on normal enemies), _GlobalRedvisionPassPower boost,
+// combined distance + ground fog, and zero per-pixel rsqrt/pow.
 uniform sampler2D _MainTex;
+uniform sampler2D _GradientMap;
+uniform sampler2D _GlobalGlitchMap;
 
 #ifdef HAS__Color
 uniform float4 _Color;
@@ -66,6 +69,11 @@ uniform float _ReflectionPower;
 #ifdef HAS__DarkReflectionPower
 uniform float _DarkReflectionPower;
 #endif
+#ifdef HAS__UseGradientMap
+uniform float _UseGradientMap;
+#else
+#define _UseGradientMap 0.0
+#endif
 #ifdef HAS__Focus
 uniform float _Focus;
 #else
@@ -109,13 +117,35 @@ uniform float _ColorSwapFlag;
 #ifdef HAS__BlackFocus
 uniform float _BlackFocus;
 #endif
+#ifdef HAS__GlobalUnscaledTime
+uniform float _GlobalUnscaledTime;
+#else
+#define _GlobalUnscaledTime 0.0
+#endif
+#ifdef HAS__CurrentScreenRatio
+uniform float _CurrentScreenRatio;
+#else
+#define _CurrentScreenRatio 1.7647
+#endif
+#ifdef HAS__GlobalRegularPassPower
+uniform float _GlobalRegularPassPower;
+#endif
+#ifdef HAS__GlobalRedvisionPassPower
+uniform float _GlobalRedvisionPassPower;
+#endif
+#ifdef HAS__IsEnemy
+uniform float _IsEnemy;
+#endif
 
 half4 main(float2 uv0 : TEXCOORD0,
            half4 wnormal_fbase : TEXCOORD1,
            half4 v_env : TEXCOORD2,
            half4 hv_fmul : TEXCOORD3,
-           half4 fog_add : TEXCOORD4,
-           float2 spos_diag : TEXCOORD5) : COLOR {
+           half4 fog_add : TEXCOORD4
+#if defined(HAS__HotswitchFocus) || defined(HAS__BlackFocus) || (defined(HAS__StripePower) && defined(HAS__GlobalCrystalStripesPower))
+           , float4 spos_diag : TEXCOORD5
+#endif
+) : COLOR {
     half3 tex_rgb = (half3)tex2D(_MainTex, uv0).rgb;
     half3 n = wnormal_fbase.xyz;
     half3 v = v_env.xyz;
@@ -172,10 +202,12 @@ half4 main(float2 uv0 : TEXCOORD0,
     half3 env_base = (color_tint * half(0.58)) * refl_gain;
     half3 env_sky = (half3(0.48, 0.74, 0.90) * half(0.20)) * refl_gain;
     half clamp_cap = (_FinalValueClamp > 0.01) ? (half)_FinalValueClamp : half(65504.0);
+#if defined(HAS__HotswitchFocus) || (defined(HAS__StripePower) && defined(HAS__GlobalCrystalStripesPower))
 #if defined(HAS__StripePower) && defined(HAS__GlobalCrystalStripesPower)
     half stripe_gain = saturate((half)_StripePower * (half)_GlobalCrystalStripesPower) * half(0.22);
 #else
     const half stripe_gain = half(0.0);
+#endif
 #endif
 
     // Modulate _EmissionColor by facet illumination so dark back/side facets drop into deep
@@ -199,6 +231,21 @@ half4 main(float2 uv0 : TEXCOORD0,
     col = max(col + carve * (env_band * drp), half3(0.0, 0.0, 0.0));
 #endif
 
+    // Stock _GradientMap lookup + HDR tail (golden bullet material & darkCrystalGradientMap weapons).
+    // Coherent per-material uniform guard: red enemies have _UseGradientMap == 0 -> 0 extra fetches.
+#if defined(_USEGRADIENTMAP_ON) || defined(HAS__UseGradientMap)
+#ifdef _USEGRADIENTMAP_ON
+    const half use_grad = half(1.0);
+#else
+    half use_grad = saturate((half)_UseGradientMap);
+#endif
+    if (use_grad > half(0.001)) {
+        half grad_u = saturate((col.r + col.g) * half(0.5));
+        half3 grad_col = (half3)tex2D(_GradientMap, float2((float)grad_u, 0.5)).rgb;
+        col = lerp(col, grad_col, use_grad) + max(col - half3(1.0, 1.0, 1.0), half3(0.0, 0.0, 0.0));
+    }
+#endif
+
 #if defined(HAS__HotswitchFocus) || (defined(HAS__StripePower) && defined(HAS__GlobalCrystalStripesPower))
     // Screen-space 45-degree diagonal stripes for hotswitch target / crystal stripe effect.
 #ifdef HAS__HotswitchFocus
@@ -218,7 +265,7 @@ half4 main(float2 uv0 : TEXCOORD0,
 #endif
 
     // Stock _HDRPhaseB (vertex-color blue gradient) + _HDRPhase glow + _ColorSwap spawn/disappear
-    // 10-cluster strobe flash + _BlackFocus hotswitch body darken wave (zero extra tex fetches).
+    // 10-cluster strobe flash (zero extra tex fetches).
 #ifdef HAS__HDRPhaseB
     half hdr_b = (half(1.0) - v_env.w) * (half)_HDRPhaseB;
     col += min(hdr_b * half3(3.0, 2.5, 1.0), half3(3.0, 3.0, 3.0));
@@ -236,8 +283,55 @@ half4 main(float2 uv0 : TEXCOORD0,
         : ((vcolor_r < cs + half(0.1)) ? cs_f : half(0.0));
     col += half3(6.0, 6.0, 6.0) * flash;
 #endif
+
+    // Stock _BlackFocus / _HotswitchFocus scrolling red glitch veins via _GlobalGlitchMap.
+    // Coherent per-material uniform guard: normal enemies have both == 0 -> 0 extra fetches.
+#if defined(HAS__BlackFocus) || defined(HAS__HotswitchFocus)
+    {
 #ifdef HAS__BlackFocus
-    col *= (half(1.0) - saturate((half)_BlackFocus));
+        half bf = saturate((half)_BlackFocus);
+#else
+        const half bf = half(0.0);
+#endif
+#ifdef HAS__HotswitchFocus
+        half hsf = saturate((half)_HotswitchFocus);
+#else
+        const half hsf = half(0.0);
+#endif
+        if ((bf + hsf) > half(0.001)) {
+            float inv_w = 1.0 / spos_diag.y;
+            float2 guv = float2((spos_diag.z * inv_w) * _CurrentScreenRatio + _GlobalUnscaledTime * 3.0,
+                                (spos_diag.w * inv_w) + _GlobalUnscaledTime * 213.0) * 0.3;
+            half glitch = (half)tex2D(_GlobalGlitchMap, guv).r;
+            half gv = glitch * half(0.85);
+            half hs_sub = gv * hsf;
+            col = max(col - half3(hs_sub, hs_sub, hs_sub), half3(0.0, 0.0, 0.0));
+            col.r += glitch * (hsf * half(0.30));
+            half vein = (gv * gv) * (gv * bf);
+            col = col * (half(1.0) - bf) + half3(vein, half(0.0), half(0.0));
+        }
+    }
+#endif
+
+    // Stock _GlobalRegularPassPower / _GlobalRedvisionPassPower (branchless: enemies blaze white,
+    // weapons boost red).
+#if defined(HAS__GlobalRegularPassPower) || defined(HAS__GlobalRedvisionPassPower)
+#ifdef HAS__GlobalRedvisionPassPower
+    half wpn_r = min(max(col.r * col.r * half(10.0), half(0.0)), half(2.0));
+#endif
+#ifdef HAS__GlobalRegularPassPower
+    col *= (half)_GlobalRegularPassPower;
+#endif
+#ifdef HAS__GlobalRedvisionPassPower
+#ifdef HAS__IsEnemy
+    half is_en = saturate((half)_IsEnemy);
+#else
+    const half is_en = half(0.0);
+#endif
+    half rv_en = is_en * (half(5.0) * (half)_GlobalRedvisionPassPower);
+    half rv_wpn = (wpn_r * (half(1.0) - is_en)) * (half)_GlobalRedvisionPassPower;
+    col += half3(rv_en + rv_wpn, rv_en, rv_en);
+#endif
 #endif
 
     // Pack strong HDR bevel-glint + spawn-flash bloom mask into .a before LDR clamping

@@ -1,5 +1,6 @@
 // Cleanroom XULM/Monitor screen (from custom texture) fragment program for PS Vita GXM.
-// Supports animated flipbook grid (_NumX x _NumY at _PlaybackSpeed).
+// Matches stock DXBC: time-dilated flipbook (_GlobalScaledTime + _TimeOffset + _PositionOffset)
+// with cross-fade and rolling scanline band, CRT Fresnel shimmer, distance + ground fog, and HDR bloom_a.
 uniform sampler2D _MainTex;
 #ifdef HAS__NumX
 uniform float _NumX;
@@ -21,21 +22,83 @@ uniform float _TimeOffset;
 #else
 #define _TimeOffset 0.0
 #endif
+#ifdef HAS__PositionOffset
+uniform float _PositionOffset;
+#else
+#define _PositionOffset 0.0
+#endif
+#ifdef HAS__GlobalScaledTime
+uniform float _GlobalScaledTime;
+#else
+#define _GlobalScaledTime 0.0
+#endif
 #ifdef HAS__GlobalUnscaledTime
 uniform float _GlobalUnscaledTime;
 #else
 #define _GlobalUnscaledTime 0.0
 #endif
+#ifdef HAS__LocalFogColor
+uniform float4 _LocalFogColor;
+#endif
+#ifdef HAS__LocalGroundFogColor
+uniform float4 _LocalGroundFogColor;
+#endif
 
-half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+half4 main(float2 uv : TEXCOORD0,
+           float4 scan_fresnel : TEXCOORD1,
+#if defined(HAS__LocalFogColor) || defined(HAS__LocalGroundFogColor)
+           float4 fog_tp : TEXCOORD2,
+#endif
+           half4 color : COLOR0) : COLOR {
     float nx = max(floor(_NumX + 0.5), 1.0);
     float ny = max(floor(_NumY + 0.5), 1.0);
     float total = nx * ny;
-    float raw_frame = floor(max((_GlobalUnscaledTime + _TimeOffset) * _PlaybackSpeed, 0.0));
-    float frame = floor(frac(raw_frame / total) * total + 0.001);
-    float cell_col = floor(frac(frame / nx) * nx + 0.001);
-    float cell_row = floor(frame / nx);
-    float2 cell_uv = (uv + float2(cell_col, ny - 1.0 - cell_row)) / float2(nx, ny);
-    half4 c = (half4)tex2D(_MainTex, cell_uv) * color;
-    return half4(c.rgb, half(0.0));
+    float inv_nx = 1.0 / nx;
+    float inv_ny = 1.0 / ny;
+
+    float t = (_GlobalScaledTime + _TimeOffset + _PositionOffset) * _PlaybackSpeed;
+    float raw_f0 = floor(max(t, 0.0));
+    float f0 = floor(frac(raw_f0 / total) * total + 0.001);
+    float c0 = floor(frac(f0 * inv_nx) * nx + 0.001);
+    float r0 = floor(f0 * inv_nx);
+    float2 uv0 = (uv + float2(c0, ny - 1.0 - r0)) * float2(inv_nx, inv_ny);
+    half3 col = (half3)tex2D(_MainTex, uv0).rgb;
+
+    // Cross-fade + rolling scanline band between consecutive flipbook frames (skipped on 1x1 screens).
+    if (total > 1.5) {
+        float f1 = floor(frac((raw_f0 + 1.0) / total) * total + 0.001);
+        float c1 = floor(frac(f1 * inv_nx) * nx + 0.001);
+        float r1 = floor(f1 * inv_nx);
+        float2 uv1 = (uv + float2(c1, ny - 1.0 - r1)) * float2(inv_nx, inv_ny);
+        half3 col1 = (half3)tex2D(_MainTex, uv1).rgb;
+        float half_phase = frac(max(t, 0.0) * 0.5) * 2.0;
+        float band = (sin(scan_fresnel.x + _GlobalUnscaledTime * 0.4) > 0.5) ? 1.0 : 0.0;
+        half blend_w = (half)saturate(half_phase + band);
+        col = lerp(col, col1, blend_w);
+    }
+
+    col *= color.rgb;
+
+    // Stock CRT Fresnel scanline shimmer: (1 - NdotV^2) * 0.1323 * (cos(w.y*7 + w.z*1.3 + t) + 1).
+    half shimmer = (half)(scan_fresnel.y * (cos(scan_fresnel.x + _GlobalUnscaledTime) + 1.0));
+    col += half3(shimmer, shimmer, shimmer);
+
+    half fog_keep = half(1.0);
+#ifdef HAS__LocalFogColor
+    half ft = saturate((half)fog_tp.x);
+    half fcurve = saturate(ft * (half(2.5) - half(1.5) * ft));
+    half fw = saturate(fcurve * (half)fog_tp.y);
+    col = lerp(col, (half3)_LocalFogColor.rgb, fw);
+    fog_keep *= (half(1.0) - fw);
+#endif
+#ifdef HAS__LocalGroundFogColor
+    half gfw = saturate((half)fog_tp.z);
+    col = lerp(col, (half3)_LocalGroundFogColor.rgb, gfw);
+    fog_keep *= (half(1.0) - gfw);
+#endif
+
+    // Stock HDR boost on near-white CRT pixels (>0.99) packed into Vita HDR bloom alpha.
+    half max_c = max(col.r, max(col.g, col.b));
+    half bloom_a = saturate((max_c - half(0.85)) * half(3.0)) * fog_keep;
+    return half4(saturate(col), bloom_a);
 }

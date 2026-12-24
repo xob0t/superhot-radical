@@ -1,0 +1,36 @@
+// Cleanroom XULM/postprocess/RealRedEnding fragment program for PS Vita GXM.
+// Matches stock DXBC: crystalline shatter UV refraction via _CrystalMask, scrolling
+// _GlobalGlitchMap horizontal offset on _VignetteMask, and red channel isolation blend.
+uniform sampler2D _MainTex;
+uniform sampler2D _CrystalMask;
+uniform sampler2D _VignetteMask;
+uniform sampler2D _GlobalGlitchMap;
+#ifdef HAS__GlobalUnscaledTime
+uniform float _GlobalUnscaledTime;
+#else
+#define _GlobalUnscaledTime 0.0
+#endif
+#ifdef HAS__Power
+uniform float _Power;
+#else
+#define _Power 0.0
+#endif
+
+half4 main(float2 uv : TEXCOORD0) : COLOR {
+    half power = (half)saturate(_Power);
+    if (power <= half(0.001)) {
+        return (half4)tex2D(_MainTex, uv);
+    }
+
+    float p_f = (float)power;
+    float gt = _GlobalUnscaledTime * p_f;
+    half4 glitch = (half4)tex2D(_GlobalGlitchMap, uv + float2(gt, gt * 10.0));
+    half4 crystal = (half4)tex2D(_CrystalMask, uv);
+    float2 uv2 = saturate(uv + (float2)crystal.xy * (p_f * 0.1));
+    half vig1 = (half)tex2D(_VignetteMask, uv2).r;
+    half vig2 = (half)tex2D(_VignetteMask, saturate(float2(uv2.x + (float)glitch.x, uv2.y))).r;
+    half4 col = (half4)tex2D(_MainTex, uv2);
+    half m = saturate(vig1 * power * vig2 + crystal.r * power);
+    col.rgb = lerp(col.rgb, half3(col.r, half(0.0), half(0.0)), m);
+    return col;
+}

@@ -1,4 +1,5 @@
 // Cleanroom ProBuilder/Diffuse Vertex Color ForwardBase FP16 fragment program for PS Vita GXM.
+// Matches concrete-final concave distance fog + vertical ground fog with 0 dependent reads.
 uniform sampler2D _MainTex;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
@@ -12,13 +13,26 @@ uniform float4 _WorldSpaceLightPos0;
 #ifdef HAS__LightColor0
 uniform float4 _LightColor0;
 #endif
+#ifdef HAS__LocalFogColor
+uniform float4 _LocalFogColor;
+#endif
+#ifdef HAS__LocalGroundFogColor
+uniform float4 _LocalGroundFogColor;
+#endif
 
 half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
            float2 uv1 : TEXCOORD1,
 #endif
+#ifndef LIGHTMAP_ON
            half4 wnormal : TEXCOORD2,
+#endif
+#if defined(HAS__LocalFogColor) || defined(HAS__LocalGroundFogColor)
+           float4 fog_tp : TEXCOORD3,
+#endif
+#ifndef LIGHTMAP_ON
            half4 sh : TEXCOORD4,
+#endif
            half4 color : COLOR0) : COLOR {
     half3 albedo = (half3)tex2D(_MainTex, uv0).rgb * color.rgb;
 #ifdef LIGHTMAP_ON
@@ -28,7 +42,7 @@ half4 main(float2 uv0 : TEXCOORD0,
 #else
     half lm_hdr = half(5.0);
 #endif
-    half3 lit = (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.08, 0.08, 0.09);
+    half3 shade = (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.08, 0.08, 0.09);
 #else
     half3 n = wnormal.xyz;
 #ifdef HAS__WorldSpaceLightPos0
@@ -44,7 +58,18 @@ half4 main(float2 uv0 : TEXCOORD0,
     half ndl = saturate(dot(n, ldir));
     half hemi = n.y * half(0.5) + half(0.5);
     half3 amb = half3(0.45, 0.46, 0.48) + half3(0.33, 0.33, 0.34) * hemi;
-    half3 lit = lcol * ndl + max(sh.xyz, amb);
+    half3 shade = lcol * ndl + max(sh.xyz, amb);
 #endif
-    return half4(saturate(albedo * lit), half(0.0));
+    half3 col = saturate(albedo * shade);
+#ifdef HAS__LocalFogColor
+    half ft = saturate((half)fog_tp.x);
+    half fcurve = saturate(ft * (half(2.5) - half(1.5) * ft));
+    half fw = saturate(fcurve * (half)fog_tp.y);
+    col = lerp(col, (half3)_LocalFogColor.rgb, fw);
+#endif
+#ifdef HAS__LocalGroundFogColor
+    half gfw = saturate((half)fog_tp.z);
+    col = lerp(col, (half3)_LocalGroundFogColor.rgb, gfw);
+#endif
+    return half4(col, half(0.0));
 }
