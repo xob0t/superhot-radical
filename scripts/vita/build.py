@@ -1,18 +1,24 @@
 """Builds SUPERHOT for the PS Vita (`SPHT00001`) via Radical's dn2cpp pipeline.
 
-Matches the release shader policy of xob0t/rubinite-radical and xob0t/mrb-radical:
+Matches the release shader and LiveArea policy of xob0t/rubinite-radical and xob0t/mrb-radical:
 - Release builds (`--release`, and the default when no shader mode is passed) export
   `app0:cg-jobs.bin` (`--first-launch-shaders`) so the PS Vita compiles shaders on first
   launch using `libshacccg.suprx`, resuming from checkpoints if interrupted. Release builds
-  refuse precompiled caches and test controls, and verify the resulting VPK.
+  refuse precompiled caches, `--no-livearea`, and test controls, and verify the resulting VPK.
 - Local development builds can pass `--precompile-shaders` (uses local PC `psp2cgc` when
   available, or Vita3K fallback, packing `app0:shader-cache.bin`) or `--vita-shader-cache DIR`
   for fast iteration without on-device first-launch compilation, or `--no-shaders` for
   on-demand runtime compilation.
+- When running the `vpk` stage (including default all-stage builds), this wrapper automatically
+  generates verified PS Vita LiveArea art in `work/livearea/` from `recovered/livearea.json`
+  (`tools/superhot_livearea.py`) and passes `--vita-livearea` unless `--no-livearea` or an
+  explicit `--vita-livearea` is given. Use `--export-livearea [DIR]` to generate LiveArea art
+  without building.
 
 Usage:
     python -I scripts/vita/build.py [--release] [--game <SUPERHOT folder>] [stages ...] [build.py options ...]
-    python -I scripts/vita/build.py --precompile-shaders [--vita-test-controls] [stages ...] [build.py options ...]
+    python -I scripts/vita/build.py --export-livearea [DIR]
+    python -I scripts/vita/build.py --precompile-shaders [--no-livearea] [--vita-test-controls] [stages ...] [build.py options ...]
 """
 
 import os
@@ -30,6 +36,7 @@ RESERVED = ("pack", "work", "arch", "backend")
 DEFAULT_VITA_OPT = "-O2"
 SCHEMAS = ("2020.3.24f1", "2020.3.22f1")
 VPK = port.WORK / "recovered-build" / "armv7-dn2cpp" / "vpk" / "radical_vita_game.vpk"
+LIVEAREA_DIR = port.WORK / "livearea"
 KNOWN_STAGES = ("tools", "recover", "repair", "link", "il2cpp", "package", "vpk")
 _VALUE_OPTS = frozenset({
     "--arch", "--config", "--backend", "--game", "--dn2cpp", "--dotnet", "--preserve-list",
@@ -105,6 +112,54 @@ def needs_package_or_vpk(args):
 def runs_vpk(args):
     stages = _stages_in(args)
     return (not stages) or ("vpk" in stages)
+
+
+def parse_livearea_args(args):
+    """Strips LiveArea wrapper flags (`--no-livearea`, `--export-livearea [DIR]`) from `args`."""
+    forwarded = []
+    no_livearea = False
+    export_livearea = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            forwarded.extend(args[i:])
+            break
+        if a == "--no-livearea":
+            no_livearea = True
+            i += 1
+        elif a == "--export-livearea":
+            if i + 1 < len(args) and not args[i + 1].startswith("-") and args[i + 1] not in KNOWN_STAGES:
+                export_livearea = args[i + 1]
+                i += 2
+            else:
+                export_livearea = ""
+                i += 1
+        elif a.startswith("--export-livearea="):
+            export_livearea = a.split("=", 1)[1]
+            i += 1
+        else:
+            forwarded.append(a)
+            i += 1
+    return forwarded, no_livearea, export_livearea
+
+
+def want_livearea(args, *, no_livearea=False):
+    """Whether this invocation should auto-generate and inject PS Vita LiveArea art."""
+    if no_livearea or _has_opt(args, "no-livearea") or _has_opt(args, "vita-livearea"):
+        return False
+    return runs_vpk(args)
+
+
+def export_livearea(engine, out_dir=LIVEAREA_DIR, *, force=False):
+    """Generates verified PS Vita LiveArea art in `out_dir` from `recovered/livearea.json`."""
+    for p in (str(Path(engine) / "tools" / "web-builder"), str(REPO / "tools")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import superhot_livearea  # noqa: E402
+    superhot_livearea._set_idle_priority()
+    superhot_livearea.build_livearea(out_dir=Path(out_dir), force=force)
+    return Path(out_dir)
 
 
 def shader_mode(args, *, release=False):
@@ -197,18 +252,25 @@ def ensure_schemas(engine, schemas_dir):
     return schemas
 
 
-def build_command(engine, game, args, *, schemas=None, release=False):
+def build_command(engine, game, args, *, schemas=None, release=False, livearea=None):
     """Constructs the Radical tools/recovered/build.py invocation for a PS Vita build."""
     bad = reserved(args)
     if bad:
         raise ValueError(f"{', '.join(bad)}: owned by scripts/vita/build.py (recovered/, work/, armv7, dn2cpp)")
+    has_no_livearea = _has_opt(args, "no-livearea")
+    if has_no_livearea and _has_opt(args, "vita-livearea"):
+        raise ValueError("--no-livearea conflicts with --vita-livearea.")
+    if release and has_no_livearea:
+        raise ValueError("Release builds require PS Vita LiveArea art; remove --no-livearea.")
     mode = shader_mode(args, release=release)
-    forwarded = _strip_flag(_strip_flag(args, "release"), "no-shaders")
+    forwarded = _strip_flag(_strip_flag(_strip_flag(args, "release"), "no-shaders"), "no-livearea")
     extra = []
     if not _has_opt(forwarded, "game"):
         extra += ["--game", str(game)]
     if not _has_opt(forwarded, "vita-opt"):
         extra.append(f"--vita-opt={DEFAULT_VITA_OPT}")
+    if livearea is not None and runs_vpk(forwarded) and not _has_opt(forwarded, "vita-livearea"):
+        extra += ["--vita-livearea", str(livearea)]
     if needs_package_or_vpk(forwarded):
         if mode == "first-launch" and not _has_opt(forwarded, "first-launch-shaders"):
             extra.append("--first-launch-shaders")
@@ -235,28 +297,59 @@ def main(argv=None):
     if raw_args and raw_args[0] in ("-h", "--help"):
         print(__doc__.strip())
         return 0
-    release = _has_opt(raw_args, "release")
+    args, no_livearea, export_la = parse_livearea_args(raw_args)
+    release = _has_opt(args, "release")
+    if no_livearea and _has_opt(args, "vita-livearea"):
+        sys.exit("--no-livearea conflicts with --vita-livearea.")
+    if release and no_livearea:
+        sys.exit("Release builds require PS Vita LiveArea art; remove --no-livearea.")
+    locator = port.locate()
+
+    exported_la_dir = None
+    if export_la is not None:
+        la_engine = locator.radical(needs=("port_helpers", "web_builder"), exe=False)
+        target_dir = Path(export_la).resolve() if export_la else LIVEAREA_DIR
+        try:
+            exported_la_dir = export_livearea(la_engine, out_dir=target_dir)
+        except (ValueError, RuntimeError, OSError) as err:
+            sys.exit(f"livearea: {err}")
+        print(f"exported LiveArea art: {exported_la_dir}")
+        if not args:
+            return 0
+
     try:
-        mode = shader_mode(raw_args, release=release)
+        mode = shader_mode(args, release=release)
     except ValueError as err:
         sys.exit(str(err))
-    locator = port.locate()
-    engine = locator.radical(needs=("pipeline", "port_helpers", "vita_target"), exe=False)
-    game_opt = _opt_value(raw_args, "game")
+    do_livearea = want_livearea(args, no_livearea=no_livearea)
+    needs = ["pipeline", "port_helpers", "vita_target"]
+    if do_livearea or _has_opt(args, "vita-livearea"):
+        needs.append("web_builder")
+    engine = locator.radical(needs=tuple(needs), exe=False)
+    game_opt = _opt_value(args, "game")
     game = Path(game_opt) if game_opt else port.installed_game(locator)
-    schemas_opt = _opt_value(raw_args, "schemas")
+    schemas_opt = _opt_value(args, "schemas")
     schemas = Path(schemas_opt) if schemas_opt else port.SCHEMAS
-    if needs_package_or_vpk(raw_args) and mode in ("first-launch", "precompile"):
+    if needs_package_or_vpk(args) and mode in ("first-launch", "precompile"):
         ensure_schemas(engine, schemas)
+    la_dir = None
+    if do_livearea:
+        if exported_la_dir is not None:
+            la_dir = exported_la_dir
+        else:
+            try:
+                la_dir = export_livearea(engine, out_dir=LIVEAREA_DIR)
+            except (ValueError, RuntimeError, OSError) as err:
+                sys.exit(f"livearea: {err}")
     try:
-        cmd = build_command(engine, game, raw_args, schemas=schemas, release=release)
+        cmd = build_command(engine, game, args, schemas=schemas, release=release, livearea=la_dir)
     except ValueError as err:
         sys.exit(str(err))
     env = dict(os.environ, MONO_CECIL=str(port.cecil()), RADICAL_ROOT=str(engine))
     rc = subprocess.run(cmd, env=env).returncode
     if rc != 0:
         return rc
-    if release and runs_vpk(raw_args):
+    if release and runs_vpk(args):
         try:
             jobs_size = verify_release_vpk(VPK)
         except ValueError as err:
