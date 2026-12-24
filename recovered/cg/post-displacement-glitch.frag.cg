@@ -21,6 +21,6 @@ half4 main(float2 uv : TEXCOORD0) : COLOR {
         return orig;
     half4 disp = (half4)tex2D(_DisplacementMap, uv);
     float2 off = (float2(disp.r, disp.b) - float2(0.5, 0.5)) * _DisplacementPower;
-    half4 shifted = (half4)tex2D(_MainTex, uv + off);
+    half4 shifted = (half4)tex2D(_MainTex, saturate(uv + off));
     return lerp(orig, shifted, power);
 }

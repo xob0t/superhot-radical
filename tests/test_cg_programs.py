@@ -454,7 +454,7 @@ class CgProgramsTests(unittest.TestCase):
         self.assertEqual(trail_fs.count("tex2D("), 0)
 
         glitch_fs = (CG_DIR / "post-displacement-glitch.frag.cg").read_text(encoding="utf-8")
-        for sym in ("_DisplacementMap", "_DisplacementPower", "_Power"):
+        for sym in ("_DisplacementMap", "_DisplacementPower", "_Power", "saturate(uv + off)"):
             self.assertIn(sym, glitch_fs)
         red_fs = (CG_DIR / "post-red-effect.frag.cg").read_text(encoding="utf-8")
         self.assertIn("half(0.85)", red_fs)

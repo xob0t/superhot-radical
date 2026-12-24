@@ -101,13 +101,16 @@ namespace SHCompat
                 if (s_Entries[i].Renderer == entry.Renderer)
                 {
                     SpawnEntry old = s_Entries[i];
-                    if (old.ParentFx != null && old.ParentFx != entry.ParentFx && old.ParentFx.SpawnEffectsCount > 0)
-                        old.ParentFx.SpawnEffectsCount--;
+                    DecrementParent(old.ParentFx);
                     s_Entries[i] = entry;
+                    if (entry.ParentFx != null)
+                        entry.ParentFx.SpawnEffectsCount++;
                     return;
                 }
             }
             s_Entries.Add(entry);
+            if (entry.ParentFx != null)
+                entry.ParentFx.SpawnEffectsCount++;
         }
 
         static void DecrementParent(EnemySpawnEffect parent)
@@ -127,7 +130,6 @@ namespace SHCompat
 
             EnsureScene(SceneManager.GetActiveScene().handle);
 
-            int added = 0;
             BodyMeshCutter bmc = fx.GetComponent<BodyMeshCutter>();
             List<BodyPartMeshCutter> parts = bmc != null ? bmc.GetBodyPartMeshCutters() : null;
             if (parts != null && parts.Count > 0)
@@ -158,7 +160,6 @@ namespace SHCompat
                     };
                     BeginEntry(ref e);
                     AddOrReplaceEntry(e);
-                    added++;
                 }
             }
             else
@@ -166,8 +167,6 @@ namespace SHCompat
                 return TryStartChildrenSpawn(fx, reversed);
             }
 
-            if (added > 0)
-                fx.SpawnEffectsCount += added;
             return true;
         }
 
@@ -185,7 +184,6 @@ namespace SHCompat
             if (rends == null || rends.Length == 0)
                 return true;
 
-            int added = 0;
             for (int i = 0; i < rends.Length; i++)
             {
                 Renderer r = rends[i];
@@ -209,11 +207,8 @@ namespace SHCompat
                 };
                 BeginEntry(ref e);
                 AddOrReplaceEntry(e);
-                added++;
             }
 
-            if (added > 0)
-                fx.SpawnEffectsCount += added;
             return true;
         }
 
