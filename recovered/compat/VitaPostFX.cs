@@ -485,6 +485,7 @@ namespace SHCompat
 
         public static void OnAsciiMaterialInit()
         {
+            VitaScriptOpt.EnsureSceneUnloadedHook();
             if (!Enabled())
                 return;
             SHGUIFontAsset fa = AsciiText.ActiveFontAsset;
@@ -505,6 +506,177 @@ namespace SHCompat
                 : FilterMode.Point;
             if (fa.FontTexture.filterMode != want)
                 fa.FontTexture.filterMode = want;
+        }
+
+        // --- Runtime Material / RenderTexture / Texture leak cleanup ---
+
+        public static void DestroyRuntimeObject(UnityEngine.Object obj)
+        {
+            if (obj != null)
+                UnityEngine.Object.DestroyImmediate(obj);
+        }
+
+        public static void DestroyRuntimeRenderTexture(RenderTexture rt)
+        {
+            if (rt == null)
+                return;
+            if (RenderTexture.active == rt)
+                RenderTexture.active = null;
+            rt.Release();
+            UnityEngine.Object.DestroyImmediate(rt);
+        }
+
+        public static object TrackRuntimeMaterial(object listObj, Material mat)
+        {
+            if (mat == null)
+                return listObj;
+            List<Material> list = listObj as List<Material>;
+            if (list == null)
+                list = new List<Material>(4);
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (object.ReferenceEquals(list[i], mat))
+                    return list;
+            }
+            list.Add(mat);
+            return list;
+        }
+
+        public static void DestroyRuntimeMaterialList(object listObj)
+        {
+            List<Material> list = listObj as List<Material>;
+            if (list == null)
+                return;
+            for (int i = 0; i < list.Count; i++)
+            {
+                Material m = list[i];
+                if (m != null)
+                    UnityEngine.Object.DestroyImmediate(m);
+            }
+            list.Clear();
+        }
+
+        public static void ReleaseOldMenuTexture(GlobalShaderValueControl gsvc)
+        {
+            if (gsvc == null)
+                return;
+            RenderTexture old = gsvc.MenuTexture;
+            if (old == null)
+                return;
+            VitaDirectOverlay.ClearMenuTextureIfMatches(old);
+            if (object.ReferenceEquals(s_LastUITargetTex, old))
+                s_LastUITargetTex = null;
+            Camera uiCam = GetUICamera();
+            if (uiCam != null && object.ReferenceEquals(uiCam.targetTexture, old))
+                uiCam.targetTexture = null;
+            gsvc.MenuTexture = null;
+            DestroyRuntimeRenderTexture(old);
+        }
+
+        public static void OnGlobalShaderValueControlDestroy(GlobalShaderValueControl gsvc)
+        {
+            if (gsvc == null)
+                return;
+            bool isCurrentInstance = object.ReferenceEquals(GlobalShaderValueControl.Instance, gsvc);
+            RenderTexture menuTex = gsvc.MenuTexture;
+            if (menuTex != null)
+            {
+                VitaDirectOverlay.ClearMenuTextureIfMatches(menuTex);
+                if (object.ReferenceEquals(s_LastUITargetTex, menuTex))
+                    s_LastUITargetTex = null;
+                Camera uiCam = GetUICamera();
+                if (uiCam != null && object.ReferenceEquals(uiCam.targetTexture, menuTex))
+                    uiCam.targetTexture = null;
+                gsvc.MenuTexture = null;
+                DestroyRuntimeRenderTexture(menuTex);
+            }
+            RenderTexture monTex = gsvc.GlobalMonitorTexture;
+            if (monTex != null)
+            {
+                if (isCurrentInstance)
+                    Shader.SetGlobalTexture("_GlobalMonitorTexture", null);
+                gsvc.GlobalMonitorTexture = null;
+                DestroyRuntimeRenderTexture(monTex);
+            }
+            if (isCurrentInstance)
+                GlobalShaderValueControl.Instance = null;
+        }
+
+        internal static void OnSceneUnloaded(Scene unloadedScene)
+        {
+            VitaDirectOverlay.ClearSceneTextureRefs();
+            s_CachedSceneHandle = int.MinValue;
+            s_UISceneHandle = int.MinValue;
+            s_LastUICam = null;
+            s_TextCam = null;
+            s_TextCamSearched = false;
+            s_LastUITargetTex = null;
+            s_LastAsciiInst = null;
+            s_LastAsciiMat = null;
+            s_LastAsciiCoordsTex = null;
+            s_LastOverlayCheckMat = null;
+            s_LastClearedSHGUI = null;
+            s_DirectBBCamera = null;
+            s_DirectBBOverlay = null;
+            s_PrimaryVignetteBehaviour = null;
+            s_PrimarySubtitleBehaviour = null;
+            s_PrimaryGradCCBehaviour = null;
+            s_PrimaryPreGuiFadeBehaviour = null;
+            s_PrimaryPostGuiFadeBehaviour = null;
+            s_PrimaryBlitBehaviour = null;
+            s_SceneCanvases = null;
+            s_CanvasGraphics = null;
+            s_CanvasTexts = null;
+            s_CanvasChildCounts = null;
+            s_CachedTextManager = null;
+            s_CachedTextContainer = null;
+            s_CachedSub1Go = null;
+            s_CachedSub1Text = null;
+            s_CachedSub1Typo = null;
+            s_CachedSub1Rend = null;
+            s_CachedSub2Go = null;
+            s_CachedSub2Text = null;
+            s_CachedSub2Typo = null;
+            s_CachedSub2Rend = null;
+            s_CachedUptitleGo = null;
+            s_CachedUptitleText = null;
+            s_CachedUptitleTypo = null;
+            s_CachedUptitleRend = null;
+            s_CachedTexGo = null;
+            s_CachedTexText = null;
+            s_CachedTexTypo = null;
+            s_CachedTexRend = null;
+
+            for (int i = s_BlitSHGUIs.Count - 1; i >= 0; i--)
+            {
+                Behaviour b = s_BlitSHGUIs[i];
+                if (b == null || b.gameObject == null || b.gameObject.scene == unloadedScene)
+                    s_BlitSHGUIs.RemoveAt(i);
+            }
+            for (int i = s_VignetteEntries.Count - 1; i >= 0; i--)
+            {
+                Behaviour b = s_VignetteEntries[i].Comp;
+                if (b == null || b.gameObject == null || b.gameObject.scene == unloadedScene)
+                    s_VignetteEntries.RemoveAt(i);
+            }
+            for (int i = s_SubtitleEntries.Count - 1; i >= 0; i--)
+            {
+                Behaviour b = s_SubtitleEntries[i].Comp;
+                if (b == null || b.gameObject == null || b.gameObject.scene == unloadedScene)
+                    s_SubtitleEntries.RemoveAt(i);
+            }
+            for (int i = s_GradCCEntries.Count - 1; i >= 0; i--)
+            {
+                Behaviour b = s_GradCCEntries[i].Comp;
+                if (b == null || b.gameObject == null || b.gameObject.scene == unloadedScene)
+                    s_GradCCEntries.RemoveAt(i);
+            }
+            for (int i = s_FadeEntries.Count - 1; i >= 0; i--)
+            {
+                Behaviour b = s_FadeEntries[i].Comp;
+                if (b == null || b.gameObject == null || b.gameObject.scene == unloadedScene)
+                    s_FadeEntries.RemoveAt(i);
+            }
         }
 
         // --- On-demand ScreenCaptureToMonitorTexture ("MonitorCapture") ---
@@ -2059,6 +2231,7 @@ namespace SHCompat
 
         public static void OnLateUpdate()
         {
+            VitaScriptOpt.EnsureSceneUnloadedHook();
             if (!Enabled())
                 return;
 
@@ -3900,9 +4073,32 @@ namespace SHCompat
             return new Rect(0f, -guiY, 1f, uvScaleY);
         }
 
+        internal static void ClearSceneTextureRefs()
+        {
+            s_BoundMenuTex = null;
+            s_MenuImgEnabled = false;
+            if (s_MenuImage != null)
+            {
+                s_MenuImage.texture = null;
+                s_MenuImage.enabled = false;
+            }
+        }
+
+        internal static void ClearMenuTextureIfMatches(RenderTexture rt)
+        {
+            if (rt == null)
+                return;
+            bool match = object.ReferenceEquals(s_BoundMenuTex, rt);
+            if (!match && s_MenuImage != null && object.ReferenceEquals(s_MenuImage.texture, rt))
+                match = true;
+            if (match)
+                ClearSceneTextureRefs();
+        }
+
         void ExitDirectBB()
         {
             DisableBloomEffect();
+            ClearSceneTextureRefs();
             if (s_OverlayCanvas != null && s_OverlayCanvasEnabled)
             {
                 s_OverlayCanvasEnabled = false;

@@ -533,6 +533,45 @@ namespace SHCompat
             }
         }
 
+        static void ClearGlobalShaderCache()
+        {
+            s_LastGlobalCtrl = null;
+            s_LastGlobalSceneHandle = int.MinValue;
+            s_LastQer = null;
+            s_LastGammaComp = null;
+            s_LastAAComp = null;
+            s_LastCAComp = null;
+            s_LastLocalFogTex = null;
+            s_LastT0 = null;
+            s_LastT1 = null;
+            s_LastT2 = null;
+            s_LastT3 = null;
+            s_LastT4 = null;
+            s_LastT5 = null;
+            s_LastT6 = null;
+            s_LastT7 = null;
+            s_LastT8 = null;
+            s_LastT9 = null;
+            s_LastT10 = null;
+            s_LastT11 = null;
+            s_LastT12 = null;
+            s_LastT13 = null;
+        }
+
+        static void ReleaseFoldedWeaponMeshes()
+        {
+            s_FoldWeaponSceneHandle = int.MinValue;
+            if (s_FoldedWeaponMeshes.Count == 0)
+                return;
+            foreach (var kv in s_FoldedWeaponMeshes)
+            {
+                if (kv.Value.Folded != null)
+                    UnityEngine.Object.DestroyImmediate(kv.Value.Folded);
+            }
+            s_FoldedWeaponMeshes.Clear();
+            s_StaleFoldedWeaponIds.Clear();
+        }
+
         static void OnSceneUnloaded(Scene unloadedScene)
         {
             PruneActiveFixedPiotrs(unloadedScene, true);
@@ -549,9 +588,12 @@ namespace SHCompat
             s_PiotrStaggeredIds.Clear();
             s_MeshMimicCache.Clear();
             s_LastMeshMimicMgr = null;
+            ClearGlobalShaderCache();
+            ReleaseFoldedWeaponMeshes();
             VitaPlayback.ClearTrackedRegistries(unloadedScene);
             VitaSpawnEffect.ClearForUnloadedScene(unloadedScene);
             VitaPostFX.ReleaseAsciiGamePingPongRT();
+            VitaPostFX.OnSceneUnloaded(unloadedScene);
         }
 
         public static void EnsurePiotrFlushDriver(Component replays)
