@@ -362,6 +362,8 @@ static class VitaPostFX
 
         var classifyRef = VitaIl.StaticRef(compatType, module.TypeSystem.Int32, "ClassifyCustomShader", shaderType);
 
+        var notifyCustomEffectRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "NotifyCustomEffectRegistered");
+
         var registerBlitRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "RegisterBlitSHGUI", behaviourType);
 
         var registerVigRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "RegisterVignetteEffect", behaviourType, textureType, textureType, module.TypeSystem.Single);
@@ -408,6 +410,7 @@ static class VitaPostFX
             Instruction check4 = il.Create(OpCodes.Ldarg_0);
             Instruction check6 = il.Create(OpCodes.Ldarg_0);
             Instruction check7 = il.Create(OpCodes.Ldarg_0);
+            Instruction checkOther = il.Create(OpCodes.Call, notifyCustomEffectRef);
 
             il.Emit(OpCodes.Call, enabledRef);
             il.Emit(OpCodes.Brfalse, done);
@@ -495,11 +498,11 @@ static class VitaPostFX
             il.Emit(OpCodes.Call, registerVigRef);
             il.Emit(OpCodes.Ret);
 
-            // if (__vitaKind == 7) { __vitaColorA = _Color; RegisterFadeEffect(this, power, color); }
+            // if (__vitaKind == 7) { __vitaColorA = _Color; RegisterFadeEffect(this, power, color); return; }
             il.Append(check7);
             il.Emit(OpCodes.Ldfld, vitaKindField);
             il.Emit(OpCodes.Ldc_I4_7);
-            il.Emit(OpCodes.Bne_Un, done);
+            il.Emit(OpCodes.Bne_Un, checkOther);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldstr, "_Color");
@@ -510,6 +513,11 @@ static class VitaPostFX
             il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, powerPropField); il.Emit(OpCodes.Call, floatValHelper);
             il.Emit(OpCodes.Ldarg_0); il.Emit(OpCodes.Ldfld, vitaColorA); il.Emit(OpCodes.Call, colorValHelper);
             il.Emit(OpCodes.Call, registerFadeRef);
+            il.Emit(OpCodes.Ret);
+
+            // __vitaKind == 0 (or 5 = Gamma): bump DirectBB registry version immediately so
+            // dynamically added custom effects are detected without waiting up to 180 frames.
+            il.Append(checkOther);
             il.Append(done);
         }
         cmos.Methods.Add(vitaInit);

@@ -96,6 +96,11 @@ namespace SHCompat
             "MaterialSwitchEffect",
             "HideInPhotoMode",
             "GlassBreaker",
+            "TunnelPart",
+            "TunnelCreator",
+            "SpawnerDoorController",
+            "SculptureDisappearEffect",
+            "SetObjectPosition",
         };
 
         static readonly string[] s_AllowedOpaqueShaderPrefixes =

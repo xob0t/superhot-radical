@@ -4393,18 +4393,19 @@ static class VitaScriptOpt
         MethodDefinition monUpdate = VitaIl.Method(monCtrl, "Update", 0);
         FieldDefinition fMonPlayed = VitaIl.Field(monCtrl, "HasPlayedSoundAlready");
         FieldDefinition fMonNext = VitaIl.Field(monCtrl, "updateNextFrame");
-        if (monCtrl == null || monUpdate == null || fMonPlayed == null || fMonNext == null)
+        FieldDefinition fMonDelay = VitaIl.Field(monCtrl, "Delay");
+        if (monCtrl == null || monUpdate == null || fMonPlayed == null || fMonNext == null || fMonDelay == null)
         {
             errors.Add("VitaScriptOpt: missing MonitorScreenController.Update() or state fields");
         }
         else if (!VitaIl.HasCallTo(monUpdate, ScriptOptCompatType, "ShouldSkipMonitorScreenUpdate"))
         {
-            var skipMonRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipMonitorScreenUpdate", module.TypeSystem.Boolean, module.TypeSystem.Boolean);
+            var skipMonRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "ShouldSkipMonitorScreenUpdate", module.TypeSystem.Boolean, module.TypeSystem.Boolean, module.TypeSystem.Single);
 
             Repairs.Cleanup.LongBranches(monUpdate.Body);
             ILProcessor il = monUpdate.Body.GetILProcessor();
             Instruction first = monUpdate.Body.Instructions[0];
-            VitaIl.EmitThisFields(il, first, fMonPlayed, fMonNext);
+            VitaIl.EmitThisFields(il, first, fMonPlayed, fMonNext, fMonDelay);
             VitaIl.EmitBefore(il, first,
                 il.Create(OpCodes.Call, skipMonRef), il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
             changed.Add(monUpdate);
