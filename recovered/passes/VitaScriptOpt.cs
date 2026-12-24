@@ -108,6 +108,7 @@ static class VitaScriptOpt
             sites += VitaPlayback.Patch(module, FindOrMakeCompatType(module, "VitaPlayback"), changed, log, errors);
             sites += VitaTextWarmup.Patch(module, FindOrMakeCompatType(module, "VitaTextWarmup"), changed, log, errors);
             sites += VitaTextBounds.Patch(module, FindOrMakeCompatType(module, "VitaTextBounds"), changed, log, errors);
+            sites += VitaMenuCompat.Patch(module, FindOrMakeCompatType(module, "VitaMenuCompat"), changed, log, errors);
             sites += PatchFinalIKAndPoser(module, scriptOptType, changed, log, errors);
             sites += PatchCameraEffectsManager(module, coreRef, changed, log, errors);
             sites += PatchGunPickup(module, changed, log, errors);
