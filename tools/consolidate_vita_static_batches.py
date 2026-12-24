@@ -128,6 +128,7 @@ ALLOWED_OPAQUE_SHADER_PREFIXES = (
     "XULM/Emissive",
     "XULM/Generic Crystal",
     "XULM/Self illumin",
+    "SUPERHOT/Phong",
     "Standard",
     "Legacy Shaders/Diffuse",
     "Diffuse",

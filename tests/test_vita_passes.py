@@ -921,7 +921,8 @@ class VitaPackAndPassTests(unittest.TestCase):
         opt_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
         opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
 
-        # 1. Generic micro-amplitude ObjectSinner static batching + UnregisterObjectSinner.
+        # 1. Generic micro-amplitude ObjectSinner, decorative ObjectRotator swarm, and decorative
+        #    ObjectSinner parent/swarm static batching + UnregisterObjectSinner/UnregisterObjectRotator.
         self.assertIn("IsMicroDecorativeObjectSinner", batch_src)
         self.assertIn("MaxMicroSinnerMove = 0.02f", batch_src)
         self.assertIn("MaxMicroSinnerRot = 1e-4f", batch_src)
@@ -933,14 +934,29 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("os.moveX", pred)
         self.assertIn("os.moveY", pred)
         self.assertIn("os.moveZ", pred)
+        rot_pred = batch_src.split("static bool IsDecorativeObjectRotator(", 1)[1].split("\n        }", 1)[0]
+        self.assertIn("rot.unscaledTime || rot.overridedTarget != null", rot_pred)
+        self.assertIn("rot.randomizeX || rot.randomizeY || rot.randomizeZ", rot_pred)
+        classify = batch_src.split("static bool ClassifyHierarchy(", 1)[1].split("\n        static void IncrementTransformCount(", 1)[0]
+        self.assertIn("!sinner.AnimateOnStart || sinner.unscaledTime", classify)
+        self.assertIn("if (c is Camera)", classify)
+        self.assertIn("if (curHasMicroSinner && curHasCollider)", classify)
+        self.assertIn("if (hasMicroObjectSinner && leafHasCollider)", classify)
+        self.assertIn("!hasHideInDisconnect && !anyCollider && leafRotators.Count == 1", classify)
+        self.assertIn("firstRotatorDepth > maxSinnerDepth", classify)
+        self.assertIn("CandidateKind.SinnerUnderRotator", classify)
+        self.assertIn("CandidateKind.SinnerSwarm", classify)
         self.assertIn('"Camera"', batch_src)
-        self.assertIn("if (curHasMicroSinner && curHasCollider)", batch_src)
-        self.assertIn("if (hasMicroObjectSinner && leafHasCollider)", batch_src)
+        self.assertIn('"SUPERHOT/Phong"', batch_src)
+        self.assertIn("rendererRotators", batch_src)
+        self.assertIn("absorbedRotators", batch_src)
         self.assertIn("rendererSinners", batch_src)
         self.assertIn("absorbedSinners", batch_src)
         self.assertIn("anyLiveRenderer", batch_src)
+        self.assertIn("VitaScriptOpt.UnregisterObjectRotator(rot);", batch_src)
         self.assertIn("VitaScriptOpt.UnregisterObjectSinner(sinner);", batch_src)
         self.assertIn("public static void UnregisterObjectSinner(ObjectSinner os)", opt_src)
+        self.assertIn("public static void UnregisterObjectRotator(ObjectRotator comp)", opt_src)
 
         # 2. HDRChainReaction & AnimHDRPhase must never be disabled by debris/ragdoll freeze/prune,
         #    and FreezeRagdollEntry must arm BodyMeshCutter.EnableBodyMeshCutting() BEFORE freezing.
