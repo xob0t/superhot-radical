@@ -131,3 +131,56 @@ class ReplayTests(unittest.TestCase):
             shot(810, 560, size=(800, 450))
             with self.assertRaisesRegex(ValueError, "960x544"):
                 replay.check_body(render)
+
+    def test_hands_and_loops_checks_weapon_hand_tend_and_loop2(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("requires Pillow")
+
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(StringIO()):
+            render = Path(temp)
+
+            def make_shot(frame, wpn=True, hand=False, ul_glitch=False, stray_red=False):
+                image = Image.new("RGB", (960, 544), "white")
+                if wpn:
+                    image.paste((10, 10, 10), (580, 380, 680, 480))  # 10,000 dark pixels
+                if hand:
+                    image.paste((10, 10, 10), (420, 320, 540, 440))  # 14,400 dark pixels
+                if ul_glitch:
+                    image.paste((5, 5, 5), (20, 20, 80, 80))  # 3,600 dark pixels in upper-left
+                if stray_red:
+                    image.paste((180, 30, 30), (100, 200, 130, 230))  # 900 stray red pixels
+                image.save(render / f"shot-{frame}-backbuffer.png")
+
+            for f in replay.SHOTS:
+                make_shot(f, wpn=(f not in (replay.THROW_HAND, replay.LOOP1_END)), hand=(f == replay.THROW_HAND))
+            replay.check_hands_and_loops(render)
+
+            # Missing held weapon in Loop #2 fails.
+            make_shot(replay.LOOP2_CLEAN, wpn=False)
+            with self.assertRaisesRegex(ValueError, "held weapon missing"):
+                replay.check_hands_and_loops(render)
+            make_shot(replay.LOOP2_CLEAN, wpn=True)
+
+            # Stray floating red shards at Loop #2 fail.
+            make_shot(replay.LOOP2_CLEAN, wpn=True, stray_red=True)
+            with self.assertRaisesRegex(ValueError, "stray floating red shards"):
+                replay.check_hands_and_loops(render)
+            make_shot(replay.LOOP2_CLEAN, wpn=True)
+
+            # Missing throwing hand fails.
+            make_shot(replay.THROW_HAND, wpn=False, hand=False)
+            with self.assertRaisesRegex(ValueError, "throwing hand missing"):
+                replay.check_hands_and_loops(render)
+
+            # Left-side stretched glitch on throwing hand fails.
+            make_shot(replay.THROW_HAND, wpn=False, hand=True, ul_glitch=True)
+            with self.assertRaisesRegex(ValueError, "stretched hand glitch"):
+                replay.check_hands_and_loops(render)
+            make_shot(replay.THROW_HAND, wpn=False, hand=True)
+
+            # Giant black triangle at Loop #1 T_end fails.
+            make_shot(replay.LOOP1_END, wpn=False, ul_glitch=True)
+            with self.assertRaisesRegex(ValueError, "giant black triangle"):
+                replay.check_hands_and_loops(render)
