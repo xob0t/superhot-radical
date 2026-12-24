@@ -565,6 +565,11 @@ namespace SHCompat
             return Math.Abs(g - 1.0f) > 0.005f;
         }
 
+        public static void NotifyCustomEffectRegistered()
+        {
+            s_DirectBBRegistryVersion++;
+        }
+
         public static void RegisterBlitSHGUI(Behaviour component)
         {
             if (component == null)
@@ -1555,6 +1560,8 @@ namespace SHCompat
                     {
                         ascii.enabled = true;
                         s_VitaDisabledAsciiText = false;
+                        s_HasCachedAsciiEnabled = true;
+                        s_CachedAsciiEnabled = true;
                     }
                 }
                 // Return true so SHGUI.Print() shifts mDirtyFlags >>= 1 and skips its full 1,536-cell loop.
@@ -1625,6 +1632,8 @@ namespace SHCompat
             {
                 ascii.enabled = true;
                 s_VitaDisabledAsciiText = false;
+                s_HasCachedAsciiEnabled = true;
+                s_CachedAsciiEnabled = true;
             }
             return false;
         }
@@ -1932,6 +1941,13 @@ namespace SHCompat
                 return false;
             if (s_CachedSceneIsMenu)
                 return false;
+            CameraManager cm = CameraManager.Instance;
+            if (cm != null && cm.BlacknessCamera != null && cm.BlacknessCamera.enabled)
+            {
+                if (s_DiagEnabled)
+                    blockReason = "blacknessCamera";
+                return false;
+            }
             if (CyberspaceFlowControl.IsInAsciiOverlay || s_LastAsciiOverlay)
             {
                 if (s_DiagEnabled)
@@ -2232,7 +2248,9 @@ namespace SHCompat
         static void CheckStuckKaszetaFailsafe(bool hasAnyUI)
         {
             if (s_CachedSceneIsMenu ||
-                string.Equals(s_CachedSceneName, "_SEGWAYSTUB", StringComparison.OrdinalIgnoreCase))
+                string.Equals(s_CachedSceneName, "_SEGWAYSTUB", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(s_CachedSceneName, "Attract", StringComparison.OrdinalIgnoreCase) ||
+                CyberspaceFlowControl.IsInAsciiOverlay)
             {
                 s_KaszetaStuckStartTime = -1f;
                 return;
@@ -2870,8 +2888,8 @@ namespace SHCompat
         bool m_HasSavedAllowHDR;
         bool m_SavedAllowHDR;
         bool m_AllowHDRCleared;
-        bool m_HasSavedBgColor;
-        Color m_SavedBgColor;
+        bool m_HasSavedBgAlpha;
+        float m_SavedBgAlpha;
         bool m_ActiveThisFrame;
         bool m_OverlayAnyVisible;
         int m_LastComponentCount = -1;
@@ -2901,7 +2919,7 @@ namespace SHCompat
                 m_Camera = cam;
                 m_HasSavedAllowHDR = false;
                 m_AllowHDRCleared = false;
-                m_HasSavedBgColor = false;
+                m_HasSavedBgAlpha = false;
                 m_LastComponentCount = -1;
                 m_LastRegistryVersion = -1;
                 m_LastRefreshFrame = -1000;
@@ -3141,12 +3159,12 @@ namespace SHCompat
                     }
                     if (m_Camera.clearFlags == CameraClearFlags.SolidColor && m_Camera.backgroundColor.a > 0.001f)
                     {
-                        if (!m_HasSavedBgColor)
-                        {
-                            m_SavedBgColor = m_Camera.backgroundColor;
-                            m_HasSavedBgColor = true;
-                        }
                         Color bg = m_Camera.backgroundColor;
+                        if (!m_HasSavedBgAlpha)
+                        {
+                            m_SavedBgAlpha = bg.a;
+                            m_HasSavedBgAlpha = true;
+                        }
                         bg.a = 0f;
                         m_Camera.backgroundColor = bg;
                     }
@@ -3499,10 +3517,12 @@ namespace SHCompat
         {
             if (m_Camera != null && m_HasSavedAllowHDR && m_Camera.allowHDR != m_SavedAllowHDR)
                 m_Camera.allowHDR = m_SavedAllowHDR;
-            if (m_Camera != null && m_HasSavedBgColor)
+            if (m_Camera != null && m_HasSavedBgAlpha)
             {
-                m_Camera.backgroundColor = m_SavedBgColor;
-                m_HasSavedBgColor = false;
+                Color bg = m_Camera.backgroundColor;
+                bg.a = m_SavedBgAlpha;
+                m_Camera.backgroundColor = bg;
+                m_HasSavedBgAlpha = false;
             }
 
             Behaviour vig = VitaPostFX.GetVignetteBehaviour();
@@ -4094,6 +4114,8 @@ namespace SHCompat
                 float tb = (m_TerminalBloom != null && m_TerminalBloom.bloomIntensity > 0.01f)
                     ? m_TerminalBloom.bloomIntensity
                     : 0.35f;
+                if (m_TerminalRedBloom != null && m_TerminalRedBloom.bloomIntensity > 0.01f)
+                    tb += m_TerminalRedBloom.bloomIntensity * 0.50f;
                 return Mathf.Clamp(tb * 0.80f, 0.15f, 0.65f);
             }
 
@@ -4104,6 +4126,13 @@ namespace SHCompat
                 intensity += m_PunchBloom.bloomIntensity * 0.75f;
             if (m_HotswitchBloom != null && VitaPostFX.IsHotswitchBloomActive())
                 intensity += m_HotswitchBloom.bloomIntensity * Mathf.Clamp01(m_HotswitchBloom.power) * 0.65f;
+            if (VitaPostFX.HasAnyUIForDirectBB())
+            {
+                if (m_TerminalBloom != null && m_TerminalBloom.bloomIntensity > 0.001f)
+                    intensity += m_TerminalBloom.bloomIntensity * 0.50f;
+                if (m_TerminalRedBloom != null && m_TerminalRedBloom.bloomIntensity > 0.001f)
+                    intensity += m_TerminalRedBloom.bloomIntensity * 0.50f;
+            }
             return Mathf.Clamp(intensity, 0.0f, 2.0f);
         }
 

@@ -3913,9 +3913,9 @@ namespace SHCompat
         }
 
         // --- 6. MonitorScreenController one-shot completion skip on Vita ---
-        public static bool ShouldSkipMonitorScreenUpdate(bool hasPlayedSound, bool updateNextFrame)
+        public static bool ShouldSkipMonitorScreenUpdate(bool hasPlayedSound, bool updateNextFrame, float delay)
         {
-            return VitaPostFX.Enabled() && hasPlayedSound && !updateNextFrame;
+            return VitaPostFX.Enabled() && hasPlayedSound && !updateNextFrame && delay < 0f;
         }
 
         // --- 7. AudioManager.Update pitch-loop change deduplication ---
