@@ -549,7 +549,7 @@ python -I tools/check_scenes.py --check work/scenes-<id> --scenes 11 15 18
 ```
 
 Use the same selection when checking a saved run. Each process must complete
-605 frames, keep the requested scene active, produce two 960 ? 544 readbacks
+605 frames, keep the requested scene active, produce two 960 × 544 readbacks
 and finish without managed exceptions or throwing callbacks. The checker reports
 stub counts and flat images separately. A scene can wait for state from an
 earlier level. In private Unity 2020 comparisons, indices 7, 13, 16, 23, 24, 26,
@@ -565,7 +565,7 @@ when Unity reproduces it.
 
 If you have matching private Unity backbuffer captures, put them under
 `work/scene-reference/<index>/original-395.png` and `original-599.png`.
-Use the same 960 ? 544 resolution, empty profile, scene request on frame 120,
+Use the same 960 × 544 resolution, empty profile, scene request on frame 120,
 120 Hz clock and frame numbering as the Radical capture. Keep both sets of
 images under ignored `work/`. A change in the real-time clock used by a tween
 can shift a full-screen overlay even when the simulation times agree.
@@ -698,5 +698,6 @@ does not establish compatibility for arbitrary managed objects.
 
 ## Remaining checks
 
-1. Compare uninterrupted second-level play and third-level progression against Unity. The original materials and skybox now render on the integration build. Shading and character poses still differ from Unity. [Per-camera callbacks](https://github.com/xob0t/radical/pull/770) fixed the lingering bright effect in the matched frame. The [paired geometry check](rendering.md#windows-geometry-check) documents the earlier investigation.
-2. Exercise the later interactive scripts in context. The [library tests](#offline-json-and-lua) cover the two runtimes in isolation. Closing a raw Lua state after opening all libraries hit an assertion in both the original and repaired libraries in a separate test.
+1. Extend automated story-route coverage beyond level four (`CezarySurrenderOrDie_Van_P`, reached by `check_third.py --advance`) through a full uninterrupted campaign playthrough.
+2. Exercise the later interactive piOS Lua mini-apps in context (`wireworld` and terminal navigation pass with zero managed exceptions; closing a raw Lua state after opening all libraries still hits an assertion in both the original and repaired libraries in isolation).
+3. See [README.md](../README.md#ps-vita-hardware-benchmark) for PS Vita hardware benchmarks, replay regression (`tools/check_vita_replay.py`), combat pacing (`tools/check_vita_pacing.py`), and CPU-headroom validation (`scripts/vita/check_perf.py`).

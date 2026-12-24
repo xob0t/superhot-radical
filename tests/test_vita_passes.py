@@ -676,7 +676,6 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: raised player_death priority (128 -> 10) in PlayerActions.Kill()",
             "VitaScriptOpt: wired Bullet audio dedup, priority & Vita concurrent hum cap across 4 methods",
             "VitaScriptOpt: wired Vita weapon submesh-1 fold in RendererWrapper.Init()",
-            "VitaScriptOpt: wired VitaEnemyProxy replay-safe RendererWrapper & damage fallback hooks",
             "VitaScriptOpt: removed Time.deltaTime < 0.1f startTime skip in 3 AudioFade* Update() methods",
             "VitaScriptOpt: capped BreakGlass shards in SetupShatteredInstance()",
             "VitaScriptOpt: capped PlaySoundOnCollision attachment in BreakGlassAfter.RadiusBasedScatter()",
@@ -757,10 +756,9 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("PruneGunShatterHierarchy(root)", shat_src)
         self.assertIn("PatchWave7AudioAndShatter", opt_pass)
 
-    def test_wave8_audio_tuning_enemy_proxy_and_weapon_fold_invariants(self):
+    def test_wave8_audio_tuning_and_weapon_fold_invariants(self):
         opt_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
         opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
-        proxy_src = (REPO / "recovered" / "compat" / "VitaEnemyProxy.cs").read_text(encoding="utf-8")
         pfx_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
 
         # 1. Bullet audio dedup & global concurrent hum cap (<= 4 on Vita, 0 duplicate same-frame Play).
@@ -789,25 +787,9 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertNotIn(".Pause()", tick_amb)
         self.assertIn("src.Stop();", tick_amb)
 
-        # 3. Intact-enemy single-SkinnedMeshRenderer proxy (11 -> 1 draw) disabled by default on
-        #    Vita (preserves Radical's rigid single-bone fast path) with opt-in env override and
-        #    replay-safe RendererWrapper.enabled/isVisible + instant fallback on damage/material changes.
-        self.assertIn("public static class VitaEnemyProxy", proxy_src)
-        self.assertIn("static bool s_Enabled = false;", proxy_src)
-        self.assertIn('"SUPERHOT_VITA_ENEMY_PROXY"', proxy_src)
-        self.assertIn('"RADICAL_SUPERHOT_VITA_ENEMY_PROXY"', proxy_src)
-        self.assertIn("MAIN RedCrystalNuEnemyMaterial", proxy_src)
-        self.assertIn("IsCoveredEnabled", proxy_src)
-        self.assertIn("IsCoveredVisible", proxy_src)
-        self.assertIn("DeactivateForWrapper", proxy_src)
-        self.assertIn("DeactivateForWrapperPermanent", proxy_src)
-        self.assertIn("DeactivateAll", proxy_src)
-        self.assertIn("OnWrapperMaterialDirty", proxy_src)
-        self.assertIn("DeactivateBody", proxy_src)
-        self.assertIn("PatchWave8EnemyProxyAndWeaponFold", opt_pass)
-        self.assertIn("VitaEnemyProxy.UpdateBody", opt_src)
-        pb_src = (REPO / "recovered" / "compat" / "VitaPlayback.cs").read_text(encoding="utf-8")
-        self.assertIn("VitaEnemyProxy.DeactivateAll();", pb_src)
+        # 3. Dead VitaEnemyProxy (proven slower on real Vita in #87) stays pruned.
+        self.assertFalse((REPO / "recovered" / "compat" / "VitaEnemyProxy.cs").exists())
+        self.assertIn("PatchWave8WeaponFold", opt_pass)
 
         # 4. Weapon submesh-1 barrel-bore fold (shotgun_woHands, shotgun_new_new, karabin_001).
         self.assertIn("TryFoldWeaponSubmesh", opt_src)
@@ -989,9 +971,9 @@ class VitaPackAndPassTests(unittest.TestCase):
 
         # 4. Extended SplineTrailRenderer.LateUpdate null guard (mesh, vertices, advancedParameters).
         nre_guard = opt_pass.split("// 18a. SplineTrailRenderer.LateUpdate()", 1)[1].split("// 18b. TirAlleyFlowControl", 1)[0]
-        self.assertIn('f.Name == "mesh"', nre_guard)
-        self.assertIn('f.Name == "vertices"', nre_guard)
-        self.assertIn('f.Name == "advancedParameters"', nre_guard)
+        self.assertIn('VitaIl.Field(splineTrail, "mesh")', nre_guard)
+        self.assertIn('VitaIl.Field(splineTrail, "vertices")', nre_guard)
+        self.assertIn('VitaIl.Field(splineTrail, "advancedParameters")', nre_guard)
 
     def test_vita_menu_videos_and_pc_settings_invariants(self):
         menu_compat = (REPO / "recovered" / "compat" / "VitaMenuCompat.cs").read_text(encoding="utf-8")
@@ -999,7 +981,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
 
         # 1. Wired from VitaScriptOpt.Run on Assembly-CSharp.
-        self.assertIn('VitaMenuCompat.Patch(module, FindOrMakeCompatType(module, "VitaMenuCompat")', opt_pass)
+        self.assertIn('VitaMenuCompat.Patch(module, VitaIl.CompatType(module, "VitaMenuCompat")', opt_pass)
 
         # 2. Compat runtime rules: VitaPostFX.Enabled()-gated menu filtering and video/progressbar fail-safes.
         self.assertIn("public static bool ShouldTrimPcSettings()", menu_compat)
@@ -1033,19 +1015,19 @@ class VitaPackAndPassTests(unittest.TestCase):
         for marker in (
             'module.GetType("SHGUIprogressbar")',
             'module.GetType("SHGUI")',
-            'm.Name == "ShowVideo"',
+            'VitaIl.Method(shgui, "ShowVideo"',
             'module.GetType("APPvideo")',
-            'm.Name == "OnEnter"',
-            'm.Name == "Kill"',
+            'VitaIl.Method(appVideo, "OnEnter"',
+            'VitaIl.Method(appVideo, "Kill"',
             'RetargetBranches(kill.Body, audioLoad, guardStart)',
             'module.GetType("piOsMenu")',
-            'm.Name == "ShouldBeShown"',
+            'VitaIl.Method(menu, "ShouldBeShown"',
             'module.GetType("APPControlsSettings")',
             '"------------│--------"',
             'module.GetType("APPGraphicsSettings")',
             '"Vsync"',
-            'm.Name == "PreApply"',
-            'm.Name == "Apply"',
+            'VitaIl.Method(graphics, "PreApply"',
+            'VitaIl.Method(graphics, "Apply"',
         ):
             self.assertIn(marker, menu_pass)
 

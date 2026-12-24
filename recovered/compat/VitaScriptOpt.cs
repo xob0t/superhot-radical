@@ -351,15 +351,7 @@ namespace SHCompat
             if (s_IKConfigParsed)
                 return;
             s_IKConfigParsed = true;
-            string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_IK_MAX_ITER");
-            int val;
-            if (!string.IsNullOrEmpty(env) &&
-                int.TryParse(env, NumberStyles.Integer, CultureInfo.InvariantCulture, out val))
-            {
-                if (val < 1) val = 1;
-                if (val > 10) val = 10;
-                s_IKMaxIter = val;
-            }
+            s_IKMaxIter = VitaEnv.GetInt("SUPERHOT_VITA_IK_MAX_ITER", s_IKMaxIter, 1, 10);
         }
 
         public static int EffectiveIKMaxIterations(int original)
@@ -845,30 +837,9 @@ namespace SHCompat
             if (s_VisConfigParsed)
                 return;
             s_VisConfigParsed = true;
-
-            float val;
-            string rsEnv = Environment.GetEnvironmentVariable("RADICAL_RENDER_SCALE");
-            if (!string.IsNullOrEmpty(rsEnv) &&
-                float.TryParse(rsEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out val))
-            {
-                if (val < 0.25f) val = 0.25f;
-                else if (val > 1.0f) val = 1.0f;
-                s_VisRenderScale = val;
-            }
-
-            string trailEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_TRAIL_MIN_PX");
-            if (!string.IsNullOrEmpty(trailEnv) &&
-                float.TryParse(trailEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out val))
-            {
-                s_VisTrailMinPx = val > 0f ? val : 0f;
-            }
-
-            string bulletEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_BULLET_MIN_PX");
-            if (!string.IsNullOrEmpty(bulletEnv) &&
-                float.TryParse(bulletEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out val))
-            {
-                s_VisBulletMinPx = val > 0f ? val : 0f;
-            }
+            s_VisRenderScale = VitaEnv.GetFloat("RADICAL_RENDER_SCALE", s_VisRenderScale, 0.25f, 1.0f);
+            s_VisTrailMinPx = VitaEnv.GetFloat("SUPERHOT_VITA_TRAIL_MIN_PX", s_VisTrailMinPx, 0f, float.MaxValue);
+            s_VisBulletMinPx = VitaEnv.GetFloat("SUPERHOT_VITA_BULLET_MIN_PX", s_VisBulletMinPx, 0f, float.MaxValue);
         }
 
         static void EnsureVisScene()
@@ -1141,48 +1112,21 @@ namespace SHCompat
                 return;
             s_PhysConfigParsed = true;
 
-            string debrisEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_DEBRIS_BUDGET");
             int parsedInt;
-            if (!string.IsNullOrEmpty(debrisEnv) && int.TryParse(debrisEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
+            if (VitaEnv.TryGetInt("SUPERHOT_VITA_DEBRIS_BUDGET", out parsedInt))
             {
                 s_MaxActiveDebris = parsedInt < 0 ? 0 : parsedInt;
                 s_HardMaxActiveDebris = s_MaxActiveDebris + 6;
             }
-            string ragdollEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_RAGDOLL_BUDGET");
-            if (!string.IsNullOrEmpty(ragdollEnv) && int.TryParse(ragdollEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
-                s_MaxActiveRagdolls = parsedInt < 0 ? 0 : parsedInt;
-
-            string visDebrisEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_VISIBLE_SHARDS");
-            if (!string.IsNullOrEmpty(visDebrisEnv) && int.TryParse(visDebrisEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
-                s_MaxVisibleFrozenDebris = parsedInt < 0 ? 0 : parsedInt;
-
-            string visCorpseEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_VISIBLE_CORPSES");
-            if (!string.IsNullOrEmpty(visCorpseEnv) && int.TryParse(visCorpseEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
-                s_MaxVisibleFrozenRagdolls = parsedInt < 0 ? 0 : parsedInt;
-
-            string ccdEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_DEBRIS_CCD");
-            s_KeepDebrisCCD = ccdEnv == "1" || string.Equals(ccdEnv, "true", StringComparison.OrdinalIgnoreCase);
-
-            string recShardEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_RECORD_SHARDS");
-            if (!string.IsNullOrEmpty(recShardEnv))
-                s_RecordDebrisShards = recShardEnv == "1" || string.Equals(recShardEnv, "true", StringComparison.OrdinalIgnoreCase);
-
-            string cfEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_SHARD_CF_TIME");
-            float parsedFloat;
-            if (!string.IsNullOrEmpty(cfEnv) && float.TryParse(cfEnv, NumberStyles.Float, CultureInfo.InvariantCulture, out parsedFloat) && parsedFloat > 0f)
-                s_MaxShardConstantForceTime = parsedFloat;
-
-            string glassEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_GLASS_SHARDS");
-            if (!string.IsNullOrEmpty(glassEnv) && int.TryParse(glassEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt) && parsedInt >= 2)
-                s_MaxGlassShards = parsedInt;
-
-            string gunShardEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_GUN_SHARDS");
-            if (!string.IsNullOrEmpty(gunShardEnv) && int.TryParse(gunShardEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt) && parsedInt >= 2)
-                s_MaxGunShards = parsedInt;
-
-            string shatEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_SHATTERABLE_SHARDS");
-            if (!string.IsNullOrEmpty(shatEnv) && int.TryParse(shatEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt) && parsedInt >= 2)
-                s_MaxShatterableShards = parsedInt;
+            s_MaxActiveRagdolls = VitaEnv.GetInt("SUPERHOT_VITA_RAGDOLL_BUDGET", s_MaxActiveRagdolls, 0, int.MaxValue);
+            s_MaxVisibleFrozenDebris = VitaEnv.GetInt("SUPERHOT_VITA_MAX_VISIBLE_SHARDS", s_MaxVisibleFrozenDebris, 0, int.MaxValue);
+            s_MaxVisibleFrozenRagdolls = VitaEnv.GetInt("SUPERHOT_VITA_MAX_VISIBLE_CORPSES", s_MaxVisibleFrozenRagdolls, 0, int.MaxValue);
+            s_KeepDebrisCCD = VitaEnv.GetFlag("SUPERHOT_VITA_DEBRIS_CCD", false);
+            s_RecordDebrisShards = VitaEnv.GetFlag("SUPERHOT_VITA_RECORD_SHARDS", s_RecordDebrisShards);
+            s_MaxShardConstantForceTime = VitaEnv.GetFloatGt("SUPERHOT_VITA_SHARD_CF_TIME", s_MaxShardConstantForceTime, 0f);
+            s_MaxGlassShards = VitaEnv.GetIntIfAtLeast("SUPERHOT_VITA_MAX_GLASS_SHARDS", s_MaxGlassShards, 2);
+            s_MaxGunShards = VitaEnv.GetIntIfAtLeast("SUPERHOT_VITA_MAX_GUN_SHARDS", s_MaxGunShards, 2);
+            s_MaxShatterableShards = VitaEnv.GetIntIfAtLeast("SUPERHOT_VITA_MAX_SHATTERABLE_SHARDS", s_MaxShatterableShards, 2);
         }
 
         static void EnsureCombatConfig()
@@ -1191,22 +1135,10 @@ namespace SHCompat
                 return;
             s_CombatConfigParsed = true;
 
-            int parsedInt;
-            string probesEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_AI_PROBES_PER_FRAME");
-            if (!string.IsNullOrEmpty(probesEnv) && int.TryParse(probesEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
-                s_AIProbesPerFrame = parsedInt < 1 ? 1 : parsedInt;
-
-            string strideEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_AI_SLOWMO_STRIDE");
-            if (!string.IsNullOrEmpty(strideEnv) && int.TryParse(strideEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
-                s_AISlowMoStride = parsedInt < 1 ? 1 : parsedInt;
-
-            string replayEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_REPLAY_STRIDE");
-            if (!string.IsNullOrEmpty(replayEnv) && int.TryParse(replayEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
-                s_ReplayStrideOverride = parsedInt < 0 ? 0 : parsedInt;
-
-            string partEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_MAX_BURST_PARTICLES");
-            if (!string.IsNullOrEmpty(partEnv) && int.TryParse(partEnv, NumberStyles.Integer, CultureInfo.InvariantCulture, out parsedInt))
-                s_MaxBurstParticles = parsedInt < 0 ? 0 : parsedInt;
+            s_AIProbesPerFrame = VitaEnv.GetInt("SUPERHOT_VITA_AI_PROBES_PER_FRAME", s_AIProbesPerFrame, 1, int.MaxValue);
+            s_AISlowMoStride = VitaEnv.GetInt("SUPERHOT_VITA_AI_SLOWMO_STRIDE", s_AISlowMoStride, 1, int.MaxValue);
+            s_ReplayStrideOverride = VitaEnv.GetInt("SUPERHOT_VITA_REPLAY_STRIDE", s_ReplayStrideOverride, 0, int.MaxValue);
+            s_MaxBurstParticles = VitaEnv.GetInt("SUPERHOT_VITA_MAX_BURST_PARTICLES", s_MaxBurstParticles, 0, int.MaxValue);
         }
 
         public static bool ShouldSkipAIEnvironmentUpdate()
@@ -2545,22 +2477,6 @@ namespace SHCompat
             PruneVisibleFrozenQueues(now, unscaledNow);
         }
 
-        public static void RegisterVitaDebrisTransform(Transform tf)
-        {
-            if (!VitaPostFX.Enabled() || tf == null)
-                return;
-            EnsurePhysConfig();
-            ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
-            GameObject go = tf.gameObject;
-            if (go == null)
-                return;
-            float now = Time.time;
-            float unscaledNow = Time.unscaledTime;
-            AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, unscaledNow);
-            PruneDebrisQueue(now, unscaledNow, true);
-            PruneVisibleFrozenQueues(now, unscaledNow);
-        }
-
         public static void RegisterVitaDebrisRoot(GameObject root)
         {
             if (!VitaPostFX.Enabled() || root == null)
@@ -3791,17 +3707,8 @@ namespace SHCompat
             if (s_AnimCullConfigParsed)
                 return;
             s_AnimCullConfigParsed = true;
-            string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_ANIM_CULL");
-            if (env == "0")
-                s_EnableEnemyAnimCull = false;
-            else if (env == "1")
-                s_EnableEnemyAnimCull = true;
-
-            string lodEnv = Environment.GetEnvironmentVariable("SUPERHOT_VITA_ANIM_LOD");
-            if (lodEnv == "0")
-                s_EnableEnemyAnimLod = false;
-            else if (lodEnv == "1")
-                s_EnableEnemyAnimLod = true;
+            s_EnableEnemyAnimCull = VitaEnv.GetFlag("SUPERHOT_VITA_ANIM_CULL", s_EnableEnemyAnimCull);
+            s_EnableEnemyAnimLod = VitaEnv.GetFlag("SUPERHOT_VITA_ANIM_LOD", s_EnableEnemyAnimLod);
         }
 
         // --- 1b. Disable unused DebugText draws & Update loops once per scene on Vita ---
@@ -4049,10 +3956,7 @@ namespace SHCompat
             if (!s_NavBudgetParsed)
             {
                 s_NavBudgetParsed = true;
-                string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_NAV_BUDGET");
-                int v;
-                if (!string.IsNullOrEmpty(env) && int.TryParse(env, NumberStyles.Integer, CultureInfo.InvariantCulture, out v))
-                    s_NavBudgetPerFrame = v < 1 ? 1 : v;
+                s_NavBudgetPerFrame = VitaEnv.GetInt("SUPERHOT_VITA_NAV_BUDGET", s_NavBudgetPerFrame, 1, int.MaxValue);
             }
             int frame = Time.frameCount;
             if (frame != s_NavBudgetFrame)
@@ -4213,11 +4117,7 @@ namespace SHCompat
             if (!s_ContactShadowConfigParsed)
             {
                 s_ContactShadowConfigParsed = true;
-                string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_CONTACT_SHADOWS");
-                if (env == "0")
-                    s_ContactShadowsEnabled = false;
-                else if (env == "1")
-                    s_ContactShadowsEnabled = true;
+                s_ContactShadowsEnabled = VitaEnv.GetFlag("SUPERHOT_VITA_CONTACT_SHADOWS", s_ContactShadowsEnabled);
             }
             return s_ContactShadowsEnabled && VitaPostFX.Enabled() && !VitaPostFX.ShadowsEnabled();
         }
@@ -5023,13 +4923,9 @@ namespace SHCompat
             if (hasActiveEffect)
             {
                 s_CleanBodyIds.Remove(id);
-                VitaEnemyProxy.UpdateBody(body, true);
                 return false;
             }
-            bool alreadyClean = !s_CleanBodyIds.Add(id);
-            if (alreadyClean)
-                VitaEnemyProxy.UpdateBody(body, false);
-            return alreadyClean;
+            return !s_CleanBodyIds.Add(id);
         }
 
         // --- 9. Ragdoll GlassBreaker bone filter ---
@@ -5462,11 +5358,7 @@ namespace SHCompat
             if (!s_FoldWeaponConfigParsed)
             {
                 s_FoldWeaponConfigParsed = true;
-                string env = Environment.GetEnvironmentVariable("SUPERHOT_VITA_FOLD_WEAPON_SUBMESH");
-                if (env == "0")
-                    s_FoldWeaponEnabled = false;
-                else if (env == "1")
-                    s_FoldWeaponEnabled = true;
+                s_FoldWeaponEnabled = VitaEnv.GetFlag("SUPERHOT_VITA_FOLD_WEAPON_SUBMESH", s_FoldWeaponEnabled);
             }
             return s_FoldWeaponEnabled;
         }

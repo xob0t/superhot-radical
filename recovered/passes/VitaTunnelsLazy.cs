@@ -19,18 +19,17 @@ static class VitaTunnelsLazy
             return 0;
         }
 
-        MethodDefinition loadAll = mgr.Methods.SingleOrDefault(m => m.Name == "LoadAllTextFrames" && m.HasBody);
-        MethodDefinition getTexts = mgr.Methods.SingleOrDefault(m => m.Name == "GetTexts" && m.HasBody && m.Parameters.Count == 1);
+        MethodDefinition loadAll = VitaIl.Method(mgr, "LoadAllTextFrames");
+        MethodDefinition getTexts = VitaIl.Method(mgr, "GetTexts", 1);
         if (loadAll == null || getTexts == null)
         {
             errors.Add("VitaTunnelsLazy: missing TunnelsManager.LoadAllTextFrames or GetTexts(string)");
             return 0;
         }
 
-        TypeReference compatType = FindOrMakeCompatType(module, "VitaTunnels");
-        var enabledRef = new MethodReference("Enabled", module.TypeSystem.Boolean, compatType) { HasThis = false };
-        var getTextsRef = new MethodReference("GetTexts", getTexts.ReturnType, compatType) { HasThis = false };
-        getTextsRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.String));
+        TypeReference compatType = VitaIl.CompatType(module, "VitaTunnels");
+        var enabledRef = VitaIl.StaticRef(compatType, module.TypeSystem.Boolean, "Enabled");
+        var getTextsRef = VitaIl.StaticRef(compatType, getTexts.ReturnType, "GetTexts", module.TypeSystem.String);
 
         var changed = new List<MethodDefinition>();
 
@@ -68,15 +67,4 @@ static class VitaTunnelsLazy
         return changed.Count;
     }
 
-    static TypeReference FindOrMakeCompatType(ModuleDefinition module, string typeName)
-    {
-        AssemblyNameReference scope = module.AssemblyReferences.FirstOrDefault(
-            a => string.Equals(a.Name, CompatAssembly, StringComparison.OrdinalIgnoreCase));
-        if (scope == null)
-        {
-            scope = new AssemblyNameReference(CompatAssembly, new Version(0, 0, 0, 0));
-            module.AssemblyReferences.Add(scope);
-        }
-        return new TypeReference(CompatAssembly, typeName, module, scope);
-    }
 }
