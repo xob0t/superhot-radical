@@ -21,6 +21,7 @@ program	SUPERHOT/Overlay/Transparent	0	-	unlit-tex-vcolor.vert.cg	overlay-tint.f
 program	Hidden/BlurAndFlares	2	-	vita-bloom-blur.vert.cg	vita-bloom-down0.frag.cg
 program	Hidden/BlurAndFlares	3	-	vita-bloom-blur.vert.cg	vita-bloom-down1.frag.cg
 program	Hidden/BlurAndFlares	4	-	vita-bloom-blur.vert.cg	vita-bloom-up.frag.cg
+program	Hidden/Dof/DepthOfFieldHdr	9	-	blit.vert.cg	vita-bloom-menu-composite.frag.cg
 program	Hidden/Dof/DepthOfFieldHdr	12	-	blit.vert.cg	vita-bloom-composite.frag.cg
 
 # --- Lightweight Post-Processing & Blits ---

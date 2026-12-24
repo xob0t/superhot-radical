@@ -121,6 +121,35 @@ class VitaSuppressRestoreContractTests(unittest.TestCase):
         self.assertGreaterEqual(fn.count("m_TerminalBloom"), 2)
         self.assertGreaterEqual(fn.count("m_TerminalRedBloom"), 2)
 
+    def test_menu_and_ascii_overlay_enable_vita_bloom_menu_mode_and_respect_blackness_camera(self):
+        compat_src = POSTFX_COMPAT.read_text(encoding="utf-8")
+
+        ascii_fn = _extract_method(compat_src, "internal static bool IsAsciiOverlayActive()")
+        self.assertIn("CyberspaceFlowControl.IsInAsciiOverlay", ascii_fn)
+        self.assertIn("s_LastAsciiOverlay", ascii_fn)
+
+        black_fn = _extract_method(compat_src, "internal static bool IsBlacknessCameraEnabled()")
+        self.assertIn("BlacknessCamera", black_fn)
+        self.assertIn("BlacknessCamera.enabled", black_fn)
+
+        eval_fn = _extract_method(compat_src, "void EvaluateAndApply(bool updateOverlayWidgets)")
+        self.assertIn("VitaPostFX.IsAsciiOverlayActive()", eval_fn)
+        self.assertIn("!VitaPostFX.IsBlacknessCameraEnabled()", eval_fn)
+        self.assertIn("if (isMenu || isAsciiOverlay)", eval_fn)
+        menu_block = eval_fn.split("if (isMenu || isAsciiOverlay)", 1)[1].split("string blockReason", 1)[0]
+        self.assertIn("RestoreFallbackState()", menu_block)
+        self.assertIn("bloom.Configure(true, false);", menu_block)
+        self.assertIn("DisableBloomEffect();", menu_block)
+
+        # 3-pass dual-scale menu/ASCII bloom uses DepthOfFieldHdr pass 9 (_LowRez + _FgOverlap)
+        # while 3D gameplay keeps the 6-pass Kawase pyramid + fused pass 12 intact.
+        kawase_fn = _extract_method(compat_src, "void RenderVitaKawase(")
+        self.assertIn("s_FgOverlapId", kawase_fn)
+        self.assertIn("s_FgOverlapSTId", kawase_fn)
+        self.assertIn("Graphics.Blit(source, destination, m_CompositeMat, 9);", kawase_fn)
+        self.assertIn("Graphics.Blit(source, destination, m_CompositeMat, 12);", kawase_fn)
+        self.assertIn("m_BloomS", kawase_fn)
+
     def test_vita_static_batch_excludes_tunnel_and_dynamic_cutscene_scripts(self):
         src = STATIC_BATCH_COMPAT.read_text(encoding="utf-8")
         m = re.search(r"s_ExcludedTypeNames\s*=\s*new\s+HashSet<string>[^{]*\{([^}]*)\}", src, re.DOTALL)

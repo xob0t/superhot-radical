@@ -73,6 +73,7 @@ REQUIRED_ENTRIES = (
     ("Hidden/BlurAndFlares", 2),
     ("Hidden/BlurAndFlares", 3),
     ("Hidden/BlurAndFlares", 4),
+    ("Hidden/Dof/DepthOfFieldHdr", 9),
     ("Hidden/Dof/DepthOfFieldHdr", 12),
     # Core 3D Legacy Deferred & Forward
     ("XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA", 0),
@@ -497,12 +498,14 @@ class CgProgramsTests(unittest.TestCase):
         for tc in ("TEXCOORD0", "TEXCOORD1", "TEXCOORD2", "TEXCOORD3"):
             self.assertIn(tc, blur_vs)
 
-        # Dual-Kawase bloom shaders stay lean (4 non-dependent taps down/up, 2 taps fused composite, no pow/rsqrt).
+        # Dual-Kawase bloom shaders stay lean (4 non-dependent taps down/up, 2 taps 3D composite,
+        # 3 taps dual-scale menu/ASCII composite, no pow/rsqrt/clip).
         for name, max_taps in (
             ("vita-bloom-down0.frag.cg", 4),
             ("vita-bloom-down1.frag.cg", 4),
             ("vita-bloom-up.frag.cg", 4),
             ("vita-bloom-composite.frag.cg", 2),
+            ("vita-bloom-menu-composite.frag.cg", 3),
         ):
             src = (CG_DIR / name).read_text(encoding="utf-8")
             code = "\n".join(line.split("//", 1)[0] for line in src.splitlines())
@@ -512,6 +515,9 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("s0.rgb * s0.a", down0)
         self.assertIn("half(1.6)", down0)
         self.assertIn("TEXCOORD3", down0)
+        self.assertIn("lerp(avg, peak, half(0.85))", down0)
+        self.assertIn("hdr_boost", down0)
+        self.assertIn("red_hit", down0)
         comp = (CG_DIR / "vita-bloom-composite.frag.cg").read_text(encoding="utf-8")
         self.assertIn("tex2D(_MainTex, uv)", comp)
         self.assertIn("tex2D(_LowRez, uv)", comp)
@@ -519,6 +525,15 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("half(3.0) - half(2.0) * col", comp)
         self.assertIn("half3(0.17, 0.35, 0.45)", comp)
         self.assertIn("_Offsets.y", comp)
+        mcomp = (CG_DIR / "vita-bloom-menu-composite.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("tex2D(_MainTex, uv)", mcomp)
+        self.assertIn("tex2D(_LowRez, uv)", mcomp)
+        self.assertIn("tex2D(_FgOverlap, uv)", mcomp)
+        self.assertIn("HAS__FgOverlap_ST", mcomp)
+        self.assertNotIn("half(3.0) - half(2.0) * col", mcomp)
+        menu_p9 = [(vs, fs) for sh, pa, _kws, vs, fs, _bl in entries
+                   if sh == "Hidden/Dof/DepthOfFieldHdr" and pa == 9]
+        self.assertEqual(menu_p9, [("blit.vert.cg", "vita-bloom-menu-composite.frag.cg")])
 
         # Transparent 3D alpha-blended shaders with mask=15 preserve sceneRT.a via blend_alpha=Zero:One.
         manifest_text = MANIFEST.read_text(encoding="utf-8")

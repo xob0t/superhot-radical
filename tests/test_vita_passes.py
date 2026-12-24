@@ -82,8 +82,10 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("sw / 16", compat_src)
         self.assertIn("m_BloomS", compat_src)
         render_kawase = compat_src.split("void RenderVitaKawase(", 1)[1].split("void RenderPcEquivalent(", 1)[0]
-        self.assertIn("if (!m_MenuMode)", render_kawase)
-        self.assertLess(render_kawase.index("if (!m_MenuMode)"), render_kawase.index("Graphics.Blit(m_BloomE, m_BloomS"))
+        self.assertIn("if (m_MenuMode)", render_kawase)
+        self.assertIn("Graphics.Blit(source, destination, m_CompositeMat, 9);", render_kawase)
+        self.assertLess(render_kawase.index("Graphics.Blit(source, destination, m_CompositeMat, 9);"),
+                        render_kawase.index("Graphics.Blit(m_BloomE, m_BloomS"))
         self.assertIn("SUPERHOT_VITA_SHADOW_CASCADES", compat_src)
         self.assertIn("SUPERHOT_VITA_SHADOWS", compat_src)
         self.assertIn("s_ShadowsEnabled = false;", compat_src)
