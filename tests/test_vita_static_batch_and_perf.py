@@ -79,7 +79,7 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
             "UnregisterObjectRotator",
             "TickObjectRotators",
             "DisableUnusedDebugText",
-            "s_DeferredEnemyRecords",
+            "VitaPiotrFlushDriver",
             "ReadBonePoseCached",
             "SHRendererVisibilityKeyFrame",
             "SHFloatMaterialPropertyKeyFrame",

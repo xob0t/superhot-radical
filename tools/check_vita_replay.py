@@ -12,12 +12,13 @@ import check_boot
 
 FRAMES = 930
 LIVE = 505
+CORRIDOR = (762, 766, 768)
 FALL = 800
 SETTLED = (810, 815, 820)
 THROW_HAND = 860
 LOOP1_END = 865
 LOOP2_CLEAN = 900
-SHOTS = (LIVE, FALL, *SETTLED, THROW_HAND, LOOP1_END, LOOP2_CLEAN)
+SHOTS = (LIVE, *CORRIDOR, FALL, *SETTLED, THROW_HAND, LOOP1_END, LOOP2_CLEAN)
 VITA_SHOTS = (LIVE, 795, 805, 815, 825, 835)
 
 
@@ -55,6 +56,7 @@ def check_playthrough(log, report):
         raise ValueError("managed exception during route")
     for marker in ("SHCompat.Pad: native PS Vita InControl device enabled",
                    "SHCompat.VitaPostFX: fixedDeltaTime=0.0333",
+                   "SHCompat.VitaPiotrFlushDriver has [DefaultExecutionOrder(10800)]",
                    "end of run: active scene 'CezaryAddictIntro_P'",
                    "AddComponent(SHReplays.SHMimicComponent)"):
         if marker not in log:
@@ -102,7 +104,23 @@ def dark_pixels(path, box):
 
 
 def check_body(render, shots=SHOTS):
-    body_shots = tuple(f for f in shots if f not in (THROW_HAND, LOOP2_CLEAN))
+    shot_set = set(shots)
+    corridor_frames = [f for f in CORRIDOR if f in shot_set]
+    if corridor_frames:
+        # Enemy 0 must stay inside the corridor opening (inside the 'O' of HOT) across
+        # replay frames 762..768 rather than wall-sliding sideways behind the left wall
+        # (regression from recording before PejAiAnimator/ResetPosition/FinalIK).
+        corridor_counts = {
+            f: len(body_pixels(render / f"shot-{f}-backbuffer.png", (500, 220, 570, 340)))
+            for f in corridor_frames
+        }
+        print("Corridor Enemy 0 red pixels " + ", ".join(f"f{f}={c}" for f, c in corridor_counts.items()))
+        for frame, count in corridor_counts.items():
+            if count < 250:
+                raise ValueError(
+                    f"Enemy 0 missing from corridor at frame {frame} ({count} red pixels; wall-slide regression)"
+                )
+    body_shots = tuple(f for f in shots if f not in (*CORRIDOR, THROW_HAND, LOOP2_CLEAN))
     masks = {f: body_pixels(render / f"shot-{f}-backbuffer.png") for f in body_shots}
     print("Right-wall body pixels " + ", ".join(f"f{f}={len(m)}" for f, m in masks.items()))
     # The live and early playback controls both exceed 200. Releasing the mimic
