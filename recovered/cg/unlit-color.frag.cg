@@ -1,4 +1,6 @@
 // Cleanroom solid unlit colour fragment program (XULM/Unlit 2-sided) for PS Vita GXM.
+// Packs bloom_a only for bright saturated/emissive colours (e.g. TrailEmissive red bullet trails),
+// keeping dark or neutral unlit props at bloom_a = 0.0.
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
@@ -6,5 +8,12 @@ uniform float4 _Color;
 #endif
 
 half4 main() : COLOR {
-    return (half4)_Color;
+    half3 c = (half3)_Color.rgb;
+    half cmax = max(c.r, max(c.g, c.b));
+    half cmin = min(c.r, min(c.g, c.b));
+    half sat = cmax - cmin;
+    half bloom_a = saturate((cmax - half(0.75)) * half(4.0))
+                 * saturate(sat * half(1.4) + max(cmax - half(0.95), half(0.0)) * half(4.0))
+                 * half(0.85);
+    return half4(c, bloom_a);
 }

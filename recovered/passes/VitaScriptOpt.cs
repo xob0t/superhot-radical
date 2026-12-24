@@ -61,6 +61,7 @@ static class VitaScriptOpt
     const string PostFXCompatType = "SHCompat.VitaPostFX";
     const string ScriptOptCompatType = "SHCompat.VitaScriptOpt";
     const string EnemyProxyCompatType = "SHCompat.VitaEnemyProxy";
+    const string SpawnEffectCompatType = "SHCompat.VitaSpawnEffect";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
     {
@@ -4483,49 +4484,45 @@ static class VitaScriptOpt
             }
         }
 
-        // 15l. EnemySpawnEffect.Start() & SetupSpawnEffect(bool): bypass no-op _ColorSwap material cloning on Vita
-        //      (Vita crystal-final.frag.cg / black-crystal.frag.cg do not use _ColorSwap / _Cutoff uniforms).
+        // 15l. EnemySpawnEffect, PejAiIniter.GiveWeapon & SculptureDisappearEffect:
+        //      drive _ColorSwap / _ColorSwapFlag spawn, weapon-flash, disappear & sculpture animations
+        //      via a single reused MaterialPropertyBlock (SHCompat.VitaSpawnEffect) instead of
+        //      spawning 11 EnemyBodyPartSpawnEffect components + 11 Material clones per enemy.
+        TypeReference spawnEffectCompatType = FindOrMakeCompatType(module, "VitaSpawnEffect");
+        var rendererType = new TypeReference("UnityEngine", "Renderer", module, coreRef);
         TypeDefinition spawnFx = module.GetType("EnemySpawnEffect");
-        FieldDefinition fSkipEffect = spawnFx != null ? spawnFx.Fields.SingleOrDefault(f => f.Name == "SkipEffect") : null;
-        MethodDefinition spawnStart = spawnFx != null
-            ? spawnFx.Methods.SingleOrDefault(m => m.Name == "Start" && m.HasBody && m.Parameters.Count == 0)
+        MethodDefinition setupSpawnBody = spawnFx != null
+            ? spawnFx.Methods.SingleOrDefault(m => m.Name == "SetupSpawnEffect" && m.HasBody && m.Parameters.Count == 4 &&
+                                                   m.Parameters[1].ParameterType.MetadataType == MetadataType.Single &&
+                                                   m.Parameters[3].ParameterType.MetadataType == MetadataType.Boolean)
             : null;
         MethodDefinition setupSpawnBool = spawnFx != null
             ? spawnFx.Methods.SingleOrDefault(m => m.Name == "SetupSpawnEffect" && m.HasBody && m.Parameters.Count == 1 &&
                                                    m.Parameters[0].ParameterType.MetadataType == MetadataType.Boolean)
             : null;
-        if (spawnFx == null || fSkipEffect == null || spawnStart == null || setupSpawnBool == null)
+        if (spawnFx == null || setupSpawnBody == null || setupSpawnBool == null)
         {
-            errors.Add("VitaScriptOpt: missing EnemySpawnEffect.Start()/SetupSpawnEffect(bool) or SkipEffect");
+            errors.Add("VitaScriptOpt: missing EnemySpawnEffect.SetupSpawnEffect overloads");
         }
         else
         {
-            if (!HasCallTo(spawnStart, PostFXCompatType, "Enabled"))
+            if (!HasCallTo(setupSpawnBody, SpawnEffectCompatType, "TryStartBodySpawn"))
             {
-                Instruction ldfldSkip = null;
-                foreach (Instruction ins in spawnStart.Body.Instructions)
-                {
-                    if (ins.OpCode == OpCodes.Ldfld && ins.Operand is FieldReference &&
-                        ((FieldReference)ins.Operand).Name == "SkipEffect" &&
-                        ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldarg_0)
-                    {
-                        ldfldSkip = ins;
-                        break;
-                    }
-                }
-                if (ldfldSkip != null)
-                {
-                    Repairs.Cleanup.LongBranches(spawnStart.Body);
-                    ILProcessor il = spawnStart.Body.GetILProcessor();
-                    // Keep `ldarg.0` before `ldfld SkipEffect` as target of preceding branch,
-                    // then OR with VitaPostFX.Enabled() right after `ldfld SkipEffect`.
-                    Instruction callEn = il.Create(OpCodes.Call, enabledRef);
-                    Instruction orIns = il.Create(OpCodes.Or);
-                    il.InsertAfter(ldfldSkip, callEn);
-                    il.InsertAfter(callEn, orIns);
-                    changed.Add(spawnStart);
-                    sites++;
-                }
+                var startBodyRef = new MethodReference("TryStartBodySpawn", module.TypeSystem.Boolean, spawnEffectCompatType) { HasThis = false };
+                startBodyRef.Parameters.Add(new ParameterDefinition(spawnFx));
+                startBodyRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+                startBodyRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Boolean));
+                Repairs.Cleanup.LongBranches(setupSpawnBody.Body);
+                ILProcessor il = setupSpawnBody.Body.GetILProcessor();
+                Instruction first = setupSpawnBody.Body.Instructions[0];
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
+                il.InsertBefore(first, il.Create(OpCodes.Ldarg_S, setupSpawnBody.Parameters[3]));
+                il.InsertBefore(first, il.Create(OpCodes.Call, startBodyRef));
+                il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+                il.InsertBefore(first, il.Create(OpCodes.Ret));
+                changed.Add(setupSpawnBody);
+                sites++;
             }
 
             if (!HasCallTo(setupSpawnBool, ScriptOptCompatType, "TryFastSetupSpawnEffect"))
@@ -4545,7 +4542,162 @@ static class VitaScriptOpt
                 sites++;
             }
 
-            log.Add("VitaScriptOpt: bypassed no-op _ColorSwap EnemySpawnEffect material cloning on Vita");
+            log.Add("VitaScriptOpt: routed EnemySpawnEffect.SetupSpawnEffect() through MaterialPropertyBlock VitaSpawnEffect");
+        }
+
+        // 15m. PejAiIniter.GiveWeapon(): route weapon spawn flash through VitaSpawnEffect MPB
+        //      instead of AddComponent<EnemyBodyPartSpawnEffect>() + Material clone.
+        TypeDefinition aiIniterType = module.GetType("PejAiIniter");
+        TypeDefinition aiCtrlType = module.GetType("PejAiController");
+        MethodDefinition giveWeapon = aiIniterType != null
+            ? aiIniterType.Methods.SingleOrDefault(m => m.Name == "GiveWeapon" && m.HasBody && m.Parameters.Count == 1)
+            : null;
+        if (aiIniterType == null || aiCtrlType == null || giveWeapon == null)
+        {
+            errors.Add("VitaScriptOpt: missing PejAiIniter.GiveWeapon()");
+        }
+        else if (!HasCallTo(giveWeapon, SpawnEffectCompatType, "TryStartWeaponSpawn"))
+        {
+            Instruction afterMeleeBr = null;
+            Instruction afterDelayStfld = null;
+            foreach (Instruction ins in giveWeapon.Body.Instructions)
+            {
+                if (afterMeleeBr == null && ins.OpCode == OpCodes.Isinst && ins.Operand is TypeReference &&
+                    ((TypeReference)ins.Operand).Name == "MeleeWeaponPejAiWeapon" &&
+                    ins.Next != null && (ins.Next.OpCode == OpCodes.Brtrue || ins.Next.OpCode == OpCodes.Brtrue_S))
+                {
+                    afterMeleeBr = ins.Next.Next;
+                }
+                else if (afterMeleeBr != null && afterDelayStfld == null &&
+                         ins.OpCode == OpCodes.Stfld && ins.Operand is FieldReference &&
+                         ((FieldReference)ins.Operand).DeclaringType.Name == "EnemyBodyPartSpawnEffect" &&
+                         ((FieldReference)ins.Operand).Name == "Delay")
+                {
+                    afterDelayStfld = ins.Next;
+                    break;
+                }
+            }
+            if (afterMeleeBr == null || afterDelayStfld == null)
+            {
+                errors.Add("VitaScriptOpt: unexpected PejAiIniter.GiveWeapon() weapon spawn layout");
+            }
+            else
+            {
+                var startWeaponRef = new MethodReference("TryStartWeaponSpawn", module.TypeSystem.Boolean, spawnEffectCompatType) { HasThis = false };
+                startWeaponRef.Parameters.Add(new ParameterDefinition(aiIniterType));
+                startWeaponRef.Parameters.Add(new ParameterDefinition(aiCtrlType));
+                startWeaponRef.Parameters.Add(new ParameterDefinition(rendererType));
+                Repairs.Cleanup.LongBranches(giveWeapon.Body);
+                ILProcessor il = giveWeapon.Body.GetILProcessor();
+                il.InsertBefore(afterMeleeBr, il.Create(OpCodes.Ldarg_0));
+                il.InsertBefore(afterMeleeBr, il.Create(OpCodes.Ldarg_1));
+                il.InsertBefore(afterMeleeBr, il.Create(OpCodes.Ldloc_0));
+                il.InsertBefore(afterMeleeBr, il.Create(OpCodes.Call, startWeaponRef));
+                il.InsertBefore(afterMeleeBr, il.Create(OpCodes.Brtrue, afterDelayStfld));
+                changed.Add(giveWeapon);
+                sites++;
+                log.Add("VitaScriptOpt: routed PejAiIniter.GiveWeapon() weapon spawn flash through VitaSpawnEffect MPB");
+            }
+        }
+
+        // 15n. SculptureDisappearEffect.Play(float, float): route through VitaSpawnEffect MPB
+        //      (zero material clones, preserves NavMeshObstacle/MeshCollider removal & destroy).
+        TypeDefinition sculptType = module.GetType("SculptureDisappearEffect");
+        MethodDefinition sculptPlay = sculptType != null
+            ? sculptType.Methods.SingleOrDefault(m => m.Name == "Play" && m.HasBody && m.Parameters.Count == 2 &&
+                                                      m.Parameters[0].ParameterType.MetadataType == MetadataType.Single &&
+                                                      m.Parameters[1].ParameterType.MetadataType == MetadataType.Single)
+            : null;
+        if (sculptType == null || sculptPlay == null)
+        {
+            errors.Add("VitaScriptOpt: missing SculptureDisappearEffect.Play(float, float)");
+        }
+        else if (!HasCallTo(sculptPlay, SpawnEffectCompatType, "TryStartSculptureDisappear"))
+        {
+            var startSculptRef = new MethodReference("TryStartSculptureDisappear", module.TypeSystem.Boolean, spawnEffectCompatType) { HasThis = false };
+            startSculptRef.Parameters.Add(new ParameterDefinition(sculptType));
+            startSculptRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            startSculptRef.Parameters.Add(new ParameterDefinition(module.TypeSystem.Single));
+            Repairs.Cleanup.LongBranches(sculptPlay.Body);
+            ILProcessor il = sculptPlay.Body.GetILProcessor();
+            Instruction first = sculptPlay.Body.Instructions[0];
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_0));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_1));
+            il.InsertBefore(first, il.Create(OpCodes.Ldarg_2));
+            il.InsertBefore(first, il.Create(OpCodes.Call, startSculptRef));
+            il.InsertBefore(first, il.Create(OpCodes.Brfalse, first));
+            il.InsertBefore(first, il.Create(OpCodes.Ret));
+            changed.Add(sculptPlay);
+            sites++;
+            log.Add("VitaScriptOpt: routed SculptureDisappearEffect.Play() through VitaSpawnEffect MPB");
+        }
+
+        // 15o. hallOfFameFlowControl.<Start>b__7 null-material guard:
+        //      guard r.materials[j] == null before calling .name.StartsWith(...) at end-of-level light shutoff.
+        TypeDefinition hofType = module.GetType("hallOfFameFlowControl");
+        TypeDefinition hofDc = hofType != null
+            ? hofType.NestedTypes.FirstOrDefault(nt => nt.Name == "<>c__DisplayClass15_0")
+            : null;
+        MethodDefinition hofB7 = hofDc != null
+            ? hofDc.Methods.SingleOrDefault(m => m.Name == "<Start>b__7" && m.HasBody)
+            : null;
+        if (hofB7 == null)
+        {
+            errors.Add("VitaScriptOpt: missing hallOfFameFlowControl.<Start>b__7");
+        }
+        else
+        {
+            bool alreadyGuarded = hofB7.Body.Instructions.Any(ins =>
+                ins.OpCode == OpCodes.Call && ins.Operand is MethodReference &&
+                ((MethodReference)ins.Operand).DeclaringType.FullName == "UnityEngine.Object" &&
+                ((MethodReference)ins.Operand).Name == "op_Equality");
+            if (!alreadyGuarded)
+            {
+                Instruction firstMatLoad = null;
+                VariableDefinition matVar = null;
+                Instruction nextJTarget = null;
+                foreach (Instruction ins in hofB7.Body.Instructions)
+                {
+                    if (firstMatLoad == null &&
+                        (ins.OpCode == OpCodes.Ldloc || ins.OpCode == OpCodes.Ldloc_S) &&
+                        ins.Next != null && ins.Next.OpCode == OpCodes.Callvirt &&
+                        ins.Next.Operand is MethodReference &&
+                        ((MethodReference)ins.Next.Operand).Name == "get_name")
+                    {
+                        firstMatLoad = ins;
+                        matVar = ins.Operand as VariableDefinition;
+                    }
+                    else if (firstMatLoad != null &&
+                             (ins.OpCode == OpCodes.Brfalse || ins.OpCode == OpCodes.Brfalse_S) &&
+                             ins.Previous != null && ins.Previous.OpCode == OpCodes.Callvirt &&
+                             ins.Previous.Operand is MethodReference &&
+                             ((MethodReference)ins.Previous.Operand).Name == "StartsWith")
+                    {
+                        nextJTarget = ins.Operand as Instruction;
+                        break;
+                    }
+                }
+                if (firstMatLoad == null || matVar == null || nextJTarget == null)
+                {
+                    errors.Add("VitaScriptOpt: unexpected hallOfFameFlowControl.<Start>b__7 loop layout");
+                }
+                else
+                {
+                    var uObjType = new TypeReference("UnityEngine", "Object", module, coreRef);
+                    var objEqRef = new MethodReference("op_Equality", module.TypeSystem.Boolean, uObjType) { HasThis = false };
+                    objEqRef.Parameters.Add(new ParameterDefinition(uObjType));
+                    objEqRef.Parameters.Add(new ParameterDefinition(uObjType));
+                    Repairs.Cleanup.LongBranches(hofB7.Body);
+                    ILProcessor il = hofB7.Body.GetILProcessor();
+                    il.InsertBefore(firstMatLoad, il.Create(OpCodes.Ldloc, matVar));
+                    il.InsertBefore(firstMatLoad, il.Create(OpCodes.Ldnull));
+                    il.InsertBefore(firstMatLoad, il.Create(OpCodes.Call, objEqRef));
+                    il.InsertBefore(firstMatLoad, il.Create(OpCodes.Brtrue, nextJTarget));
+                    changed.Add(hofB7);
+                    sites++;
+                    log.Add("VitaScriptOpt: added null-material guard in hallOfFameFlowControl.<Start>b__7");
+                }
+            }
         }
 
         return sites;

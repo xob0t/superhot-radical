@@ -23,7 +23,7 @@ half4 main(float2 uv : TEXCOORD0) : COLOR {
         half red_boost = (half)saturate(max(_RedPower, 0.35));
         half lum = dot(col.rgb, half3(0.299, 0.587, 0.114));
         half3 tinted = lerp(half3(lum, lum, lum), half3(saturate(lum * half(1.35) + half(0.1)), half(0.04), half(0.04)), red_boost);
-        col.rgb = lerp(col.rgb, tinted, strength * half(0.65));
+        col.rgb = lerp(col.rgb, tinted, strength * half(0.85));
     }
     return col;
 }

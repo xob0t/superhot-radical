@@ -60,6 +60,13 @@ half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
 
     half4 col = half4(color.rgb, color.a * (half)face_a);
 
+#ifndef GLOW_ON
+    // Subtle outer SDF halo on giant 3D titles (small SDF pixel step), keeping small menu/HUD text razor-sharp.
+    float title_w = smoothstep(0.045, 0.015, pixel);
+    float halo_a = smoothstep(max(_Thickness - 0.22, 0.02), _Thickness, dist) * (0.24 * title_w);
+    col.a = max(col.a, color.a * (half)halo_a);
+#endif
+
 #ifdef OUTLINED_ON
     float out_a = smoothstep(0.0, 1.0, (dist - _OutlineThickness) * slope + 0.5);
     half4 outline = (half4)_OutlineColor;

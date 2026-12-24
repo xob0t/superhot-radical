@@ -407,14 +407,14 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("half_texel", ascii_fs)
         self.assertIn("clamp(cell_frac * glyph_scale, half_texel", ascii_fs)
 
-        # Core 3D opaque shaders pack HDR bloom weight into .a (concrete uses lowered 1.20/0.92/0.92
-        # knee, crystal packs bevel glints above 1.08, skybox-emissive caps at 0.90, emissive up to 1.0).
+        # Core 3D opaque shaders pack HDR bloom weight into .a (concrete uses lowered 0.98/0.92/0.92
+        # knee, crystal packs bevel glints above 0.96 + _ColorSwap spawn flash, skybox-emissive caps at 0.90).
         for name in (
             "concrete-final.frag.cg",
             "concrete-cutout-final.frag.cg",
         ):
             src = (CG_DIR / name).read_text(encoding="utf-8")
-            self.assertIn("half3(1.20, 0.92, 0.92)", src, f"{name} must use lowered concrete bloom knee")
+            self.assertIn("half3(0.98, 0.92, 0.92)", src, f"{name} must use lowered concrete bloom knee")
             self.assertIn("bloom_a", src, f"{name} must output packed bloom_a in .a")
 
         for name in (
@@ -435,6 +435,32 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("env_band", crystal_fs)
         self.assertIn("HAS__HotswitchFocus", crystal_fs)
         self.assertIn("spos_diag", crystal_fs)
+        for sym in ("HAS__ColorSwap", "HAS__ColorSwapFlag", "HAS__HDRPhase", "HAS__HDRPhaseB", "HAS__BlackFocus"):
+            self.assertIn(sym, crystal_fs, f"crystal-final.frag.cg missing {sym}")
+        self.assertIn("half(0.96)", crystal_fs)
+
+        concrete_fs = (CG_DIR / "concrete-final.frag.cg").read_text(encoding="utf-8")
+        for sym in ("HAS__ColorSwap", "HAS__ColorSwapFlag"):
+            self.assertIn(sym, concrete_fs, f"concrete-final.frag.cg missing {sym}")
+
+        particle_fs = (CG_DIR / "particle-crystal-final.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("half3(0.88, 0.85, 0.85)", particle_fs)
+
+        unlit_fs = (CG_DIR / "unlit-color.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("bloom_a", unlit_fs)
+        trail_fs = (CG_DIR / "trail-dist-alpha.frag.cg").read_text(encoding="utf-8")
+        for sym in ("HAS__CStart", "HAS__CEnd", "HAS__PStart", "HAS__PEnd"):
+            self.assertIn(sym, trail_fs)
+        self.assertEqual(trail_fs.count("tex2D("), 0)
+
+        glitch_fs = (CG_DIR / "post-displacement-glitch.frag.cg").read_text(encoding="utf-8")
+        for sym in ("_DisplacementMap", "_DisplacementPower", "_Power"):
+            self.assertIn(sym, glitch_fs)
+        red_fs = (CG_DIR / "post-red-effect.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("half(0.85)", red_fs)
+        typo_fs = (CG_DIR / "typogenic-font.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("title_w", typo_fs)
+        self.assertIn("halo_a", typo_fs)
 
         # Glossy obsidian held weapons crush flat faces to pure black (-0.08) and pack specular
         # bevel glints into bloom_a (written via blend_alpha=One:Zero while RGB is opaque One:Zero).
@@ -498,6 +524,20 @@ class CgProgramsTests(unittest.TestCase):
         replay_p0 = [fs for sh, pa, _kws, _vs, fs, _bl in entries
                      if sh == "XULM/postprocess/postReplayEffect" and pa == 0]
         self.assertEqual(replay_p0, ["post-replay-effect.frag.cg"])
+        glitch_p0 = [fs for sh, pa, _kws, _vs, fs, _bl in entries
+                     if sh == "XULM/postprocess/displacementGlitch" and pa == 0]
+        self.assertEqual(glitch_p0, ["post-displacement-glitch.frag.cg"])
+        for suffix in ("first pass", "second pass"):
+            trail_p0 = [(vs, fs, bl) for sh, pa, _kws, vs, fs, bl in entries
+                        if sh == f"SUPERHOT/Transparency/Emissive Distance-based Transparency ({suffix})" and pa == 0]
+            self.assertEqual(len(trail_p0), 1)
+            self.assertEqual(trail_p0[0][0], "trail-dist-alpha.vert.cg")
+            self.assertEqual(trail_p0[0][1], "trail-dist-alpha.frag.cg")
+            self.assertEqual(trail_p0[0][2].get("blend_alpha"), "SrcAlpha:One")
+        unlit_p0 = [bl for sh, pa, _kws, _vs, _fs, bl in entries
+                    if sh == "XULM/Unlit 2-sided" and pa == 0]
+        self.assertEqual(len(unlit_p0), 1)
+        self.assertEqual(unlit_p0[0].get("blend_alpha"), "One:Zero")
         src = (CG_DIR / "post-replay-effect.frag.cg").read_text(encoding="utf-8")
         for sym in ("_MainTex", "_GradientMap", "_GradientMapPower", "_FactorX", "_FactorY",
                     "_RedPower", "_EnemyRedPower", "_GlobalPower"):

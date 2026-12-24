@@ -20,6 +20,12 @@ uniform float4 _LocalFogColor;
 #ifdef HAS__LocalGroundFogColor
 uniform float4 _LocalGroundFogColor;
 #endif
+#ifdef HAS__ColorSwap
+uniform float _ColorSwap;
+#endif
+#ifdef HAS__ColorSwapFlag
+uniform float _ColorSwapFlag;
+#endif
 
 half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
@@ -49,10 +55,22 @@ half4 main(float2 uv0 : TEXCOORD0,
 #else
     half3 col = c_tex * vlit_scaled.xyz;
 #endif
-    // Pack true HDR bloom excess into .a before LDR knee so sunlit walls, doorways, and floors
-    // bloom richly while shadowed and midtone concrete stays crisp at 0.0.
-    half3 bloom_ex = max(col - half3(1.20, 0.92, 0.92), half3(0.0, 0.0, 0.0));
-    half bloom_a = saturate(max(bloom_ex.r, max(bloom_ex.g, bloom_ex.b)) * half(1.4));
+    // Stock _ColorSwap / _ColorSwapFlag 10-cluster spawn/sculpture-disappear flash (0 tex fetches;
+    // idle materials serialize _ColorSwap=0.0 or 1.5 with _ColorSwapFlag=0.0 -> exact 0.0 flash).
+    half flash = half(0.0);
+#if defined(HAS__ColorSwap) && defined(HAS__ColorSwapFlag)
+    half cs = (half)_ColorSwap;
+    half cs_f = frac(abs(cs * half(10.0)));
+    half vcolor_r = (half)fog_tp.w;
+    flash = (_ColorSwapFlag > 0.5)
+        ? ((vcolor_r > cs - half(0.1)) ? (half(1.0) - cs_f) : half(0.0))
+        : ((vcolor_r < cs + half(0.1)) ? cs_f : half(0.0));
+    col += half3(6.0, 6.0, 6.0) * flash;
+#endif
+    // Pack true HDR bloom excess into .a before LDR knee so sunlit walls, doorways, floors, and
+    // flashing sculptures bloom richly while shadowed and midtone concrete stays crisp at 0.0.
+    half3 bloom_ex = max(col - half3(0.98, 0.92, 0.92), half3(0.0, 0.0, 0.0));
+    half bloom_a = max(saturate(max(bloom_ex.r, max(bloom_ex.g, bloom_ex.b)) * half(1.4)), saturate(flash * half(2.0)));
     // Contrast-preserving 2-MAD highlight knee: 1:1 linear below 0.72 (crisp cool blue-slate
     // shadows with zero lift), gently rolling highlights while letting sunlit planes hit pure 1.0.
     half3 ex = saturate(col - half3(0.72, 0.72, 0.72));

@@ -22,7 +22,7 @@ uniform float4 _LocalFogColor;
 uniform float _LocalFogScale;
 uniform float _LocalFogPower;
 
-void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCOORD0,
+void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCOORD0, float4 color : COLOR,
           out float4 o_position : POSITION,
           out float2 o_uv0 : TEXCOORD0,
           out float4 o_wnormal_fbase : TEXCOORD1,
@@ -87,8 +87,8 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
 
     float side_key = saturate(dot(wn, float3(0.42, 0.72, -0.55)));
     o_wnormal_fbase = float4(wn, 0.12 + 0.62 * ndl + 0.14 * side_key);
-    o_v_env = float4(v, ndv);
+    o_v_env = float4(v, color.b);
     o_hv_fmul = float4(hv, 1.0 - fog_w);
-    o_fog_add = float4(_LocalFogColor.rgb * fog_w, 0.0);
+    o_fog_add = float4(_LocalFogColor.rgb * fog_w, color.r);
     o_spos_diag = float2(c.x * 1.765 + c.y, max(abs(c.w), 1e-3));
 }

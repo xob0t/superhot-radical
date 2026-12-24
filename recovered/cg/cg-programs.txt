@@ -39,7 +39,7 @@ program	XULM/postprocess/postReplayEffect	0	-	blit.vert.cg	post-replay-effect.fr
 program	XULM/postprocess/redEnding	0	-	blit.vert.cg	post-red-effect.frag.cg
 program	XULM/postprocess/RealRedEnding	0	-	blit.vert.cg	post-red-effect.frag.cg
 program	XULM/postprocess/postDywanyEffect	0	-	blit.vert.cg	post-red-effect.frag.cg
-program	XULM/postprocess/displacementGlitch	0	-	blit.vert.cg	post-copy.frag.cg
+program	XULM/postprocess/displacementGlitch	0	-	blit.vert.cg	post-displacement-glitch.frag.cg
 program	XULM/postprocess/show Alpha	0	-	blit.vert.cg	post-show-alpha.frag.cg
 program	XULM/postprocess/znaczek	0	-	blit.vert.cg	post-copy.frag.cg
 program	Custom/VideoPlayer	0	-	blit.vert.cg	post-copy.frag.cg
@@ -122,15 +122,15 @@ program	SUPERHOT/Transparency/Katana Trail (first pass)	3	-	pos-only.vert.cg	tra
 program	SUPERHOT/Transparency/Katana Trail (second pass)	0	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	SUPERHOT/Transparency/Katana Trail (second pass)	2	-	unlit-tex-vcolor.vert.cg	katana-trail.frag.cg
 program	SUPERHOT/Transparency/Katana Trail (second pass)	3	-	pos-only.vert.cg	transparent-zero.frag.cg
-program	SUPERHOT/Transparency/Emissive Distance-based Transparency (first pass)	0	-	pos-only.vert.cg	unlit-color.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
-program	SUPERHOT/Transparency/Emissive Distance-based Transparency (second pass)	0	-	pos-only.vert.cg	unlit-color.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
+program	SUPERHOT/Transparency/Emissive Distance-based Transparency (first pass)	0	-	trail-dist-alpha.vert.cg	trail-dist-alpha.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=SrcAlpha:One
+program	SUPERHOT/Transparency/Emissive Distance-based Transparency (second pass)	0	-	trail-dist-alpha.vert.cg	trail-dist-alpha.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=SrcAlpha:One
 program	XULM/Monitor screen (from custom texture)	0	-	unlit-tex-vcolor.vert.cg	monitor-screen.frag.cg
 program	XULM/Monitor screen (from custom texture)	1	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	XULM/Monitor screen (from custom texture)	2	-	prepass-base.vert.cg	prepass-base.frag.cg
 program	XULM/Monitor screen (from custom texture)	3	-	unlit-tex-vcolor.vert.cg	monitor-screen.frag.cg
 program	XULM/Trigger AlphaBlend 0.2	0	-	unlit-tex-vcolor.vert.cg	trigger-alpha.frag.cg
 program	XULM/Trigger AlphaBlend 0.2	1	-	pos-only.vert.cg	transparent-zero.frag.cg
-program	XULM/Unlit 2-sided	0	-	pos-only.vert.cg	unlit-color.frag.cg	blend=One:Zero blend_alpha=Zero:Zero
+program	XULM/Unlit 2-sided	0	-	pos-only.vert.cg	unlit-color.frag.cg	blend=One:Zero blend_alpha=One:Zero
 program	Unlit/Transparent ZWrite	0	-	blit.vert.cg	post-copy.frag.cg
 program	Legacy Shaders/Diffuse	2	-	prepass-base.vert.cg	prepass-base.frag.cg
 program	Legacy Shaders/Diffuse	3	-	prepass-final.vert.cg	legacy-diffuse-final.frag.cg
