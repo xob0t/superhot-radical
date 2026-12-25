@@ -470,9 +470,10 @@ class DecimateVitaMeshesTests(unittest.TestCase):
         self.assertTrue(dvm.is_submesh_excluded("level30", 44, 0, excl_sms))
         self.assertTrue(dvm.is_submesh_excluded("level30", 44, 3, excl_sms))
 
-    def test_quality_guards_reject_area_explosion_collapse_and_edge_explosion(self):
-        # 2x2 unit square split into 2x2 quads (8 triangles, total area=4.0, max edge=sqrt(2)~1.414)
-        # plus extra vertices for synthetic explosion/collapse/edge tests.
+    def test_quality_guards_reject_area_explosion_collapse_and_chord_explosions(self):
+        # 2x2 unit square split into 2x2 quads (8 triangles, total area=4.0,
+        # orig_max_edge=sqrt(2)~1.414, aabb_diag=2*sqrt(2)~2.828) plus extra
+        # vertices for synthetic explosion/collapse/out-of-AABB/chord tests.
         pos = np.array([
             [0.0, 0.0, 0.0],   # 0
             [1.0, 0.0, 0.0],   # 1
@@ -483,12 +484,12 @@ class DecimateVitaMeshesTests(unittest.TestCase):
             [0.0, 2.0, 0.0],   # 6
             [1.0, 2.0, 0.0],   # 7
             [2.0, 2.0, 0.0],   # 8
-            [10.0, 0.0, 0.0],  # 9 (far vertex for chord/edge explosion)
+            [10.0, 0.0, 0.0],  # 9 (far vertex outside AABB for chord/area explosion)
             [0.0, 10.0, 0.0],  # 10
-            [1.9, 0.0, 0.0],   # 11 (within 1.5x edge, exact area)
-            [0.0, 1.9, 0.0],   # 12
+            [4.0, 0.0, 0.0],   # 11 (outside AABB, area-matched long sliver)
+            [0.0, 2.0, 0.0],   # 12
         ], dtype="<f4")
-        # Original: 8 triangles covering [0,2]x[0,2], area=4.0, max_edge=sqrt(2)=1.4142
+        # Original: 8 triangles covering [0,2]x[0,2], area=4.0, max_edge=sqrt(2)=1.4142, aabb_diag=2*sqrt(2)=2.8284
         orig = np.array([
             0, 1, 4, 0, 4, 3,
             1, 2, 5, 1, 5, 4,
@@ -496,9 +497,9 @@ class DecimateVitaMeshesTests(unittest.TestCase):
             4, 5, 8, 4, 8, 7,
         ], dtype=np.uint32)
 
-        # Valid: area=3.5 (ratio 0.875 in [0.80, 1.25]), max edge <= 1.5*sqrt(2) (~2.12).
+        # Valid 1: partial planar collapse (area=3.5, ratio=0.875, edge_ratio=1.414).
         valid = np.array([
-            0, 2, 4,   # area 1.0, max edge 2.0 (ratio 1.414 <= 1.5)
+            0, 2, 4,   # area 1.0, max edge 2.0 (ratio 1.414)
             0, 4, 6,   # area 1.0
             4, 2, 8,   # area 1.0
             4, 8, 7,   # area 0.5
@@ -507,7 +508,15 @@ class DecimateVitaMeshesTests(unittest.TestCase):
         self.assertTrue(ok, f"expected valid quality, got {reason} {m}")
         self.assertIsNone(reason)
         self.assertAlmostEqual(m["area_ratio"], 0.875, places=4)
-        self.assertLessEqual(m["edge_ratio"], 1.50)
+        self.assertAlmostEqual(m["aabb_diag"], float(2.0 * np.sqrt(2.0)), places=4)
+
+        # Valid 2: clean lossless planar collapse (8 flat tris -> 2 flat tris spanning [0,2]x[0,2]).
+        # Exact area (ratio=1.0), edge_ratio=2.0, within AABB (new_diag_ratio=1.0) -> MUST PASS!
+        clean_flat = np.array([0, 2, 8, 0, 8, 6], dtype=np.uint32)
+        ok, reason, m = dvm.check_decimation_quality(pos, orig, clean_flat)
+        self.assertTrue(ok, f"expected clean flat collapse to pass, got {reason} {m}")
+        self.assertAlmostEqual(m["area_ratio"], 1.0, places=4)
+        self.assertAlmostEqual(m["edge_ratio"], 2.0, places=4)
 
         # Area collapse (< 0.80x): area=2.0 -> ratio 0.50 -> rejected as AreaCollapse.
         collapsed = np.array([0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4], dtype=np.uint32)
@@ -523,14 +532,45 @@ class DecimateVitaMeshesTests(unittest.TestCase):
         self.assertEqual(reason, "AreaExplosion")
         self.assertGreater(m["area_ratio"], 1.25)
 
-        # Max-edge explosion (> 1.50x) with preserved total area (~1.0x):
-        # 2 triangles spanning [0,2]x[0,2] have area=4.0 (ratio 1.0) but diagonal 2*sqrt(2)=2.828 (2.0x > 1.5x).
-        edge_exploded = np.array([0, 2, 8, 0, 8, 6], dtype=np.uint32)
-        ok, reason, m = dvm.check_decimation_quality(pos, orig, edge_exploded)
+        # Out-of-AABB edge jump with exact preserved area (4.0 -> 4.0) -> rejected as MaxEdgeExplosion.
+        oob_edge = np.array([0, 11, 12], dtype=np.uint32)  # base=4, height=2 => area=4.0, edge=sqrt(20)~4.47 > diag 2.83
+        ok, reason, m = dvm.check_decimation_quality(pos, orig, oob_edge)
         self.assertFalse(ok)
         self.assertEqual(reason, "MaxEdgeExplosion")
         self.assertAlmostEqual(m["area_ratio"], 1.0, places=4)
-        self.assertAlmostEqual(m["edge_ratio"], 2.0, places=4)
+        self.assertGreater(m["new_diag_ratio"], 1.0)
+
+        # Extreme >10x edge explosion spanning >35% of AABB diagonal (fine 12x12 grid -> 2 full-span tris):
+        # orig_max_edge = sqrt(2)/12, new_max_edge = sqrt(2) -> edge_ratio=12.0 > 10.0, new_diag_ratio=1.0 > 0.35.
+        gpos, _, _, _, gtris = _make_split_uv1_grid(12, 12)
+        # Find exact 4 outer corners (0,0), (1,0), (1,1), (0,1).
+        c00 = int(np.where((gpos[:, 0] == 0.0) & (gpos[:, 1] == 0.0))[0][0])
+        c10 = int(np.where((gpos[:, 0] == 1.0) & (gpos[:, 1] == 0.0))[0][0])
+        c11 = int(np.where((gpos[:, 0] == 1.0) & (gpos[:, 1] == 1.0))[0][0])
+        c01 = int(np.where((gpos[:, 0] == 0.0) & (gpos[:, 1] == 1.0))[0][0])
+        ok, reason, m = dvm.check_decimation_quality(gpos, gtris, np.array([c00, c10, c11, c00, c11, c01], dtype=np.uint32))
+        self.assertFalse(ok)
+        self.assertEqual(reason, "MaxEdgeExplosion")
+        self.assertGreater(m["edge_ratio"], dvm.MAX_EDGE_RATIO)
+        self.assertGreater(m["new_diag_ratio"], dvm.MAX_EDGE_DIAG_RATIO)
+
+        # Curved-conduit / wire chord inflation: area_ratio in (1.15, 1.25], edge_ratio > 1.50,
+        # and new_diag_ratio > 0.30 -> rejected as ChordExplosion.
+        # Add an overlapping extra triangle (area=4.8 -> ratio 1.20) with edge=2*sqrt(2) (er=2.0, nDR=1.0).
+        chord_pos = np.vstack([pos, [[0.0, 0.0, 0.0], [1.6, 0.0, 0.0], [0.0, 1.0, 0.0]]]).astype("<f4")
+        chord_inflated = np.array([0, 2, 8, 0, 8, 6, 13, 14, 15], dtype=np.uint32)  # area = 4.0 + 0.8 = 4.8 (1.20x)
+        ok, reason, m = dvm.check_decimation_quality(chord_pos, orig, chord_inflated)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "ChordExplosion")
+        self.assertAlmostEqual(m["area_ratio"], 1.20, places=4)
+        self.assertGreater(m["new_diag_ratio"], dvm.MAX_CHORD_DIAG_RATIO)
+
+        # High-detail submesh with localized edge growth (new_diag_ratio <= 0.30) and area_ratio=1.18
+        # (e.g. dense 38k->2.5k radiator mesh) -> MUST PASS!
+        ok, reason, m = dvm.check_decimation_quality(
+            chord_pos, orig, chord_inflated, max_chord_diag_ratio=1.05,
+        )
+        self.assertTrue(ok, f"expected localized edge growth below chord diag cap to pass, got {reason} {m}")
 
         # Non-finite (NaN) vertex coordinates must be cleanly rejected.
         nan_pos = pos.copy()
@@ -675,6 +715,45 @@ class DecimateVitaMeshesTests(unittest.TestCase):
                     deg_ib0 = np.array([0, 1, 1], dtype=dtype).tobytes()
                     with self.assertRaisesRegex(ValueError, "degenerate"):
                         dvm.patch_assets_meshes(src_path, {6: {0: deg_ib0}})
+
+    def test_real_scenes_level30_level32_level38_decimation_and_chord_guards(self):
+        try:
+            import UnityPy  # noqa: F401
+        except ImportError:
+            self.skipTest("UnityPy is not installed")
+        sys.path.insert(0, str(REPO / "tests"))
+        import test_vita_static_batch_scenes as batch_scenes
+
+        sh_data = batch_scenes.locate_sh_data()
+        if sh_data is None:
+            self.skipTest("SUPERHOT SH_Data directory not available")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = dvm.decimate_dir(
+                sh_data,
+                Path(tmp),
+                only_files={"level30", "level32", "level38"},
+            )
+        by_file = {f["file"]: f for f in summary["files"]}
+        self.assertIn("level30", by_file)
+        self.assertIn("level32", by_file)
+        self.assertIn("level38", by_file)
+
+        # level30 (TowerBorder): uniform cables + biurowiec-mini-01 + Cube_002 cleanly decimated (>200k saved).
+        lv30_saved = by_file["level30"]["tris_before"] - by_file["level30"]["tris_after"]
+        self.assertGreaterEqual(lv30_saved, 200_000)
+
+        # level32 (TowerCorridor): corridor cable bundles + server racks cleanly decimated (>400k saved).
+        lv32_saved = by_file["level32"]["tris_before"] - by_file["level32"]["tris_after"]
+        self.assertGreaterEqual(lv32_saved, 400_000)
+
+        # level38 (PowerPlant3): heavy pipes/buildings decimated (>300k saved), while curved-conduit
+        # chord explosions (Cylinder_004/002 AreaExplosion + Cylinder_002/001 ChordExplosion) remain rejected.
+        lv38_saved = by_file["level38"]["tris_before"] - by_file["level38"]["tris_after"]
+        self.assertGreaterEqual(lv38_saved, 300_000)
+        self.assertGreaterEqual(summary["quality_rejected"].get("AreaExplosion", 0), 16)
+        self.assertGreaterEqual(summary["quality_rejected"].get("ChordExplosion", 0), 12)
+        self.assertGreaterEqual(summary["dense_meshes_excluded"].get("WireSubMesh", 0), 8)
 
 
 if __name__ == "__main__":

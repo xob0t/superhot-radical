@@ -121,6 +121,40 @@ class ConsolidateVitaStaticBatchesUnitTests(unittest.TestCase):
         self.assertEqual(consol.extract_local_target_go_ids(b"\x00" * 16, go_ids, tf_to_go), set())
         self.assertEqual(consol.extract_local_target_go_ids(_make_mb_raw(988, 1, 482, "", b""), go_ids, tf_to_go), set())
 
+    def test_is_opaque_world_shader_allows_static_batched_concrete_dynamic_and_blocks_unsafe(self):
+        self.assertTrue(
+            consol.is_opaque_world_shader("XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA")
+        )
+        self.assertTrue(
+            consol.is_opaque_world_shader("XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA")
+        )
+        for blocked in (
+            "",
+            "XULM/Monitor screen (from custom texture)",
+            "XULM/Concrete Cutout 0.2",
+            "XULM/Concrete AlphaBlend 0.2",
+            "XULM/FINAL Glass XULM 2.5 (gradient map + minus)",
+            "XULM/Generic Crystal 0.8 fovindepepndent",
+            "XULM/Unlit 2-sided",
+        ):
+            self.assertFalse(consol.is_opaque_world_shader(blocked), f"{blocked} must remain blocked")
+
+    def test_parse_monitor_screen_material_list(self):
+        # 9-slot console payload matching level30 konrad-konsoleta-pulpit-03-model.
+        body9 = struct.pack("<i10ifi", 0, 9, 9, 1, 2, 3, 4, 5, 6, 7, 8, -1.0, 1)
+        raw9 = _make_mb_raw(181, 1, 42, "", body9)
+        self.assertEqual(consol.parse_monitor_screen_material_list(raw9), [9, 1, 2, 3, 4, 5, 6, 7, 8])
+
+        # Non-empty unaligned m_Name + 2-slot payload.
+        body2 = struct.pack("<i3ifi", 1, 2, 4, 5, -1.0, 1)
+        raw2 = _make_mb_raw(3019, 1, 42, "Mon", body2)
+        self.assertEqual(consol.parse_monitor_screen_material_list(raw2), [4, 5])
+
+        # Truncated or mismatched trailing bytes must fail closed (None).
+        self.assertIsNone(consol.parse_monitor_screen_material_list(b"\x00" * 16))
+        self.assertIsNone(consol.parse_monitor_screen_material_list(raw2 + b"\x00\x00\x00\x00"))
+        self.assertIsNone(consol.parse_monitor_screen_material_list(raw2[:-4]))
+
 
 class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
     def test_all_39_scenes_have_zero_excluded_or_cross_target_merge_members(self):
@@ -153,7 +187,7 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
             elif lv == "level30":
                 level30_touched = plan["touched_mrs"]
 
-            # Independently verify every MR in every merge group has zero excluded
+            # Independently verify every MR in every cross-renderer merge group has zero excluded
             # components or cross-object visibility targets on self or any ancestor.
             for gk, items in plan["merge_groups"].items():
                 for mr_pid, _, _, _ in items:
@@ -172,6 +206,27 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
                             break
                         cur = parent_go.get(cur, 0)
                         seen += 1
+
+            # Independently verify every intra-renderer group is strictly single-MR, never disables
+            # its MR, never overlaps cross-MR groups, and only carries monitor-screen exclusions.
+            disabled_set = set(plan["mrs_to_disable"])
+            for (mesh_pid, mr_pid, rep_si), items in plan["intra_renderer_groups"].items():
+                self.assertEqual({it[0] for it in items}, {mr_pid})
+                self.assertNotIn(mr_pid, disabled_set)
+                self.assertNotIn(mr_pid, plan["touched_mrs"])
+                _, mr = mrs[mr_pid]
+                go_id = int((mr.get("m_GameObject") or {}).get("m_PathID", 0))
+                cur = go_id
+                seen = 0
+                while cur and seen < 256:
+                    reasons = comps_by_go.get(cur)
+                    if reasons and not reasons.issubset(consol.INTRA_RENDERER_MONITOR_SCRIPTS):
+                        violations.append(
+                            f"{lv} intra mr={mr_pid} blocked by non-monitor exclusion {sorted(reasons)}"
+                        )
+                        break
+                    cur = parent_go.get(cur, 0)
+                    seen += 1
 
             # Verify level24 Ending (GO 1082) and all its descendants are never touched.
             if lv == "level24":
@@ -272,6 +327,74 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
             patched_sms[patched_2948["m_StaticBatchInfo"]["firstSubMesh"]]["indexCount"],
             expected_floor_wall_indices,
         )
+
+    def test_level30_and_level32_dynamic_concrete_and_intra_renderer_monitor_consolidation(self):
+        if UnityPy is None:
+            self.skipTest("UnityPy is not installed")
+        sh_data = batch_scenes.locate_sh_data()
+        if sh_data is None:
+            self.skipTest("SUPERHOT SH_Data directory not available")
+
+        # level30 (TowerBorder):
+        # - 16 static-batched biurowiec-mini-01-model (XULM/Concrete DYNAMIC) MRs merge into 1 draw (-15 draws)
+        #   while PiramidaFogOverrider stays excluded.
+        # - 8 konrad-konsoleta-pulpit-03-model consoles merge 9 duplicate XULM/Monitor screen slots into slot 1
+        #   intra-renderer (-64 draws) without disabling any console MR or mutating m_Materials.
+        lv30_bytes = (sh_data / "level30").read_bytes()
+        plan30 = consol.plan_level_consolidation(lv30_bytes, sh_data, "level30")
+        self.assertEqual(len(plan30["intra_renderer_groups"]), 8)
+
+        patched30, sum30 = consol.consolidate_level_bytes(lv30_bytes, sh_data, "level30")
+        self.assertEqual(sum30["intra_renderer_draws_saved"], 64)
+        self.assertGreaterEqual(sum30["draws_saved"], 370)
+
+        # Verify biurowiec-mini-01-model (16 MRs) consolidated down to 1 keeper + 15 disabled.
+        biurowiec_mrs = [
+            mr_pid for mr_pid, (_, mr) in plan30["mrs"].items()
+            if plan30["objs"].get(mr["m_GameObject"]["m_PathID"], {}).get("m_Name") == "biurowiec-mini-01-model"
+            and (mr.get("m_StaticBatchInfo") or {}).get("subMeshCount", 0) > 0
+        ]
+        self.assertEqual(len(biurowiec_mrs), 16)
+        self.assertEqual(sum(1 for p in biurowiec_mrs if p in plan30["mrs_to_disable"]), 15)
+        self.assertEqual(sum(1 for p in biurowiec_mrs if p in plan30["keeper_mrs"]), 1)
+
+        # Re-read patched level30: verify every console MR stays enabled with intact 10-slot m_Materials,
+        # slot 1 carries all 9 monitor screen submeshes' indices, and slots 2..9 have indexCount == 0.
+        orig30_env = UnityPy.load(io.BytesIO(lv30_bytes))
+        patched30_env = UnityPy.load(io.BytesIO(patched30))
+        console_mrs = (3851, 4013, 4278, 4418, 4464, 4465, 4485, 4616)
+        for mr_pid in console_mrs:
+            orig_mr = orig30_env.file.objects[mr_pid].read_typetree()
+            new_mr = patched30_env.file.objects[mr_pid].read_typetree()
+            self.assertTrue(new_mr["m_Enabled"])
+            self.assertEqual(len(new_mr["m_Materials"]), 10)
+            fs = orig_mr["m_StaticBatchInfo"]["firstSubMesh"]
+            go = orig30_env.file.objects[orig_mr["m_GameObject"]["m_PathID"]].read_typetree()
+            mf = next(
+                orig30_env.file.objects[c["component"]["m_PathID"]].read_typetree()
+                for c in go["m_Component"]
+                if orig30_env.file.objects[c["component"]["m_PathID"]].type.name == "MeshFilter"
+            )
+            mesh_pid = mf["m_Mesh"]["m_PathID"]
+            orig_sms = orig30_env.file.objects[mesh_pid].read_typetree()["m_SubMeshes"]
+            new_sms = patched30_env.file.objects[mesh_pid].read_typetree()["m_SubMeshes"]
+            expected_screen_indices = sum(orig_sms[fs + s]["indexCount"] for s in range(1, 10))
+            self.assertEqual(new_sms[fs]["indexCount"], orig_sms[fs]["indexCount"])
+            self.assertEqual(new_sms[fs + 1]["indexCount"], expected_screen_indices)
+            for s in range(2, 10):
+                self.assertEqual(new_sms[fs + s]["indexCount"], 0)
+
+        # level36 (Office236): dual-MonitorScreenController consoles keep [0,2,3] and [4,5] separate (-6 draws).
+        lv36_bytes = (sh_data / "level36").read_bytes()
+        plan36 = consol.plan_level_consolidation(lv36_bytes, sh_data, "level36")
+        self.assertEqual(len(plan36["intra_renderer_groups"]), 4)
+        _, sum36 = consol.consolidate_level_bytes(lv36_bytes, sh_data, "level36")
+        self.assertEqual(sum36["intra_renderer_draws_saved"], 6)
+
+        # level32 (TowerCorridor): static-batch consolidation saves >= 400 draws cleanly.
+        lv32_bytes = (sh_data / "level32").read_bytes()
+        _, sum32 = consol.consolidate_level_bytes(lv32_bytes, sh_data, "level32")
+        self.assertGreaterEqual(sum32["draws_saved"], 400)
 
 
 if __name__ == "__main__":

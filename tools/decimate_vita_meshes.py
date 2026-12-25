@@ -75,11 +75,19 @@ DEFAULT_MAX_ERROR = 0.015
 
 # Hard post-decimation geometry quality guards (always enforced in Python).
 # Any decimated submesh whose total triangle surface area ratio falls outside
-# [MIN_AREA_RATIO, MAX_AREA_RATIO] or whose max triangle edge length grows by
-# more than MAX_EDGE_RATIO is rejected so the original submesh stays intact.
+# [MIN_AREA_RATIO, MAX_AREA_RATIO] is rejected. Edge growth is guarded relative
+# to the original submesh AABB diagonal so clean planar/grid/cable collapses
+# (e.g. biurowiec-mini-01 flat facades, muscle-cable-00/01, Cube_002) succeed
+# while genuine chord explosions (out-of-AABB jumps, >10x edge blowups across
+# >35% of diagonal, or >15% area-inflating chords spanning >30% of diagonal)
+# are rejected so the original submesh stays intact.
 MIN_AREA_RATIO = 0.80
 MAX_AREA_RATIO = 1.25
-MAX_EDGE_RATIO = 1.50
+MAX_EDGE_RATIO = 10.0
+MAX_EDGE_DIAG_RATIO = 0.35
+MAX_CHORD_EDGE_RATIO = 1.50
+MAX_CHORD_AREA_RATIO = 1.15
+MAX_CHORD_DIAG_RATIO = 0.30
 
 # Components on a GameObject or any Transform ancestor that disqualify a
 # readable (m_IsReadable == True) mesh from static-prop decimation.
@@ -668,13 +676,13 @@ def is_submesh_excluded(
     return (fkey, pid, None) in excluded_submeshes or (fkey, pid, int(submesh_idx)) in excluded_submeshes
 
 
-def _mesh_geometry_metrics(pos, indices) -> tuple[float, float]:
-    """Compute `(total_surface_area, max_triangle_edge_length)` for a triangle index list."""
+def _mesh_geometry_metrics(pos, indices) -> tuple[float, float, float]:
+    """Compute `(total_surface_area, max_triangle_edge_length, aabb_diag)` for a triangle index list."""
     import numpy as np
 
     tris = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
     if len(tris) == 0:
-        return 0.0, 0.0
+        return 0.0, 0.0, 0.0
     p0 = pos[tris[:, 0]].astype(np.float64, copy=False)
     p1 = pos[tris[:, 1]].astype(np.float64, copy=False)
     p2 = pos[tris[:, 2]].astype(np.float64, copy=False)
@@ -687,7 +695,10 @@ def _mesh_geometry_metrics(pos, indices) -> tuple[float, float]:
         float(np.einsum("ij,ij->i", e12, e12).max()),
         float(np.einsum("ij,ij->i", e20, e20).max()),
     )
-    return area, float(np.sqrt(max_edge_sq))
+    used_pos = pos[np.unique(tris)].astype(np.float64, copy=False)
+    aabb_ext = used_pos.max(axis=0) - used_pos.min(axis=0)
+    aabb_diag = float(np.linalg.norm(aabb_ext))
+    return area, float(np.sqrt(max_edge_sq)), aabb_diag
 
 
 def check_decimation_quality(
@@ -698,18 +709,28 @@ def check_decimation_quality(
     min_area_ratio: float = MIN_AREA_RATIO,
     max_area_ratio: float = MAX_AREA_RATIO,
     max_edge_ratio: float = MAX_EDGE_RATIO,
+    max_edge_diag_ratio: float = MAX_EDGE_DIAG_RATIO,
+    max_chord_edge_ratio: float = MAX_CHORD_EDGE_RATIO,
+    max_chord_area_ratio: float = MAX_CHORD_AREA_RATIO,
+    max_chord_diag_ratio: float = MAX_CHORD_DIAG_RATIO,
 ) -> tuple[bool, str | None, dict[str, float]]:
     """Enforce hard post-decimation geometry quality guards.
 
-    Rejects any decimated submesh whose total triangle surface area ratio falls
-    outside `[min_area_ratio, max_area_ratio]` (default `[0.80, 1.25]`) OR whose
-    maximum triangle edge length increases by more than `max_edge_ratio` (default
-    `1.50x`), keeping the original submesh intact.
+    Rejects any decimated submesh whose:
+    1. Total triangle surface area ratio falls outside `[min_area_ratio, max_area_ratio]`
+       (default `[0.80, 1.25]`),
+    2. Max triangle edge exceeds the original submesh AABB diagonal (out-of-AABB jump),
+    3. Max triangle edge grows by more than `max_edge_ratio` (default `10.0x`) AND spans
+       more than `max_edge_diag_ratio` (default `0.35`) of the original AABB diagonal, OR
+    4. Max triangle edge grows by more than `max_chord_edge_ratio` (default `1.50x`),
+       surface area inflates past `max_chord_area_ratio` (default `1.15x`), AND the new
+       max edge spans more than `max_chord_diag_ratio` (default `0.30`) of the original
+       AABB diagonal (curved-conduit / wire chord explosion).
     """
-    orig_area, orig_max_edge = _mesh_geometry_metrics(pos, orig_indices)
-    new_area, new_max_edge = _mesh_geometry_metrics(pos, new_indices)
-    if (not math.isfinite(orig_area) or not math.isfinite(orig_max_edge)
-            or orig_area <= 1e-12 or orig_max_edge <= 1e-12):
+    orig_area, orig_max_edge, aabb_diag = _mesh_geometry_metrics(pos, orig_indices)
+    new_area, new_max_edge, _ = _mesh_geometry_metrics(pos, new_indices)
+    if (not math.isfinite(orig_area) or not math.isfinite(orig_max_edge) or not math.isfinite(aabb_diag)
+            or orig_area <= 1e-12 or orig_max_edge <= 1e-12 or aabb_diag <= 1e-12):
         return False, "DegenerateOriginal", {
             "orig_area": orig_area,
             "new_area": new_area,
@@ -717,6 +738,8 @@ def check_decimation_quality(
             "orig_max_edge": orig_max_edge,
             "new_max_edge": new_max_edge,
             "edge_ratio": 0.0,
+            "aabb_diag": aabb_diag,
+            "new_diag_ratio": 0.0,
         }
     if not math.isfinite(new_area) or not math.isfinite(new_max_edge):
         return False, "NonFiniteOutput", {
@@ -726,9 +749,12 @@ def check_decimation_quality(
             "orig_max_edge": orig_max_edge,
             "new_max_edge": new_max_edge,
             "edge_ratio": float("nan"),
+            "aabb_diag": aabb_diag,
+            "new_diag_ratio": float("nan"),
         }
     area_ratio = new_area / orig_area
     edge_ratio = new_max_edge / orig_max_edge
+    new_diag_ratio = new_max_edge / aabb_diag
     metrics = {
         "orig_area": orig_area,
         "new_area": new_area,
@@ -736,13 +762,23 @@ def check_decimation_quality(
         "orig_max_edge": orig_max_edge,
         "new_max_edge": new_max_edge,
         "edge_ratio": edge_ratio,
+        "aabb_diag": aabb_diag,
+        "new_diag_ratio": new_diag_ratio,
     }
     if not (math.isfinite(area_ratio) and area_ratio >= min_area_ratio):
         return False, "AreaCollapse", metrics
     if not (area_ratio <= max_area_ratio):
         return False, "AreaExplosion", metrics
-    if not (math.isfinite(edge_ratio) and edge_ratio <= max_edge_ratio):
+    if not math.isfinite(edge_ratio) or not math.isfinite(new_diag_ratio):
+        return False, "NonFiniteOutput", metrics
+    if new_max_edge > aabb_diag * (1.0 + 1e-4):
         return False, "MaxEdgeExplosion", metrics
+    if edge_ratio > max_edge_ratio and new_diag_ratio > max_edge_diag_ratio:
+        return False, "MaxEdgeExplosion", metrics
+    if (edge_ratio > max_chord_edge_ratio
+            and area_ratio > max_chord_area_ratio
+            and new_diag_ratio > max_chord_diag_ratio):
+        return False, "ChordExplosion", metrics
     return True, None, metrics
 
 
@@ -1106,6 +1142,10 @@ def _run_decimation(
     min_area_ratio: float = MIN_AREA_RATIO,
     max_area_ratio: float = MAX_AREA_RATIO,
     max_edge_ratio: float = MAX_EDGE_RATIO,
+    max_edge_diag_ratio: float = MAX_EDGE_DIAG_RATIO,
+    max_chord_edge_ratio: float = MAX_CHORD_EDGE_RATIO,
+    max_chord_area_ratio: float = MAX_CHORD_AREA_RATIO,
+    max_chord_diag_ratio: float = MAX_CHORD_DIAG_RATIO,
     only_files: set[str] | None = None,
     cache_dir: Path | None = None,
     recorded: dict[str, dict] | None = None,
@@ -1233,6 +1273,10 @@ def _run_decimation(
                         min_area_ratio=min_area_ratio,
                         max_area_ratio=max_area_ratio,
                         max_edge_ratio=max_edge_ratio,
+                        max_edge_diag_ratio=max_edge_diag_ratio,
+                        max_chord_edge_ratio=max_chord_edge_ratio,
+                        max_chord_area_ratio=max_chord_area_ratio,
+                        max_chord_diag_ratio=max_chord_diag_ratio,
                     )
                     if not q_ok:
                         quality_rejected[q_reason] = quality_rejected.get(q_reason, 0) + 1
@@ -1327,6 +1371,10 @@ def _run_decimation(
         "min_area_ratio": min_area_ratio,
         "max_area_ratio": max_area_ratio,
         "max_edge_ratio": max_edge_ratio,
+        "max_edge_diag_ratio": max_edge_diag_ratio,
+        "max_chord_edge_ratio": max_chord_edge_ratio,
+        "max_chord_area_ratio": max_chord_area_ratio,
+        "max_chord_diag_ratio": max_chord_diag_ratio,
         "collider_meshes_excluded": len(collider_meshes),
         "skinned_meshes_excluded": len(skinned_meshes),
         "particle_meshes_excluded": len(particle_meshes),

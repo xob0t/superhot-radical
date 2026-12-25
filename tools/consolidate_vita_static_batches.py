@@ -65,7 +65,7 @@ sys.path.insert(0, str(HERE))
 import port  # noqa: E402
 
 ALIGN_FLAG = 0x4000
-CONSOLIDATION_VERSION = 2
+CONSOLIDATION_VERSION = 3
 
 # Components on a GameObject or ANY Transform ancestor that disqualify a
 # static-batched MeshRenderer from consolidation. Note: `Animator` is checked
@@ -154,7 +154,12 @@ CROSS_OBJECT_VISIBILITY_SCRIPTS = frozenset({
 })
 
 # Only consolidate opaque world shaders (exact prefix/name whitelist + strict
-# transparent/cutout/glass/dynamic/particle/fov-indep exclusion).
+# transparent/cutout/glass/particle/fov-indep exclusion).
+# Note: `XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA`
+# is RenderType=Opaque and uses the exact same Vita Cg vertex/fragment shaders as
+# `XULM/Concrete`; it is safe to consolidate when Unity already static-batched it
+# into a Combined Mesh with identical material/lightmap/layer and zero excluded
+# components on the GameObject or ancestor chain.
 ALLOWED_OPAQUE_SHADER_PREFIXES = (
     "XULM/Concrete",
     "XULM/Emissive",
@@ -169,7 +174,6 @@ ALLOWED_OPAQUE_SHADER_PREFIXES = (
 )
 
 FORBIDDEN_SHADER_SUBSTRINGS = (
-    "DYNAMIC",
     "Glass",
     "glass",
     "Transparent",
@@ -179,6 +183,7 @@ FORBIDDEN_SHADER_SUBSTRINGS = (
     "Particle",
     "particle",
     "FOV INDEPENDENT",
+    "fovindep",
     "Always On Top",
     "Alpha",
     "Fade",
@@ -188,6 +193,20 @@ FORBIDDEN_SHADER_SUBSTRINGS = (
     "2-sided",
     "Decal",
 )
+
+# Strictly intra-renderer duplicate monitor-screen submesh merging:
+# Multi-screen consoles (e.g. konrad-konsoleta-pulpit-03-model in level30/level16)
+# assign 8-9 duplicate slots of the same XULM/Monitor screen material to a single
+# MonitorScreenController.materialList on one static-batched MeshRenderer. Merging
+# identical-material slots owned by the same MonitorScreenController into the first
+# slot's submesh (zeroing the trailing duplicate SubMesh indexCounts while leaving
+# m_Materials and materialList untouched) eliminates 64 draws in level30 (-126
+# across 6 scenes) without ever disabling or cross-merging monitor renderers.
+INTRA_RENDERER_MONITOR_SCRIPTS = frozenset({
+    "MonitorScreenController",
+    "MonitorScreenDistributor",
+})
+MONITOR_SCREEN_SHADER_PREFIX = "XULM/Monitor screen"
 
 
 def is_opaque_world_shader(shader_name: str) -> bool:
@@ -199,6 +218,33 @@ def is_opaque_world_shader(shader_name: str) -> bool:
     return any(shader_name.startswith(pref) for pref in ALLOWED_OPAQUE_SHADER_PREFIXES)
 
 
+def parse_monitor_screen_material_list(raw: bytes) -> list[int] | None:
+    """Parse `MonitorScreenController.materialList` from raw serialized MonoBehaviour bytes.
+
+    Verified serialized layout of MonitorScreenController after the standard
+    Unity MonoBehaviour header + 4-byte-aligned `m_Name`:
+      body[0..3]:       bool overrideScreenWithCamera (u8 + 3 pad)
+      body[4..7]:       int32 materialList.Length (N)
+      body[8..8+4*N]:   int32[N] materialList
+      body[8+4*N..+4]:  float32 Delay
+      body[12+4*N..+4]: bool HasPlayedSoundAlready (u8 + 3 pad)
+    Returns `None` if the payload does not match this exact layout.
+    """
+    if len(raw) < 32:
+        return None
+    name_len = struct.unpack_from("<i", raw, 28)[0]
+    if name_len < 0:
+        return None
+    body_off = 32 + _align4(name_len)
+    if body_off > len(raw) - 16:
+        return None
+    body = raw[body_off:]
+    count = struct.unpack_from("<i", body, 4)[0]
+    if count < 0 or len(body) != 16 + 4 * count:
+        return None
+    return list(struct.unpack_from(f"<{count}i", body, 8))
+
+
 def consolidation_rules_digest() -> str:
     """Stable SHA-256 of exclusion & shader rules so stale consolidated outputs invalidate."""
     payload = {
@@ -207,6 +253,8 @@ def consolidation_rules_digest() -> str:
         "cross_object_visibility_scripts": sorted(CROSS_OBJECT_VISIBILITY_SCRIPTS),
         "allowed_opaque_shader_prefixes": list(ALLOWED_OPAQUE_SHADER_PREFIXES),
         "forbidden_shader_substrings": list(FORBIDDEN_SHADER_SUBSTRINGS),
+        "intra_renderer_monitor_scripts": sorted(INTRA_RENDERER_MONITOR_SCRIPTS),
+        "monitor_screen_shader_prefix": MONITOR_SCREEN_SHADER_PREFIX,
     }
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
@@ -489,6 +537,7 @@ def plan_level_consolidation(
     collider_meshes = set()
     comps_by_go = collections.defaultdict(set)
     cross_obj_mbs: list[tuple[str, bytes]] = []
+    monitor_controllers_by_go: dict[int, list[list[int] | None]] = collections.defaultdict(list)
     scripts_cache = {}
     mat_shader_cache = {}
 
@@ -532,6 +581,8 @@ def plan_level_consolidation(
                 cname = scripts_cache[skey]
                 if cname in EXCLUDED_COMPONENTS:
                     comps_by_go[go_id].add(cname)
+                if cname == "MonitorScreenController":
+                    monitor_controllers_by_go[go_id].append(parse_monitor_screen_material_list(r.get_raw_data()))
                 if cname in CROSS_OBJECT_VISIBILITY_SCRIPTS:
                     cross_obj_mbs.append((cname, r.get_raw_data()))
 
@@ -575,6 +626,17 @@ def plan_level_consolidation(
             seen += 1
         return False
 
+    def excluded_in_chain(go_id: int) -> set[str]:
+        reasons: set[str] = set()
+        cur = go_id
+        seen = 0
+        while cur and seen < 256:
+            if comps_by_go.get(cur):
+                reasons |= comps_by_go[cur]
+            cur = parent_go.get(cur, 0)
+            seen += 1
+        return reasons
+
     def get_material_shader_name(mat_ptr: dict) -> str:
         mkey = resolve(level_name, mat_ptr)
         if mkey is None:
@@ -595,9 +657,12 @@ def plan_level_consolidation(
         return mat_shader_cache[mkey]
 
     # Collect eligible static-batched (mr_pid, slot_idx, submesh_idx) grouped by
-    # (mesh_pid, mat_key, lm_index, layer, receive_shadows, cast_shadows).
+    # (mesh_pid, mat_key, lm_index, layer, receive_shadows, cast_shadows), plus
+    # strictly intra-renderer duplicate monitor-screen slot groups on static-batched
+    # MonitorScreenController MeshRenderers.
     groups = collections.defaultdict(list)  # group_key -> list[(mr_pid, slot, sub_idx, sc)]
     mr_slots = {}  # mr_pid -> (mesh_pid, first_sub, sub_count, eligible_slot_count)
+    intra_renderer_groups = {}  # (mesh_pid, mr_pid, rep_sub_idx) -> list[(mr_pid, slot, sub_idx, sc)]
 
     for mr_pid, (mr_obj, mr) in mrs.items():
         if not mr.get("m_Enabled", False):
@@ -610,7 +675,7 @@ def plan_level_consolidation(
         if int(br.get("m_PathID", 0)) != 0:
             continue
         go_id = int((mr.get("m_GameObject") or {}).get("m_PathID", 0))
-        if not go_id or not is_active_in_hierarchy(go_id) or has_excluded_in_chain(go_id):
+        if not go_id or not is_active_in_hierarchy(go_id):
             continue
         mp = mfs.get(go_id) or {}
         if int(mp.get("m_FileID", 0)) != 0:
@@ -634,6 +699,55 @@ def plan_level_consolidation(
         mats = mr.get("m_Materials") or []
         if not mats:
             continue
+
+        chain_excl = excluded_in_chain(go_id)
+        if chain_excl:
+            # Never cross-merge renderers with excluded components. Allow strictly
+            # intra-renderer duplicate slot consolidation ONLY for MonitorScreenController
+            # consoles whose sole excluded ancestor components are monitor-screen scripts.
+            if (
+                sc >= 2
+                and chain_excl.issubset(INTRA_RENDERER_MONITOR_SCRIPTS)
+                and go_id in monitor_controllers_by_go
+            ):
+                ctrl_lists = monitor_controllers_by_go[go_id]
+                if ctrl_lists and all(ml is not None for ml in ctrl_lists):
+                    claimed_slots: set[int] = set()
+                    disjoint = True
+                    per_ctrl_slots: list[list[int]] = []
+                    for ml in ctrl_lists:
+                        uniq_slots = sorted({s for s in ml if 0 <= s < sc})
+                        if claimed_slots.intersection(uniq_slots):
+                            disjoint = False
+                            break
+                        claimed_slots.update(uniq_slots)
+                        per_ctrl_slots.append(uniq_slots)
+                    if disjoint:
+                        for uniq_slots in per_ctrl_slots:
+                            by_mat: dict[tuple[int, int], list[tuple[int, int]]] = collections.defaultdict(list)
+                            for slot in uniq_slots:
+                                si = fs + slot
+                                sm = sms[si]
+                                if (
+                                    int(sm.get("topology", 0)) != 0
+                                    or int(sm.get("baseVertex", 0)) != 0
+                                    or int(sm.get("indexCount", 0)) == 0
+                                ):
+                                    continue
+                                mat_ptr = mats[slot] if slot < len(mats) else mats[0]
+                                sname = get_material_shader_name(mat_ptr)
+                                if not sname.startswith(MONITOR_SCREEN_SHADER_PREFIX):
+                                    continue
+                                mat_key = (int(mat_ptr.get("m_FileID", 0)), int(mat_ptr.get("m_PathID", 0)))
+                                by_mat[mat_key].append((slot, si))
+                            for slot_pairs in by_mat.values():
+                                if len(slot_pairs) >= 2:
+                                    rep_si = slot_pairs[0][1]
+                                    intra_renderer_groups[(mesh_pid, mr_pid, rep_si)] = [
+                                        (mr_pid, slot, si, sc) for slot, si in slot_pairs
+                                    ]
+            continue
+
         lm = int(mr.get("m_LightmapIndex", 65535))
         layer = int(objs[go_id].get("m_Layer", 0))
         recv_sh = int(bool(mr.get("m_ReceiveShadows", 1)))
@@ -702,6 +816,20 @@ def plan_level_consolidation(
             if it[2] != rep_si:
                 absorbed_subs_by_mesh[mesh_pid].add(it[2])
 
+    # Fold strictly intra-renderer MonitorScreenController duplicate slot groups into
+    # the same Combined Mesh submesh map. These renderers are NEVER disabled and NEVER
+    # cross-merged with any other renderer.
+    for (mesh_pid, mr_pid, rep_si), items in sorted(intra_renderer_groups.items()):
+        member_subs = [it[2] for it in items]
+        if rep_si in keeper_subs_by_mesh[mesh_pid] or rep_si in absorbed_subs_by_mesh[mesh_pid]:
+            raise ValueError(f"{level_name} mesh={mesh_pid} mr={mr_pid} sm={rep_si}: intra-MR overlap with cross-MR group")
+        keeper_subs_by_mesh[mesh_pid][rep_si] = member_subs
+        for it in items:
+            if it[2] != rep_si:
+                if it[2] in keeper_subs_by_mesh[mesh_pid] or it[2] in absorbed_subs_by_mesh[mesh_pid]:
+                    raise ValueError(f"{level_name} mesh={mesh_pid} mr={mr_pid} sm={it[2]}: intra-MR overlap")
+                absorbed_subs_by_mesh[mesh_pid].add(it[2])
+
     # Safety check: an MR can be disabled ONLY if EVERY ONE of its non-empty
     # submeshes was absorbed (i.e. it owns zero keeper slots AND zero non-merged slots).
     mrs_to_disable = []
@@ -728,6 +856,7 @@ def plan_level_consolidation(
         "comps_by_go": comps_by_go,
         "cross_object_targets": cross_object_targets,
         "merge_groups": merge_groups,
+        "intra_renderer_groups": intra_renderer_groups,
         "keeper_mrs": keeper_mrs,
         "keeper_slot_for_group": keeper_slot_for_group,
         "absorbed_subs_by_mesh": absorbed_subs_by_mesh,
@@ -754,7 +883,8 @@ def consolidate_level_bytes(
 
     plan = plan_level_consolidation(src_bytes, data_dir, level_name)
     merge_groups = plan["merge_groups"]
-    if not merge_groups:
+    intra_groups = plan["intra_renderer_groups"]
+    if not merge_groups and not intra_groups:
         return src_bytes, {
             "level": level_name,
             "meshes_patched": 0,
@@ -762,6 +892,7 @@ def consolidate_level_bytes(
             "submeshes_before": 0,
             "submeshes_after": 0,
             "draws_saved": 0,
+            "intra_renderer_draws_saved": 0,
         }
 
     mrs = plan["mrs"]
@@ -770,8 +901,13 @@ def consolidate_level_bytes(
     absorbed_subs_by_mesh = plan["absorbed_subs_by_mesh"]
     mrs_to_disable = plan["mrs_to_disable"]
 
-    submeshes_before = sum(len(items) for items in merge_groups.values())
-    submeshes_after = len(merge_groups)
+    cross_before = sum(len(items) for items in merge_groups.values())
+    cross_after = len(merge_groups)
+    intra_before = sum(len(items) for items in intra_groups.values())
+    intra_after = len(intra_groups)
+    submeshes_before = cross_before + intra_before
+    submeshes_after = cross_after + intra_after
+    intra_draws_saved = intra_before - intra_after
     draws_saved = submeshes_before - submeshes_after
     if draws_saved < min_saved_draws:
         return src_bytes, {
@@ -781,6 +917,7 @@ def consolidate_level_bytes(
             "submeshes_before": submeshes_before,
             "submeshes_after": submeshes_after,
             "draws_saved": 0,
+            "intra_renderer_draws_saved": 0,
         }
 
     # Build in-place patches!
@@ -986,6 +1123,7 @@ def consolidate_level_bytes(
         "submeshes_before": submeshes_before,
         "submeshes_after": submeshes_after,
         "draws_saved": draws_saved,
+        "intra_renderer_draws_saved": intra_draws_saved,
     }
 
 
