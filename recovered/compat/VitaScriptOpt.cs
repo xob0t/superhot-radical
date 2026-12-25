@@ -1193,7 +1193,7 @@ namespace SHCompat
         static bool s_PhysConfigParsed;
         static int s_MaxActiveDebris = 12;
         static int s_HardMaxActiveDebris = 16;
-        static int s_MaxActiveRagdolls = 1;
+        static int s_MaxActiveRagdolls = 2;
         static int s_SoftVisibleFrozenDebris = 6;
         static int s_MaxVisibleFrozenDebris = 8;
         static int s_MaxVisibleFrozenRagdolls = 1;
@@ -1205,14 +1205,10 @@ namespace SHCompat
         static bool s_RecordDebrisShards = true;
         static float s_MaxShardConstantForceTime = 0.25f;
         static float s_DebrisGraceTime = 0.30f;
-        static float s_DebrisUnscaledGraceTime = 0.80f;
-        static float s_DebrisEmergencyUnscaledGraceTime = 0.35f;
         static float s_DebrisAutoFreezeTime = 0.70f;
-        static float s_DebrisUnscaledAutoFreezeTime = 2.0f;
-        static float s_RagdollGraceTime = 0.55f;
-        static float s_RagdollUnscaledGraceTime = 0.80f;
-        static float s_RagdollAutoFreezeTime = 1.2f;
-        static float s_RagdollUnscaledAutoFreezeTime = 3.0f;
+        static float s_RagdollGraceTime = 1.10f;
+        static float s_RagdollSettledFreezeTime = 1.35f;
+        static float s_RagdollAutoFreezeTime = 2.0f;
         static float s_VisibleDebrisGraceTime = 1.2f;
 
         // --- Vita combat update / replay / burst-particle budgets ---
@@ -1235,7 +1231,6 @@ namespace SHCompat
             public Rigidbody Body;
             public GameObject Go;
             public float SpawnTime;
-            public float SpawnUnscaledTime;
         }
 
         struct RagdollEntry
@@ -1245,7 +1240,6 @@ namespace SHCompat
             public Rigidbody[] Bodies;
             public PiotrThis Recorder;
             public float SpawnTime;
-            public float SpawnUnscaledTime;
         }
 
         static int s_PhysSceneHandle = int.MinValue;
@@ -2258,7 +2252,6 @@ namespace SHCompat
             }
             EnsurePhysConfig();
             rb.collisionDetectionMode = s_KeepDebrisCCD ? mode : CollisionDetectionMode.Discrete;
-            rb.sleepThreshold = 0.08f;
         }
 
         public static float EffectiveConstantForceDuration(float originalDuration)
@@ -2388,7 +2381,7 @@ namespace SHCompat
             }
         }
 
-        static void PruneVisibleFrozenQueues(float now, float unscaledNow)
+        static void PruneVisibleFrozenQueues(float now)
         {
             int softLimit = s_MaxVisibleFrozenDebris < s_SoftVisibleFrozenDebris
                 ? s_MaxVisibleFrozenDebris
@@ -2411,9 +2404,8 @@ namespace SHCompat
                 int count = s_FrozenDebris.Count;
                 int totalVisible = count + s_ActiveDebris.Count;
                 float age = now - e.SpawnTime;
-                float uAge = unscaledNow - e.SpawnUnscaledTime;
-                bool settledAge = age >= 0.8f || uAge >= 1.8f;
-                bool pressureAge = age >= 0.5f || uAge >= 1.1f;
+                bool settledAge = age >= 0.8f;
+                bool pressureAge = age >= 0.5f;
                 bool overTotal = totalVisible > (s_MaxVisibleFrozenDebris + 6) && pressureAge;
                 bool overHard = (count > s_MaxVisibleFrozenDebris && settledAge) || overTotal;
                 bool overSoft = !overHard && count > softLimit && settledAge &&
@@ -2440,7 +2432,7 @@ namespace SHCompat
                     continue;
                 }
                 if (s_FrozenRagdolls.Count > maxVisRagdolls &&
-                    ((now - e.SpawnTime) >= s_VisibleDebrisGraceTime || (unscaledNow - e.SpawnUnscaledTime) >= 2.5f))
+                    (now - e.SpawnTime) >= s_VisibleDebrisGraceTime)
                 {
                     Renderer[] rs = e.Root.GetComponentsInChildren<Renderer>(false);
                     if (rs != null)
@@ -2529,7 +2521,7 @@ namespace SHCompat
             UnityEngine.Object.Destroy(mc);
         }
 
-        static void AddDebrisBody(Rigidbody rb, GameObject go, float now, float unscaledNow, bool bodyFragment = false)
+        static void AddDebrisBody(Rigidbody rb, GameObject go, float now, bool bodyFragment = false)
         {
             if (rb == null || go == null)
                 return;
@@ -2558,11 +2550,10 @@ namespace SHCompat
             entry.Body = rb;
             entry.Go = go;
             entry.SpawnTime = now;
-            entry.SpawnUnscaledTime = unscaledNow;
             s_ActiveDebris.Add(entry);
         }
 
-        static void PruneDebrisQueue(float now, float unscaledNow, bool enforceSoftCap)
+        static void PruneDebrisQueue(float now, bool enforceSoftCap)
         {
             int idx = 0;
             while (idx < s_ActiveDebris.Count)
@@ -2575,20 +2566,17 @@ namespace SHCompat
                 }
                 int count = s_ActiveDebris.Count;
                 float age = now - e.SpawnTime;
-                float uAge = unscaledNow - e.SpawnUnscaledTime;
                 bool sleeping = e.Body.IsSleeping();
                 bool slow = sleeping || e.Body.velocity.sqrMagnitude < 0.25f;
-                // Gate pruning on either scaled OR unscaled age so slow-mo (timeScale=0.05) cannot
-                // stretch 0.25-0.70s game time into 5-14 real seconds while still letting bursts fly
-                // apart cleanly before freezing.
-                bool minAirDone = age >= s_DebrisGraceTime || uAge >= s_DebrisUnscaledGraceTime;
-                bool emergencyAirDone = age >= 0.25f || uAge >= s_DebrisEmergencyUnscaledGraceTime;
-                bool settled = ((age >= 0.30f || uAge >= s_DebrisUnscaledGraceTime) && sleeping) ||
-                    (age >= s_DebrisAutoFreezeTime && (slow || age >= s_DebrisAutoFreezeTime * 1.4f)) ||
-                    (uAge >= s_DebrisUnscaledAutoFreezeTime && (slow || uAge >= s_DebrisUnscaledAutoFreezeTime * 1.4f));
+                // Gate pruning strictly on scaled game time so SUPERHOT slow-mo (timeScale=0.05)
+                // never freezes flying shards in mid-air; FixedUpdate runs only ~1.5 steps/real-sec
+                // in slow-mo, and at full speed (timeScale=1.0) scaled caps bound physics identically.
+                bool minAirDone = age >= s_DebrisGraceTime;
+                bool settled = (minAirDone && sleeping) ||
+                    (age >= s_DebrisAutoFreezeTime && (slow || age >= s_DebrisAutoFreezeTime * 1.4f));
                 int emergencyCap = s_HardMaxActiveDebris + 6;
                 bool overHard = count > s_HardMaxActiveDebris &&
-                    (minAirDone || emergencyAirDone || (count > emergencyCap && slow));
+                    (age >= 0.25f || (count > emergencyCap && slow));
                 bool overSoft = enforceSoftCap && count > s_MaxActiveDebris &&
                     minAirDone && slow;
                 if (settled || overHard || overSoft)
@@ -2601,7 +2589,22 @@ namespace SHCompat
             }
         }
 
-        static void PruneRagdollQueue(float now, float unscaledNow)
+        static bool IsRagdollSettled(Rigidbody[] bodies)
+        {
+            if (bodies == null)
+                return true;
+            for (int i = 0; i < bodies.Length; i++)
+            {
+                Rigidbody rb = bodies[i];
+                if (rb == null || rb.isKinematic || rb.IsSleeping())
+                    continue;
+                if (rb.velocity.sqrMagnitude >= 0.09f)
+                    return false;
+            }
+            return true;
+        }
+
+        static void PruneRagdollQueue(float now)
         {
             int idx = 0;
             while (idx < s_ActiveRagdolls.Count)
@@ -2613,10 +2616,12 @@ namespace SHCompat
                     continue;
                 }
                 float age = now - e.SpawnTime;
-                float uAge = unscaledNow - e.SpawnUnscaledTime;
-                bool settled = age >= s_RagdollAutoFreezeTime || uAge >= s_RagdollUnscaledAutoFreezeTime;
+                // Gate ragdoll freezing strictly on scaled game time so SUPERHOT slow-mo
+                // (timeScale=0.05) never freezes corpses upright before gravity pulls them down.
+                bool settled = age >= s_RagdollAutoFreezeTime ||
+                    (age >= s_RagdollSettledFreezeTime && IsRagdollSettled(e.Bodies));
                 bool overCap = s_ActiveRagdolls.Count > s_MaxActiveRagdolls &&
-                    (age >= s_RagdollGraceTime || uAge >= s_RagdollUnscaledGraceTime);
+                    age >= s_RagdollGraceTime;
                 if (settled || overCap)
                 {
                     FreezeRagdollEntry(e);
@@ -2634,16 +2639,15 @@ namespace SHCompat
             EnsurePhysConfig();
             ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
             float now = Time.time;
-            float unscaledNow = Time.unscaledTime;
             for (int i = 0; i < objects.Length; i++)
             {
                 GameObject go = objects[i];
                 if (go == null)
                     continue;
-                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, unscaledNow, bodyFragment: true);
+                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, bodyFragment: true);
             }
-            PruneDebrisQueue(now, unscaledNow, true);
-            PruneVisibleFrozenQueues(now, unscaledNow);
+            PruneDebrisQueue(now, true);
+            PruneVisibleFrozenQueues(now);
         }
 
         public static void RegisterVitaDebrisList(List<GameObject> objects)
@@ -2653,16 +2657,15 @@ namespace SHCompat
             EnsurePhysConfig();
             ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
             float now = Time.time;
-            float unscaledNow = Time.unscaledTime;
             for (int i = 0; i < objects.Count; i++)
             {
                 GameObject go = objects[i];
                 if (go == null)
                     continue;
-                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, unscaledNow, bodyFragment: true);
+                AddDebrisBody(go.GetComponent<Rigidbody>(), go, now, bodyFragment: true);
             }
-            PruneDebrisQueue(now, unscaledNow, true);
-            PruneVisibleFrozenQueues(now, unscaledNow);
+            PruneDebrisQueue(now, true);
+            PruneVisibleFrozenQueues(now);
         }
 
         public static void RegisterVitaDebrisRoot(GameObject root)
@@ -2675,16 +2678,15 @@ namespace SHCompat
             if (rbs == null || rbs.Length == 0)
                 return;
             float now = Time.time;
-            float unscaledNow = Time.unscaledTime;
             for (int i = 0; i < rbs.Length; i++)
             {
                 Rigidbody rb = rbs[i];
                 if (rb == null)
                     continue;
-                AddDebrisBody(rb, rb.gameObject, now, unscaledNow);
+                AddDebrisBody(rb, rb.gameObject, now);
             }
-            PruneDebrisQueue(now, unscaledNow, true);
-            PruneVisibleFrozenQueues(now, unscaledNow);
+            PruneDebrisQueue(now, true);
+            PruneVisibleFrozenQueues(now);
         }
 
         public static void RegisterVitaDebrisRigidbodies(Rigidbody[] rbs)
@@ -2694,16 +2696,15 @@ namespace SHCompat
             EnsurePhysConfig();
             ResetPhysQueuesIfSceneChanged(SceneManager.GetActiveScene().handle);
             float now = Time.time;
-            float unscaledNow = Time.unscaledTime;
             for (int i = 0; i < rbs.Length; i++)
             {
                 Rigidbody rb = rbs[i];
                 if (rb == null)
                     continue;
-                AddDebrisBody(rb, rb.gameObject, now, unscaledNow);
+                AddDebrisBody(rb, rb.gameObject, now);
             }
-            PruneDebrisQueue(now, unscaledNow, true);
-            PruneVisibleFrozenQueues(now, unscaledNow);
+            PruneDebrisQueue(now, true);
+            PruneVisibleFrozenQueues(now);
         }
 
         static float MeasureShardVisualArea(Transform tf)
@@ -3131,14 +3132,15 @@ namespace SHCompat
                 if (!s_KeepDebrisCCD && rb.collisionDetectionMode != CollisionDetectionMode.Discrete)
                     rb.collisionDetectionMode = CollisionDetectionMode.Discrete;
                 rb.solverIterations = 2;
-                rb.sleepThreshold = 0.12f;
+                rb.sleepThreshold = 0.005f;
+                if (!rb.isKinematic)
+                    rb.WakeUp();
                 kept.Add(rb);
             }
             if (kept.Count == 0)
                 return;
 
             float now = Time.time;
-            float unscaledNow = Time.unscaledTime;
             RagdollEntry entry;
             entry.RootId = rootId;
             entry.Root = rootGo;
@@ -3147,10 +3149,9 @@ namespace SHCompat
             if (entry.Recorder != null && entry.Recorder.AutoRecording && entry.Recorder.isActiveAndEnabled)
                 RegisterPendingPiotrRecord(entry.Recorder);
             entry.SpawnTime = now;
-            entry.SpawnUnscaledTime = unscaledNow;
             s_ActiveRagdolls.Add(entry);
-            PruneRagdollQueue(now, unscaledNow);
-            PruneVisibleFrozenQueues(now, unscaledNow);
+            PruneRagdollQueue(now);
+            PruneVisibleFrozenQueues(now);
         }
 
         public static void TickVitaPhysicsBudgets(int sceneHandle)
@@ -3168,14 +3169,13 @@ namespace SHCompat
                 s_FrozenRagdolls.Count <= maxVisRagdolls)
                 return;
             float now = Time.time;
-            float unscaledNow = Time.unscaledTime;
             if (s_ActiveDebris.Count > 0)
-                PruneDebrisQueue(now, unscaledNow, true);
+                PruneDebrisQueue(now, true);
             if (s_ActiveRagdolls.Count > 0)
-                PruneRagdollQueue(now, unscaledNow);
+                PruneRagdollQueue(now);
             if (s_FrozenDebris.Count > softLimit ||
                 s_FrozenRagdolls.Count > maxVisRagdolls)
-                PruneVisibleFrozenQueues(now, unscaledNow);
+                PruneVisibleFrozenQueues(now);
         }
 
         // --- ObjectSinner.Update() Vita fast path ---
