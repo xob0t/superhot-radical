@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       base_release_tag:
-        description: 'Optional GitHub Release tag holding superhot-web-base.tar.gz (blank = the one web/base-release.txt names)'
+        description: 'Optional Steam release tag holding superhot-web-base.tar.gz (blank = the one web/base-release.txt names)'
         required: false
         default: ''
 
@@ -30,15 +30,41 @@ permissions:
   contents: read
 
 jobs:
+  release-pin:
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    outputs:
+      revision: ${{ steps.pins.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          sparse-checkout: web
+      - id: pins
+        name: Check whether main uses this release
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          if [[ -f web/base-release.txt && "$(tr -d '[:space:]' < web/base-release.txt)" == "$TAG" ]]; then
+            echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "main does not pin $TAG in web/base-release.txt. A pin change on main will deploy it."
+
   build:
+    needs: release-pin
+    # Non-release events skip release-pin. A release must build the exact main revision checked above.
+    if: >-
+      !cancelled() && (github.event_name != 'release' ||
+      (needs.release-pin.result == 'success' && needs.release-pin.outputs.revision != ''))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout superhot-radical
         uses: actions/checkout@v4
         with:
           path: superhot-radical
-          # A published release deploys main's builder (its tag may name another commit, e.g. a release branch head).
-          ref: ${{ github.event_name == 'release' && 'main' || '' }}
+          ref: ${{ needs.release-pin.outputs.revision || '' }}
 
       - name: Checkout radical
         uses: actions/checkout@v4
@@ -90,8 +116,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          EVENT_NAME: ${{ github.event_name }}
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
           INPUT_TAG: ${{ inputs.base_release_tag }}
           RADICAL_ROOT: ${{ github.workspace }}/radical
         run: |
@@ -104,16 +128,7 @@ jobs:
             echo "::error::web/base-release.txt names '$TAG', not a vMAJOR.MINOR.PATCH release tag"
             exit 1
           fi
-          if [ "$EVENT_NAME" = "release" ] && [ -n "$RELEASE_TAG" ] && [ "$RELEASE_TAG" != "$TAG" ]; then
-            echo "::notice::Release $RELEASE_TAG published; deploying the pinned base $TAG (web/base-release.txt)."
-          fi
-          HAS_ASSET=$(gh api "repos/$REPO/releases/tags/$TAG" \
-            --jq '.draft == false and ([.assets[].name] | index("superhot-web-base.tar.gz") != null) and ([.assets[].name] | index("superhot-web-base.tar.gz.sha256") != null)' 2>/dev/null || echo false)
-          if [ "$HAS_ASSET" != "true" ]; then
-            echo "::error::Release $TAG (web/base-release.txt) isn't published with superhot-web-base.tar.gz + .sha256; publish it, or pass base_release_tag."
-            exit 1
-          fi
-          echo "Downloading encrypted dn2cpp web-base bundle from release $TAG"
+          gh api "repos/$REPO/releases/tags/$TAG" --jq '.draft == false' | grep -qx true
           mkdir -p base-dl
           gh release download "$TAG" --repo "$REPO" \
             --pattern "superhot-web-base.tar.gz" \
@@ -129,7 +144,10 @@ jobs:
           path: site
 
   deploy:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'release' || github.event_name == 'workflow_dispatch'
+    if: >-
+      !cancelled() && needs.build.result == 'success' &&
+      ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'release' || github.event_name == 'workflow_dispatch')
     needs: build
     runs-on: ubuntu-latest
     permissions:

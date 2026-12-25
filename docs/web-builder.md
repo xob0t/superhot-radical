@@ -1,11 +1,10 @@
 # SUPERHOT browser VPK builder
 
-A static web page (`web/`) where a player picks or drops their own Steam PC copy of SUPERHOT
-(`SUPERHOT`, Steam build `27089675`, app `322500`) and the browser builds a complete, self-contained
-`SUPERHOT.vpk` locally using Pyodide and the Chromium File System Access API. Nothing is uploaded, and no
-toolchain or Unity editor is needed.
+The [browser builder](https://xob0t.github.io/superhot-radical/web/) accepts Steam build `27089675` (app `322500`)
+and builds a self-contained `SUPERHOT.vpk` locally using Pyodide and the Chromium File System Access API.
+Nothing is uploaded, and no toolchain or Unity editor is needed.
 
-The CRT HUD UI and encrypted-base pipeline follow Mother Russia Bleeds (`xob0t/mrb-radical`, `web/`) and
+The card UI and encrypted-base pipeline follow Mother Russia Bleeds (`xob0t/mrb-radical`, `web/`) and
 Rubinite (`xob0t/rubinite-radical`, `web/`), reusing Radical's shared `tools/web-builder/`
 (`export_base.py`, `livearea.py`, `trp.py`, `base_crypto.py`/`base_crypto.js`, `zip_stream.js`, `worker_helpers.js`).
 
@@ -62,14 +61,15 @@ Pass `--allow-stale-radical` only for local test staging when the VPK was built 
 
 ## GitHub Pages deployment
 
-The Pages workflow (`.github/workflows/web-builder.yml`) publishes **[https://xob0t.github.io/superhot-radical/](https://xob0t.github.io/superhot-radical/)** without storing any binaries or game-derived files in git:
+The Pages workflow (`.github/workflows/web-builder.yml`) publishes **[https://xob0t.github.io/superhot-radical/web/](https://xob0t.github.io/superhot-radical/web/)** without storing any binaries or game-derived files in git:
 
-1. Runs Radical's `tools/web-builder/tests` and SUPERHOT's `tests/test_web_builder.py` + `node --check`.
-2. Runs `scripts/vita/stage_web.py --assemble-site site` to assemble the clean static UI and `web/py/` bundle.
-3. Reads the pinned release tag from `web/base-release.txt` (semantic version `vMAJOR.MINOR.PATCH`), downloads `superhot-web-base.tar.gz` and `superhot-web-base.tar.gz.sha256` from that GitHub Release, and verifies and extracts them into `site/web/base` via `scripts/vita/stage_web.py --verify-bundle ... --sha256-file ... --extract-to site/web/base`.
-4. Uploads and deploys `site/` to GitHub Pages.
+1. On a `release` (`published`) event, `release-pin` checks out `main`'s `web/base-release.txt` and triggers a build only if `main` already pins that tag (so a release branch can upload its assets before `main` switches to it).
+2. Runs Radical's `tools/web-builder/tests` and SUPERHOT's `tests/test_web_builder.py` + `node --check`.
+3. Runs `scripts/vita/stage_web.py --assemble-site site` to assemble the clean static UI and `web/py/` bundle.
+4. Downloads `superhot-web-base.tar.gz` and `superhot-web-base.tar.gz.sha256` from the pinned GitHub Release, verifies and extracts them into `site/web/base` via `scripts/vita/stage_web.py --verify-bundle ... --sha256-file ... --extract-to site/web/base`.
+5. Uploads and deploys `site/` to GitHub Pages.
 
-To ship a new base release: upload `superhot-web-base.tar.gz` and `superhot-web-base.tar.gz.sha256` to the next `vX.Y.Z` GitHub Release (keep it a draft if it requires a `web/` change not yet on `main`), update `web/base-release.txt` on `main`, and publish the release. Publishing triggers the workflow to verify and deploy the pinned base.
+For a new game build, publish the encrypted bundle and its checksum on a new `vX.Y.Z` GitHub Release, then update `web/base-release.txt` on `main` to deploy it. For a builder-only change, keep `web/base-release.txt` as-is and let the push to `main` deploy the site.
 
 ## Tests
 

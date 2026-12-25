@@ -1,5 +1,5 @@
 // SUPERHOT PS Vita browser builder (Chrome / Edge / Chromium File System Access API).
-// CRT HUD flow adapted from xob0t/mrb-radical's web/app.js and encrypted-base pipeline from
+// Modern card UI flow adapted from xob0t/mrb-radical's web/app.js and encrypted-base pipeline from
 // xob0t/rubinite-radical's web/app.js (MIT, (c) 2026 xob0t).
 import { ZipStreamWriter } from './zip_stream.js';
 import { readBaseChecked } from './pyrun.js';
@@ -23,7 +23,6 @@ const ui = {
     : ['err', 'This builder needs desktop Chrome, Edge, or another Chromium browser to stream the VPK to disk.'],
   step: [0, ''],
   started: 0,
-  stopped: 0,
   base: null,
   key: null,    // Uint8Array base key derived from the player's Steam Managed/*.dll files
   files: null,  // Map<lowerRelPath, File> of the selected SUPERHOT folder
@@ -40,27 +39,6 @@ function clock(ms) {
   return `${Math.floor(t / 3600)}:${mm}:${ss}`;
 }
 
-function osdFor(state) {
-  const elapsed = clock((ui.stopped || Date.now()) - ui.started);
-  return {
-    unsupported: ['✕ UNSUPPORTED', null],
-    idle: ['◈ STANDBY', null],
-    scanning: ['◈ SCANNING', null],
-    rejected: ['✕ REJECTED', null],
-    building: ['● COMPILING', elapsed],
-    ready: ['■ READY', elapsed],
-    saving: ['● WRITING VPK', elapsed],
-    saved: ['▶ COMPLETE', elapsed],
-    failed: ['✕ ABORTED', null],
-  }[state];
-}
-
-function wallClock() {
-  const now = new Date();
-  const time = now.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
-  return now.getSeconds() % 2 ? time.replace(':', ' ') : time;
-}
-
 function accepting() {
   return ['idle', 'rejected', 'failed', 'saved'].includes(ui.state);
 }
@@ -68,56 +46,60 @@ function accepting() {
 function setNote(node, value) {
   node.hidden = !value;
   if (value) {
-    node.className = 'msg ' + value[0];
-    node.textContent = value[1];
+    node.classList.toggle('err', value[0] === 'err');
+    if (node.textContent !== value[1]) node.textContent = value[1];
   }
 }
 
-function updateShaderNote(base) {
-  if (!el['shader-req'] || !base) return;
+function updateShaderGuide(base) {
+  if (!base) return;
   if (base.hasShaderCache && !base.hasCgJobs) {
-    el['shader-req'].innerHTML = 'The Vita needs HENkaku or Ensō and VitaShell. Precompiled Cg shaders ship inside '
-      + 'the VPK (<code>shader-cache.bin</code>), so <code>libshacccg.suprx</code>, <code>kubridge</code>, and '
-      + '<code>FdFix</code> are not required.';
+    if (el['shader-req']) {
+      el['shader-req'].innerHTML = "You'll need HENkaku or Ensō, VitaShell and <strong>2.5 GB</strong> of free space. "
+        + 'This VPK includes precompiled shaders.';
+    }
+    if (el['shader-launch']) {
+      el['shader-launch'].innerHTML = 'Delete the VPK after installation to bring storage use down to about '
+        + '<strong>1.22 GB</strong>.';
+    }
   }
+}
+
+function renderProgress() {
+  el.meter.value = ui.step[0];
+  el.step.textContent = ui.step[1];
+  const percent = Math.floor(el.meter.value * 100);
+  el.counter.textContent = `${percent}% · ${clock(Date.now() - ui.started)}`;
 }
 
 function render() {
   const { state } = ui;
-  const [mode, counter] = osdFor(state);
   const working = state === 'building' || state === 'saving';
-  el['osd-mode'].textContent = mode;
-  el['osd-mode'].classList.toggle('working', working);
-  el['osd-counter'].textContent = counter ?? wallClock();
+  const icon = working ? 'favicon-rec.svg?v=2' : 'favicon.svg?v=2';
+  if (!el.favicon.href.endsWith(icon)) el.favicon.href = icon;
 
+  el.heading.textContent = {
+    unsupported: 'Open in a desktop browser',
+    idle: 'Build your VPK',
+    scanning: 'Checking game files',
+    rejected: 'Check your game folder',
+    building: 'Building your VPK',
+    ready: 'Ready to save',
+    saving: 'Saving your VPK',
+    saved: 'VPK saved',
+    failed: 'Build failed',
+  }[state];
+  el.hint.hidden = state !== 'idle';
   setNote(el.status, ui.note);
 
-  el.drop.disabled = !accepting();
-  el.drop.dataset.state = state;
-  const icon = working ? 'favicon-rec.svg' : 'favicon.svg';
-  if (!el.favicon.href.endsWith(icon)) el.favicon.href = icon;
-  el.hint.hidden = !accepting();
-  el['drop-label'].textContent = {
-    unsupported: 'Chrome required',
-    scanning: 'Scanning folder',
-    building: 'Building Vita data',
-    ready: 'VPK ready',
-    saving: 'Writing VPK',
-    saved: 'Select another folder',
-  }[state] ?? 'Select game folder';
+  el.drop.hidden = !accepting();
+  el['drop-label'].textContent = state === 'saved' ? 'Select another folder' : 'Select game folder';
+  el['drag-hint'].hidden = !accepting() || state === 'saved';
+  el.save.hidden = state !== 'ready' && state !== 'saved';
+  el['save-label'].textContent = state === 'saved' ? 'Save another copy' : 'Save VPK';
 
-  el.progress.hidden = !['building', 'ready', 'saving', 'saved', 'failed'].includes(state);
-  const filled = Math.max(0, Math.min(20, Math.round(ui.step[0] * 20)));
-  el['progress-fill'].textContent = '█'.repeat(filled) + '░'.repeat(20 - filled);
-  el['progress-text'].textContent = ui.step[1];
-
-  el.save.hidden = !['ready', 'saving', 'saved'].includes(state);
-  el.save.disabled = state === 'saving';
-  el.save.textContent = state === 'saving'
-    ? `Writing ${VPK_NAME}...`
-    : state === 'saved'
-      ? `Save another copy of ${VPK_NAME}`
-      : `Save ${VPK_NAME}`;
+  el.progress.hidden = !working;
+  if (working) renderProgress();
 
   el['log-box'].hidden = ui.log.length === 0;
   el.log.textContent = ui.log.join('\n');
@@ -155,7 +137,7 @@ function onWorkerCrash(event) {
 
 function call(fn, ...args) {
   if (!worker) {
-    worker = new Worker('worker.js?v=1', { type: 'module' });
+    worker = new Worker('worker.js?v=2', { type: 'module' });
     worker.addEventListener('message', onWorkerMessage);
     worker.addEventListener('error', onWorkerCrash);
   }
@@ -197,7 +179,7 @@ function scanFileEntries(rootName, fileEntries) {
 
   if (!byLower.has(EXE_NAME.toLowerCase())) {
     if (byLower.has('globalgamemanagers')) {
-      throw new Error(`You selected the inner "${DATA_DIR}" folder. Please select the parent "SUPERHOT" folder instead.`);
+      throw new Error(`You selected the inner "${DATA_DIR}" folder. Select its parent "SUPERHOT" folder instead.`);
     }
     throw new Error(`${EXE_NAME} not found in "${rootName}". Select your Steam "SUPERHOT" folder `
       + '(Steam: right-click SUPERHOT, Manage, Browse local files).');
@@ -318,7 +300,7 @@ async function startFromEntries(rootName, fileEntries) {
   let picked;
   try {
     base = await loadBase();
-    updateShaderNote(base);
+    updateShaderGuide(base);
     picked = scanFileEntries(rootName, fileEntries);
   } catch (e) {
     Object.assign(ui, { state: 'rejected', note: ['err', e.message] });
@@ -329,7 +311,7 @@ async function startFromEntries(rootName, fileEntries) {
   ui.log.push(`Vita base: ${base.titleId} · dn2cpp · ${base.build} (VPK ${base.vpkSha256.slice(0, 12)}..., Radical ${base.radicalSources.slice(0, 12)}...)`
     + (base.stale ? ' [test site: stale Radical sources]' : ''));
   ui.log.push(`Folder "${rootName}": ${picked.length} files mounted via WORKERFS`);
-  ui.note = ['', 'Verifying Steam build SHA-256 and unlocking Vita base...'];
+  ui.note = ['', 'Verifying Steam build SHA-256 and unlocking Vita base…'];
   render();
 
   let verdict;
@@ -348,15 +330,15 @@ async function startFromEntries(rootName, fileEntries) {
   ui.key = new Uint8Array(verdict.key);
   ui.files = new Map(picked.map((e) => [e.relPath.toLowerCase(), e.file]));
   ui.log.push(`Verified ${verdict.build}; Vita base unlocked`);
+  if (base.version) el.version.textContent = base.version;
 
   Object.assign(ui, {
     state: 'building',
-    note: ['ok', `${verdict.build} verified. Packing Vita textures, compacting streams, and verifying patches in your browser...`],
+    note: ['', `${verdict.build} verified. Packing Vita textures, compacting streams, and verifying patches locally…`],
     step: [0.01, 'Starting Pyodide'],
     started: Date.now(),
-    stopped: 0,
   });
-  const tick = setInterval(render, 250);
+  const tick = setInterval(renderProgress, 250);
   render();
 
   try {
@@ -374,10 +356,11 @@ async function startFromEntries(rootName, fileEntries) {
     }, 0);
     const estBytes = baseTotal + outTotal + gameTotal + sliceTotal + patchedTotal;
     const texCount = ui.result.summary.texture_pack.textures;
+    ui.log.push(`Build verified (${texCount} textures, LiveArea and 25 trophies)`);
     Object.assign(ui, {
       state: 'ready',
       step: [1, 'VPK ready'],
-      note: ['ok', `Build verified (${texCount} textures, LiveArea & 25 trophies). Click below to save ${VPK_NAME} (~${MB(estBytes)}).`],
+      note: ['ok', `${VPK_NAME} · About ${MB(estBytes)}`],
     });
   } catch (e) {
     Object.assign(ui, {
@@ -385,7 +368,6 @@ async function startFromEntries(rootName, fileEntries) {
       note: ['err', `${e.message} Select the game folder again to retry.`],
     });
   } finally {
-    ui.stopped = Date.now();
     clearInterval(tick);
     render();
   }
@@ -417,11 +399,10 @@ async function saveVpk() {
   Object.assign(ui, {
     state: 'saving',
     step: [0, 'Verifying base files'],
-    note: ['', `Decrypting Vita base and streaming self-contained ${VPK_NAME} to disk...`],
+    note: ['', `Writing ${fileHandle.name} to disk…`],
     started: Date.now(),
-    stopped: 0,
   });
-  const tick = setInterval(render, 250);
+  const tick = setInterval(renderProgress, 250);
   render();
 
   let writable = null;
@@ -448,10 +429,15 @@ async function saveVpk() {
     writable = null;
 
     ui.log.push(`Wrote ${fileHandle.name}: ${MB(totalSize)} (${zip.entries.length} entries)`);
+    const shaderMsg = ui.base.hasCgJobs
+      ? 'Install libshacccg.suprx before playing. The first launch prepares shaders.'
+      : ui.base.hasShaderCache
+        ? 'Shaders are already compiled.'
+        : 'This build needs libshacccg.suprx.';
     Object.assign(ui, {
       state: 'saved',
       step: [1, 'Done'],
-      note: ['ok', `${fileHandle.name} saved (${MB(totalSize)}). Copy it to ux0:VPK/ and install in VitaShell.`],
+      note: ['ok', `${fileHandle.name} saved (${MB(totalSize)}). Copy it to ux0:VPK/ and install in VitaShell. ${shaderMsg}`],
     });
   } catch (e) {
     if (writable) {
@@ -462,7 +448,6 @@ async function saveVpk() {
       note: ['err', `Failed to write VPK: ${e.message}. Click Save again to retry.`],
     });
   } finally {
-    ui.stopped = Date.now();
     clearInterval(tick);
     render();
   }
@@ -523,12 +508,11 @@ document.addEventListener('drop', async (e) => {
   }
 });
 
-setInterval(render, 1000);
 render();
 
 loadBase()
   .then((b) => {
-    updateShaderNote(b);
-    el.version.textContent = ` · ${b.build}${b.version ? ` · ${b.version}` : ''}`;
+    updateShaderGuide(b);
+    if (!ui.base && b.version) el.version.textContent = b.version;
   })
   .catch(() => {});
