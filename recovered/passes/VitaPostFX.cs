@@ -1153,6 +1153,7 @@ static class VitaPostFX
         List<string> log,
         List<string> errors)
     {
+        int sites = 0;
         TypeDefinition cem = module.GetType("Utilities.CameraEffects.CameraEffectsManager");
         MethodDefinition setActive = cem != null
             ? cem.Methods.SingleOrDefault(
@@ -1161,22 +1162,40 @@ static class VitaPostFX
         if (setActive == null)
         {
             errors.Add("VitaPostFX: CameraEffectsManager.SetActive() not found");
-            return 0;
         }
-        if (HasCompatCallTo(setActive, "OnCameraEffectSetActive"))
-            return 0;
+        else if (!HasCompatCallTo(setActive, "OnCameraEffectSetActive"))
+        {
+            var monoBehaviourType = new TypeReference("UnityEngine", "MonoBehaviour", module, coreRef);
+            var notifyRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "OnCameraEffectSetActive", monoBehaviourType, module.TypeSystem.Boolean);
 
-        var monoBehaviourType = new TypeReference("UnityEngine", "MonoBehaviour", module, coreRef);
-        var notifyRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "OnCameraEffectSetActive", monoBehaviourType, module.TypeSystem.Boolean);
+            Repairs.Cleanup.LongBranches(setActive.Body);
+            ILProcessor il = setActive.Body.GetILProcessor();
+            Instruction first = setActive.Body.Instructions[0];
+            VitaIl.EmitBefore(il, first,
+                il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Call, notifyRef));
+            changed.Add(setActive);
+            sites++;
+            log.Add("VitaPostFX: hooked CameraEffectsManager.SetActive() for Vita bloom boost tracking");
+        }
 
-        Repairs.Cleanup.LongBranches(setActive.Body);
-        ILProcessor il = setActive.Body.GetILProcessor();
-        Instruction first = setActive.Body.Instructions[0];
-        VitaIl.EmitBefore(il, first,
-            il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_2), il.Create(OpCodes.Call, notifyRef));
-        changed.Add(setActive);
-        log.Add("VitaPostFX: hooked CameraEffectsManager.SetActive() for Vita bloom boost tracking");
-        return 1;
+        MethodDefinition resetAll = cem != null
+            ? cem.Methods.SingleOrDefault(
+                m => m.Name == "ResetAll" && m.HasBody && m.Parameters.Count == 0 && !m.IsStatic)
+            : null;
+        if (resetAll == null)
+        {
+            errors.Add("VitaPostFX: CameraEffectsManager.ResetAll() not found");
+        }
+        else if (!HasCompatCallTo(resetAll, "OnCameraEffectsResetAll"))
+        {
+            var resetRef = VitaIl.StaticRef(compatType, module.TypeSystem.Void, "OnCameraEffectsResetAll");
+            AppendStaticCallBeforeAllRets(resetAll, resetRef);
+            changed.Add(resetAll);
+            sites++;
+            log.Add("VitaPostFX: hooked CameraEffectsManager.ResetAll() to clear Vita bloom tracking");
+        }
+
+        return sites;
     }
 
     static int PatchStandarizedFadeInKaszeta(

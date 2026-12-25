@@ -601,6 +601,7 @@ namespace SHCompat
             s_PiotrStaggeredIds.Clear();
             s_MeshMimicCache.Clear();
             s_LastMeshMimicMgr = null;
+            s_ActiveBloodSplats.Clear();
             ClearContactShadowSceneState(unloadedScene, true);
             ClearGlobalShaderCache();
             ReleaseFoldedWeaponMeshes();
@@ -742,6 +743,7 @@ namespace SHCompat
             s_PiotrStaggeredIds.Clear();
             s_MeshMimicCache.Clear();
             s_LastMeshMimicMgr = null;
+            s_ActiveBloodSplats.Clear();
             VitaPlayback.PruneTrackedRegistries();
         }
 
@@ -1218,9 +1220,11 @@ namespace SHCompat
         static int s_AISlowMoStride = 4;
         static int s_ReplayStrideOverride = -1;
         static bool s_EnablePiotrDefer = true;
-        static int s_MaxBurstParticles = 48;
+        static int s_MaxBurstParticles = 24;
+        static int s_MaxActiveBloodSplats = 4;
         static int s_ParticleSceneHandle = int.MinValue;
         static readonly HashSet<int> s_CappedParticleIds = new HashSet<int>();
+        static readonly List<GameObject> s_ActiveBloodSplats = new List<GameObject>(8);
         static int s_AnimHdrSceneHandle = int.MinValue;
         static readonly HashSet<int> s_AnimHdrInitialized = new HashSet<int>();
         static readonly List<PejAiController> s_LodSorted = new List<PejAiController>();
@@ -1286,6 +1290,7 @@ namespace SHCompat
             s_ReplayStrideOverride = VitaEnv.GetInt("SUPERHOT_VITA_REPLAY_STRIDE", s_ReplayStrideOverride, 0, int.MaxValue);
             s_EnablePiotrDefer = VitaEnv.GetFlag("SUPERHOT_VITA_PIOTR_DEFER", s_EnablePiotrDefer);
             s_MaxBurstParticles = VitaEnv.GetInt("SUPERHOT_VITA_MAX_BURST_PARTICLES", s_MaxBurstParticles, 0, int.MaxValue);
+            s_MaxActiveBloodSplats = VitaEnv.GetInt("SUPERHOT_VITA_MAX_BLOOD_SPLATS", s_MaxActiveBloodSplats, 0, int.MaxValue);
         }
 
         public static bool ShouldSkipAIEnvironmentUpdate()
@@ -2200,32 +2205,151 @@ namespace SHCompat
             if (!VitaPostFX.Enabled() || go == null)
                 return;
             EnsureCombatConfig();
-            if (s_MaxBurstParticles <= 0)
-                return;
 
-            int handle = SceneManager.GetActiveScene().handle;
+            int handle = GetActiveSceneHandleCached();
             if (handle != s_ParticleSceneHandle)
             {
                 s_ParticleSceneHandle = handle;
                 s_CappedParticleIds.Clear();
+                s_ActiveBloodSplats.Clear();
             }
 
-            int id = go.GetInstanceID();
-            if (!s_CappedParticleIds.Add(id))
-                return;
+            DisableBurstPointLights(go);
 
-            ParticleSystem[] systems = go.GetComponentsInChildren<ParticleSystem>(true);
-            if (systems == null)
-                return;
-            for (int i = 0; i < systems.Length; i++)
+            if (s_MaxBurstParticles > 0)
             {
-                ParticleSystem ps = systems[i];
-                if (ps == null)
-                    continue;
-                ParticleSystem.MainModule main = ps.main;
-                if (main.maxParticles > s_MaxBurstParticles)
-                    main.maxParticles = s_MaxBurstParticles;
+                int id = go.GetInstanceID();
+                if (s_CappedParticleIds.Add(id))
+                {
+                    ParticleSystem[] systems = go.GetComponentsInChildren<ParticleSystem>(true);
+                    if (systems != null)
+                    {
+                        for (int i = 0; i < systems.Length; i++)
+                        {
+                            ParticleSystem ps = systems[i];
+                            if (ps == null)
+                                continue;
+                            ParticleSystem.MainModule main = ps.main;
+                            if (main.maxParticles > s_MaxBurstParticles)
+                                main.maxParticles = s_MaxBurstParticles;
+                        }
+                    }
+                }
             }
+
+            if (s_MaxActiveBloodSplats > 0 && IsBloodSplatObject(go))
+                TrackAndCapActiveBloodSplat(go);
+        }
+
+        static bool IsBloodSplatObject(GameObject go)
+        {
+            if (go == null)
+                return false;
+            string name = go.name;
+            return !string.IsNullOrEmpty(name) &&
+                   name.IndexOf("crystalBloodSplat", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        static void DisableBurstPointLights(GameObject go)
+        {
+            ParticlesControler pc = go.GetComponent<ParticlesControler>();
+            Light[] lights = go.GetComponentsInChildren<Light>(true);
+            bool disabledAny = false;
+            if (lights != null)
+            {
+                for (int i = 0; i < lights.Length; i++)
+                {
+                    Light l = lights[i];
+                    if (l == null || l.type != LightType.Point)
+                        continue;
+                    disabledAny = true;
+                    l.enabled = false;
+                    l.intensity = 0f;
+                    l.range = 0f;
+
+                    SimpleXulmAnimateLight anim = l.GetComponent<SimpleXulmAnimateLight>();
+                    if (anim != null)
+                    {
+                        if (anim.target == null)
+                            anim.target = l;
+                        anim.enabled = false;
+                        // ParticlesControler.OnLightAnimEnd() dereferences Lights[j].target without
+                        // a null check; before Start() runs, sibling non-Point lights (e.g. SpawnerEffect's
+                        // FrontSpotZcieniem) still have target == null. Only fire anim.OnAnimEnd() directly
+                        // for non-ParticlesControler prefabs (MuzzleFlash/MuzzleFlashPlayer).
+                        if (pc == null && anim.OnAnimEnd != null)
+                            anim.OnAnimEnd();
+                    }
+
+                    GameObject lgo = l.gameObject;
+                    if (lgo != null && !object.ReferenceEquals(lgo, go) &&
+                        lgo.GetComponent<ParticleSystem>() == null &&
+                        lgo.GetComponent<Renderer>() == null &&
+                        lgo.activeSelf)
+                    {
+                        lgo.SetActive(false);
+                    }
+                }
+            }
+
+            if (disabledAny && pc != null)
+            {
+                if (pc.Lights != null)
+                {
+                    for (int i = pc.Lights.Count - 1; i >= 0; i--)
+                    {
+                        SimpleXulmAnimateLight anim = pc.Lights[i];
+                        if (anim == null || !anim.enabled)
+                            pc.Lights.RemoveAt(i);
+                    }
+                }
+                if (pc.Lights == null || pc.Lights.Count == 0)
+                    pc.OnLightAnimEnd();
+            }
+        }
+
+        static void TrackAndCapActiveBloodSplat(GameObject go)
+        {
+            int cap = s_MaxActiveBloodSplats;
+            if (cap <= 0 || go == null)
+                return;
+
+            for (int i = s_ActiveBloodSplats.Count - 1; i >= 0; i--)
+            {
+                GameObject existing = s_ActiveBloodSplats[i];
+                if (existing == null || !existing.activeInHierarchy || object.ReferenceEquals(existing, go))
+                    s_ActiveBloodSplats.RemoveAt(i);
+            }
+
+            while (s_ActiveBloodSplats.Count >= cap)
+            {
+                GameObject oldest = s_ActiveBloodSplats[0];
+                s_ActiveBloodSplats.RemoveAt(0);
+                if (oldest == null || object.ReferenceEquals(oldest, go) || !oldest.activeInHierarchy)
+                    continue;
+
+                ParticleSystem[] oldSystems = oldest.GetComponentsInChildren<ParticleSystem>(true);
+                if (oldSystems != null)
+                {
+                    for (int i = 0; i < oldSystems.Length; i++)
+                    {
+                        ParticleSystem ps = oldSystems[i];
+                        if (ps != null)
+                        {
+                            ps.Stop(true);
+                            ps.Clear(true);
+                        }
+                    }
+                }
+
+                PoolerScript pooler = PoolerScript.Instance;
+                if (pooler != null && oldest.GetComponent<PoolableObject>() != null)
+                    pooler.PoolObject(oldest);
+                else
+                    oldest.SetActive(false);
+            }
+
+            s_ActiveBloodSplats.Add(go);
         }
 
         static void ResetPhysQueuesIfSceneChanged(int sceneHandle)
