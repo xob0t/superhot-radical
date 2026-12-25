@@ -24,11 +24,14 @@ half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
            float2 uv1 : TEXCOORD1,
            half4 lm_scale : TEXCOORD2,
-           half4 amb_scaled : TEXCOORD3,
+           half4 amb_scaled : TEXCOORD3
 #else
-           half4 vlit_scaled : TEXCOORD2,
+           half4 vlit_scaled : TEXCOORD2
 #endif
-           float4 fog_tp : TEXCOORD4) : COLOR {
+#if defined(HAS__LocalFogColor) || defined(HAS__LocalGroundFogColor)
+           , float4 fog_tp : TEXCOORD4
+#endif
+) : COLOR {
     half4 main_tex = (half4)tex2D(_MainTex, uv0);
 #ifdef LIGHTMAP_ON
     half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
@@ -59,9 +62,12 @@ half4 main(float2 uv0 : TEXCOORD0,
     bloom_a *= (half(1.0) - fw);
 #endif
 #ifdef HAS__LocalGroundFogColor
-    half gfw = saturate((half)fog_tp.z);
-    col = lerp(col, (half3)_LocalGroundFogColor.rgb, gfw);
-    bloom_a *= (half(1.0) - gfw);
+    half gf_t = (half)saturate(abs(fog_tp.z));
+    half gfw = half(1.0) - gf_t * gf_t * gf_t;
+    half3 gf_col = (half3)_LocalGroundFogColor.rgb;
+    half gf_hdr = gfw * gfw * (half)_LocalGroundFogColor.a;
+    col = lerp(col, saturate(gf_col * (half(1.0) + half(5.0) * gf_hdr)), gfw);
+    bloom_a = lerp(bloom_a, saturate(gf_hdr * half(1.2)), gfw);
 #endif
     return half4(col, bloom_a);
 }

@@ -1,8 +1,8 @@
 // Cleanroom XULM/Concrete (static & DYNAMIC) single-pass vertex program for PS Vita GXM.
 // Splits main/lightmap UVs into separate TEXCOORD0/TEXCOORD1 so all fragment texture fetches are
 // 100% non-dependent, precomputes Lambert + directional sun key + hemisphere + ambient + pass
-// scales + vertical ground-fog weight per vertex, and outputs linear unclamped view depth
-// (c.w / _LocalFogScale) so distance fog evaluates per-pixel cleanly even across 200m+ quads
+// scales + signed vertical ground-fog height per vertex, and outputs linear unclamped view depth
+// (c.w / _LocalFogScale) so distance + cubic ground fog evaluate per-pixel cleanly even across 200m+ quads
 // (all outputs aligned float2/float4, zero warnings).
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
@@ -123,14 +123,16 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
     float3 alb_scale = _GlobalConcreteAlbedo.rgb * (_GlobalScale * _GlobalRegularPassPower);
     float red_add = _GlobalConcreteAlbedo.r * (_GlobalRedvisionPassPower * 2.0);
 
-    // Unclamped linear view depth (c.w) interpolates exactly per pixel even on 200m+ quads
-    // extending behind the camera; vertical ground-fog weight is computed once per vertex.
+    // Unclamped linear view depth (c.w) and signed ground-fog coordinate (gf_u) interpolate
+    // linearly per pixel across 200m+ quads so FS evaluates the exact symmetric cubic fog band.
     float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
     float fog_z = c.w / max(_LocalFogScale, 1e-3);
     float fog_pow = max(_LocalFogPower, 0.0) * show_fog;
-    float show_gf = saturate(abs(_LocalShowGroundFog) * 1000.0);
-    float gf_w = saturate((_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3)) * show_gf;
-    o_fog_tp = float4(fog_z, fog_pow, gf_w, color.r);
+    float show_gf = show_fog * saturate(abs(_LocalShowGroundFog) * 1000.0);
+    float gf_u = (show_gf > 0.5)
+        ? ((_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3))
+        : 2.0;
+    o_fog_tp = float4(fog_z, fog_pow, gf_u, color.r);
 
 #ifdef LIGHTMAP_ON
 #ifdef HAS_unity_LightmapST

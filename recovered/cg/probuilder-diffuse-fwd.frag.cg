@@ -69,8 +69,11 @@ half4 main(float2 uv0 : TEXCOORD0,
     col = lerp(col, (half3)_LocalFogColor.rgb, fw);
 #endif
 #ifdef HAS__LocalGroundFogColor
-    half gfw = saturate((half)fog_tp.z);
-    col = lerp(col, (half3)_LocalGroundFogColor.rgb, gfw);
+    half gf_t = (half)saturate(abs(fog_tp.z));
+    half gfw = half(1.0) - gf_t * gf_t * gf_t;
+    half3 gf_col = (half3)_LocalGroundFogColor.rgb;
+    half gf_hdr = gfw * gfw * (half)_LocalGroundFogColor.a;
+    col = lerp(col, saturate(gf_col * (half(1.0) + half(5.0) * gf_hdr)), gfw);
 #endif
     return half4(col, half(0.0));
 }

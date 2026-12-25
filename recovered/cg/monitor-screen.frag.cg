@@ -83,22 +83,24 @@ half4 main(float2 uv : TEXCOORD0,
     half shimmer = (half)(scan_fresnel.y * (cos(scan_fresnel.x + _GlobalUnscaledTime) + 1.0));
     col += half3(shimmer, shimmer, shimmer);
 
-    half fog_keep = half(1.0);
+    // Stock HDR boost on near-white CRT pixels (>0.99) packed into Vita HDR bloom alpha.
+    half max_c = max(col.r, max(col.g, col.b));
+    half bloom_a = saturate((max_c - half(0.85)) * half(3.0));
 #ifdef HAS__LocalFogColor
     half ft = saturate((half)fog_tp.x);
     half fcurve = saturate(ft * (half(2.5) - half(1.5) * ft));
     half fw = saturate(fcurve * (half)fog_tp.y);
     col = lerp(col, (half3)_LocalFogColor.rgb, fw);
-    fog_keep *= (half(1.0) - fw);
+    bloom_a *= (half(1.0) - fw);
 #endif
 #ifdef HAS__LocalGroundFogColor
-    half gfw = saturate((half)fog_tp.z);
-    col = lerp(col, (half3)_LocalGroundFogColor.rgb, gfw);
-    fog_keep *= (half(1.0) - gfw);
+    half gf_t = (half)saturate(abs(fog_tp.z));
+    half gfw = half(1.0) - gf_t * gf_t * gf_t;
+    half3 gf_col = (half3)_LocalGroundFogColor.rgb;
+    half gf_hdr = gfw * gfw * (half)_LocalGroundFogColor.a;
+    col = lerp(col, saturate(gf_col * (half(1.0) + half(5.0) * gf_hdr)), gfw);
+    bloom_a = lerp(bloom_a, saturate(gf_hdr * half(1.2)), gfw);
 #endif
 
-    // Stock HDR boost on near-white CRT pixels (>0.99) packed into Vita HDR bloom alpha.
-    half max_c = max(col.r, max(col.g, col.b));
-    half bloom_a = saturate((max_c - half(0.85)) * half(3.0)) * fog_keep;
     return half4(saturate(col), bloom_a);
 }
