@@ -1,10 +1,11 @@
 """Builds SUPERHOT for the PS Vita (`SPHT00001`) via Radical's dn2cpp pipeline.
 
-Matches the release shader and LiveArea policy of xob0t/rubinite-radical and xob0t/mrb-radical:
+Matches the release shader, LiveArea, and trophy policy of xob0t/rubinite-radical and xob0t/mrb-radical:
 - Release builds (`--release`, and the default when no shader mode is passed) export
   `app0:cg-jobs.bin` (`--first-launch-shaders`) so the PS Vita compiles shaders on first
   launch using `libshacccg.suprx`, resuming from checkpoints if interrupted. Release builds
-  refuse precompiled caches, `--no-livearea`, and test controls, and verify the resulting VPK.
+  refuse precompiled caches, `--no-livearea`, `--no-trophies`, and test controls, and verify
+  the resulting VPK.
 - Local development builds can pass `--precompile-shaders` (uses local PC `psp2cgc` when
   available, or Vita3K fallback, packing `app0:shader-cache.bin`) or `--vita-shader-cache DIR`
   for fast iteration without on-device first-launch compilation, or `--no-shaders` for
@@ -12,13 +13,16 @@ Matches the release shader and LiveArea policy of xob0t/rubinite-radical and xob
 - When running the `vpk` stage (including default all-stage builds), this wrapper automatically
   generates verified PS Vita LiveArea art in `work/livearea/` from `recovered/livearea.json`
   (`tools/superhot_livearea.py`) and passes `--vita-livearea` unless `--no-livearea` or an
-  explicit `--vita-livearea` is given. Use `--export-livearea [DIR]` to generate LiveArea art
-  without building.
+  explicit `--vita-livearea` is given, and generates `work/trophies/TROPHY.TRP` from
+  `trophies.lock` (`tools/superhot_trophies.py`) and passes `--vita-trophy SPHT00001_00=<path>`
+  unless `--no-trophies` or an explicit `--vita-trophy` is given. Use `--export-livearea [DIR]`
+  or `--export-trophies [DIR]` to generate those assets without building.
 
 Usage:
     python -I scripts/vita/build.py [--release] [--game <SUPERHOT folder>] [stages ...] [build.py options ...]
     python -I scripts/vita/build.py --export-livearea [DIR]
-    python -I scripts/vita/build.py --precompile-shaders [--no-livearea] [--vita-test-controls] [stages ...] [build.py options ...]
+    python -I scripts/vita/build.py --export-trophies [DIR]
+    python -I scripts/vita/build.py --precompile-shaders [--no-livearea] [--no-trophies] [--vita-test-controls] [stages ...] [build.py options ...]
 """
 
 import os
@@ -37,6 +41,8 @@ DEFAULT_VITA_OPT = "-O2"
 SCHEMAS = ("2020.3.24f1", "2020.3.22f1")
 VPK = port.WORK / "recovered-build" / "armv7-dn2cpp" / "vpk" / "radical_vita_game.vpk"
 LIVEAREA_DIR = port.WORK / "livearea"
+TROPHIES_DIR = port.WORK / "trophies"
+TROPHIES_COMM_ID = "SPHT00001_00"
 KNOWN_STAGES = ("tools", "recover", "repair", "link", "il2cpp", "package", "vpk")
 _VALUE_OPTS = frozenset({
     "--arch", "--config", "--backend", "--game", "--dn2cpp", "--dotnet", "--preserve-list",
@@ -47,6 +53,7 @@ _VALUE_OPTS = frozenset({
     "--psp2cgc", "--precompile-jobs",
 })
 _RCGJ_MAGIC = b"RCGJ"
+_TRP_MAGIC = b"\xdc\xa2\x4d\x00"
 
 
 def _head(args):
@@ -162,6 +169,53 @@ def export_livearea(engine, out_dir=LIVEAREA_DIR, *, force=False):
     return Path(out_dir)
 
 
+def parse_trophy_args(args):
+    """Strips trophy wrapper flags (`--no-trophies`, `--export-trophies [DIR]`) from `args`."""
+    forwarded = []
+    no_trophies = False
+    export_trophies_dir = None
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            forwarded.extend(args[i:])
+            break
+        if a == "--no-trophies":
+            no_trophies = True
+            i += 1
+        elif a == "--export-trophies":
+            if i + 1 < len(args) and not args[i + 1].startswith("-") and args[i + 1] not in KNOWN_STAGES:
+                export_trophies_dir = args[i + 1]
+                i += 2
+            else:
+                export_trophies_dir = ""
+                i += 1
+        elif a.startswith("--export-trophies="):
+            export_trophies_dir = a.split("=", 1)[1]
+            i += 1
+        else:
+            forwarded.append(a)
+            i += 1
+    return forwarded, no_trophies, export_trophies_dir
+
+
+def want_trophies(args, *, no_trophies=False):
+    """Whether this invocation should auto-generate and inject PS Vita TROPHY.TRP."""
+    if no_trophies or _has_opt(args, "no-trophies") or _has_opt(args, "vita-trophy"):
+        return False
+    return runs_vpk(args)
+
+
+def export_trophies(engine, out_dir=TROPHIES_DIR, *, force=False, offline=False):
+    """Generates verified PS Vita TROPHY.TRP in `out_dir` from `trophies.lock` (`tools/superhot_trophies.py`)."""
+    for p in (str(Path(engine) / "tools" / "web-builder"), str(REPO / "tools")):
+        if p not in sys.path:
+            sys.path.insert(0, p)
+    import superhot_trophies  # noqa: E402
+    superhot_trophies._set_idle_priority()
+    return superhot_trophies.build_trophies(out_dir=Path(out_dir), force=force, offline=offline)
+
+
 def shader_mode(args, *, release=False):
     """Resolves the Vita shader preparation mode for `args`.
 
@@ -203,7 +257,7 @@ def shader_mode(args, *, release=False):
 
 
 def verify_release_vpk(vpk_path):
-    """Checks that a release VPK ships cg-jobs.bin and excludes precompiled caches and test controls."""
+    """Checks that a release VPK ships cg-jobs.bin + TROPHY.TRP and excludes precompiled caches and test controls."""
     vpk = Path(vpk_path)
     if not vpk.is_file():
         raise ValueError(f"Release VPK missing: {vpk}")
@@ -226,6 +280,18 @@ def verify_release_vpk(vpk_path):
             magic = stream.read(len(_RCGJ_MAGIC))
         if magic != _RCGJ_MAGIC:
             raise ValueError(f"Release VPK cg-jobs.bin has unexpected header {magic!r} (expected {_RCGJ_MAGIC!r}).")
+        trophy_member = f"sce_sys/trophy/{TROPHIES_COMM_ID}/TROPHY.TRP"
+        if trophy_member not in names:
+            raise ValueError(f"Release VPK is missing {trophy_member} ({vpk.name}).")
+        trp_info = zf.getinfo(trophy_member)
+        if trp_info.file_size < len(_TRP_MAGIC):
+            raise ValueError(f"Release VPK has an empty or truncated {trophy_member} ({trp_info.file_size} bytes).")
+        with zf.open(trophy_member, "r") as stream:
+            trp_magic = stream.read(len(_TRP_MAGIC))
+        if trp_magic != _TRP_MAGIC:
+            raise ValueError(
+                f"Release VPK {trophy_member} has unexpected header {trp_magic!r} (expected {_TRP_MAGIC!r})."
+            )
         if "radical-game.txt" not in lower:
             raise ValueError(f"Release VPK is missing radical-game.txt ({vpk.name}).")
         cfg = zf.read(lower["radical-game.txt"]).decode("utf-8", errors="replace")
@@ -252,7 +318,7 @@ def ensure_schemas(engine, schemas_dir):
     return schemas
 
 
-def build_command(engine, game, args, *, schemas=None, release=False, livearea=None):
+def build_command(engine, game, args, *, schemas=None, release=False, livearea=None, trophy=None):
     """Constructs the Radical tools/recovered/build.py invocation for a PS Vita build."""
     bad = reserved(args)
     if bad:
@@ -262,8 +328,16 @@ def build_command(engine, game, args, *, schemas=None, release=False, livearea=N
         raise ValueError("--no-livearea conflicts with --vita-livearea.")
     if release and has_no_livearea:
         raise ValueError("Release builds require PS Vita LiveArea art; remove --no-livearea.")
+    has_no_trophies = _has_opt(args, "no-trophies")
+    if has_no_trophies and _has_opt(args, "vita-trophy"):
+        raise ValueError("--no-trophies conflicts with --vita-trophy.")
+    if release and has_no_trophies:
+        raise ValueError("Release builds require PS Vita trophies; remove --no-trophies.")
     mode = shader_mode(args, release=release)
-    forwarded = _strip_flag(_strip_flag(_strip_flag(args, "release"), "no-shaders"), "no-livearea")
+    forwarded = _strip_flag(
+        _strip_flag(_strip_flag(_strip_flag(args, "release"), "no-shaders"), "no-livearea"),
+        "no-trophies",
+    )
     extra = []
     if not _has_opt(forwarded, "game"):
         extra += ["--game", str(game)]
@@ -271,6 +345,8 @@ def build_command(engine, game, args, *, schemas=None, release=False, livearea=N
         extra.append(f"--vita-opt={DEFAULT_VITA_OPT}")
     if livearea is not None and runs_vpk(forwarded) and not _has_opt(forwarded, "vita-livearea"):
         extra += ["--vita-livearea", str(livearea)]
+    if trophy is not None and runs_vpk(forwarded) and not _has_opt(forwarded, "vita-trophy"):
+        extra += ["--vita-trophy", f"{TROPHIES_COMM_ID}={trophy}"]
     if needs_package_or_vpk(forwarded):
         if mode == "first-launch" and not _has_opt(forwarded, "first-launch-shaders"):
             extra.append("--first-launch-shaders")
@@ -298,11 +374,16 @@ def main(argv=None):
         print(__doc__.strip())
         return 0
     args, no_livearea, export_la = parse_livearea_args(raw_args)
+    args, no_trophies, export_trp = parse_trophy_args(args)
     release = _has_opt(args, "release")
     if no_livearea and _has_opt(args, "vita-livearea"):
         sys.exit("--no-livearea conflicts with --vita-livearea.")
     if release and no_livearea:
         sys.exit("Release builds require PS Vita LiveArea art; remove --no-livearea.")
+    if no_trophies and _has_opt(args, "vita-trophy"):
+        sys.exit("--no-trophies conflicts with --vita-trophy.")
+    if release and no_trophies:
+        sys.exit("Release builds require PS Vita trophies; remove --no-trophies.")
     locator = port.locate()
 
     exported_la_dir = None
@@ -314,16 +395,28 @@ def main(argv=None):
         except (ValueError, RuntimeError, OSError) as err:
             sys.exit(f"livearea: {err}")
         print(f"exported LiveArea art: {exported_la_dir}")
-        if not args:
-            return 0
+
+    exported_trp_path = None
+    if export_trp is not None:
+        trp_engine = locator.radical(needs=("port_helpers", "web_builder"), exe=False)
+        target_dir = Path(export_trp).resolve() if export_trp else TROPHIES_DIR
+        try:
+            exported_trp_path = export_trophies(trp_engine, out_dir=target_dir)
+        except (ValueError, RuntimeError, OSError) as err:
+            sys.exit(f"trophies: {err}")
+        print(f"exported PS Vita trophies: {exported_trp_path}")
+
+    if (export_la is not None or export_trp is not None) and not args:
+        return 0
 
     try:
         mode = shader_mode(args, release=release)
     except ValueError as err:
         sys.exit(str(err))
     do_livearea = want_livearea(args, no_livearea=no_livearea)
+    do_trophies = want_trophies(args, no_trophies=no_trophies)
     needs = ["pipeline", "port_helpers", "vita_target"]
-    if do_livearea or _has_opt(args, "vita-livearea"):
+    if do_livearea or _has_opt(args, "vita-livearea") or do_trophies or _has_opt(args, "vita-trophy"):
         needs.append("web_builder")
     engine = locator.radical(needs=tuple(needs), exe=False)
     game_opt = _opt_value(args, "game")
@@ -341,8 +434,19 @@ def main(argv=None):
                 la_dir = export_livearea(engine, out_dir=LIVEAREA_DIR)
             except (ValueError, RuntimeError, OSError) as err:
                 sys.exit(f"livearea: {err}")
+    trp_path = None
+    if do_trophies:
+        if exported_trp_path is not None:
+            trp_path = exported_trp_path
+        else:
+            try:
+                trp_path = export_trophies(engine, out_dir=TROPHIES_DIR)
+            except (ValueError, RuntimeError, OSError) as err:
+                sys.exit(f"trophies: {err}")
     try:
-        cmd = build_command(engine, game, args, schemas=schemas, release=release, livearea=la_dir)
+        cmd = build_command(
+            engine, game, args, schemas=schemas, release=release, livearea=la_dir, trophy=trp_path
+        )
     except ValueError as err:
         sys.exit(str(err))
     env = dict(os.environ, MONO_CECIL=str(port.cecil()), RADICAL_ROOT=str(engine))
@@ -354,7 +458,10 @@ def main(argv=None):
             jobs_size = verify_release_vpk(VPK)
         except ValueError as err:
             sys.exit(str(err))
-        print(f"release VPK verified: {VPK} (cg-jobs.bin {jobs_size} bytes, no precompiled cache)")
+        print(
+            f"release VPK verified: {VPK} "
+            f"(cg-jobs.bin {jobs_size} bytes, {TROPHIES_COMM_ID} TROPHY.TRP, no precompiled cache)"
+        )
     return 0
 
 

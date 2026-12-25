@@ -136,6 +136,74 @@ public class Compat
               codes[3] == 66 && codes[4] == 0xfffd, "UTF-32 pairs and lone surrogates");
     }
 
+    static void TrophiesBridge()
+    {
+        AchievementID[] mapped = {
+            AchievementID.ACH_KILL_KATANA_100,
+            AchievementID.ACH_THROW_KATANA_2,
+            AchievementID.ACH_KILL_PISTOL_100,
+            AchievementID.ACH_KILL_SHOTGUN_100,
+            AchievementID.ACH_KILL_RIFLE_100,
+            AchievementID.ACH_KILL_MELEE_100,
+            AchievementID.ACH_HEADSHOTS_100,
+            AchievementID.ACH_KILL_ENDLESS_1001,
+            AchievementID.ACH_SHOTGUN_SHOT_3,
+            AchievementID.ACH_BULLET_SHOT,
+            AchievementID.ACH_BULLET_CUT,
+            AchievementID.ACH_RIFLE_SHOOT_3,
+            AchievementID.ACH_JUMP_KILL,
+            AchievementID.ACH_GET_BACK,
+            AchievementID.ACH_HALL_OF_FAME,
+            AchievementID.ACH_ALL_ENDLESS,
+            AchievementID.ACH_GAME_COMPLETED,
+            AchievementID.ACH_HACKING_READ,
+            AchievementID.ACH_SECRETS_FOUND,
+            AchievementID.ACH_SUBWAY,
+            AchievementID.ACH_APPS,
+            AchievementID.ACH_HERCULES,
+            AchievementID.ACH_RED_STANDARD,
+            AchievementID.ACH_RED_RT,
+        };
+        for (int i = 0; i < mapped.Length; ++i)
+            Check(SHCompat.VitaTrophies.MapAchievementId(mapped[i]) == i + 1, "trophy map " + mapped[i]);
+        Check(SHCompat.VitaTrophies.MapAchievementId(AchievementID.ACH_REPLAY_UPLOADED) == -1,
+              "omit ACH_REPLAY_UPLOADED");
+        Check(SHCompat.VitaTrophies.MapAchievementId(AchievementID.ACH_HALLOWEEN) == -1,
+              "omit ACH_HALLOWEEN");
+        Check(SHCompat.VitaTrophies.MapAchievementId((AchievementID)255) == -1,
+              "omit unknown achievement ID");
+
+        // On .NET Framework without Radical icalls, all bridge entry points stay safe and never throw.
+        Check(!SHCompat.VitaTrophies.Available(), "trophy icall unavailable on desktop .NET");
+        Check(!SHCompat.VitaTrophies.Unlock(AchievementID.ACH_SUBWAY), "trophy Unlock safe without icalls");
+        Check(!SHCompat.VitaTrophies.Unlock(0), "trophy Unlock rejects platinum id 0");
+        Check(!SHCompat.VitaTrophies.Unlock(-1), "trophy Unlock rejects negative id");
+
+        var steam = new SteamSystemAchievements();
+        var achieved = new AchievementState(AchievementID.ACH_SUBWAY) { Achieved = true };
+        var online = new AchievementState(AchievementID.ACH_SUBWAY);
+        var synced = steam.SyncWithLocalState(achieved, online, null);
+        Check(synced.ID == AchievementID.ACH_SUBWAY && synced.Achieved,
+              "repaired SyncWithLocalState preserves local state and invokes bridge cleanly");
+        var unachieved = new AchievementState(AchievementID.ACH_BULLET_SHOT);
+        var syncedUnachieved = steam.SyncWithLocalState(unachieved, online, null);
+        Check(syncedUnachieved.ID == AchievementID.ACH_BULLET_SHOT && !syncedUnachieved.Achieved,
+              "repaired SyncWithLocalState preserves unachieved state");
+
+        AchievementID callbackId = (AchievementID)255;
+        bool callbackOk = false;
+        steam.OnAchievementStateChanged(
+            achieved, null, AchievementStateChangeType.Achieve,
+            delegate(AchievementID id, AchievementResult res) {
+                callbackId = id;
+                callbackOk = (bool)res;
+            });
+        Check(callbackId == AchievementID.ACH_SUBWAY && callbackOk,
+              "repaired OnAchievementStateChanged invokes callback and bridge cleanly");
+        steam.OnAchievementStateChanged(unachieved, null, AchievementStateChangeType.Progress, null);
+        steam.OnAchievementStateChanged(achieved, null, AchievementStateChangeType.Reset, null);
+    }
+
     static void Main()
     {
         // Inspect the repaired IL without invoking the analytics library or starting Unity.
@@ -151,6 +219,7 @@ public class Compat
         StringHelpers();
         JsonRoundTrip();
         ProgressRoundTrip();
+        TrophiesBridge();
         LuaRoundTrip();
         using (var lua = new LuaInterface.Lua())
         {

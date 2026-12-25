@@ -1,0 +1,32 @@
+# Locked PS Vita trophy schema for SUPERHOT (SPHT00001_00, Steam app 322500).
+# ID 0 is reserved for the Platinum trophy (SUPERHOT Platinum).
+# Format: <vita_trophy_id>\t<steam_api_name>\t<grade:G|S|B>\t<hidden:yes|no>
+# Grades (7G/5S/12B = 960 pts, Sony "large" policy) and hidden flags are pinned so cached
+# online builds and offline fallback builds produce byte-identical TROPCONF.SFM.
+# Note: GameAchievements.AchievementID.ACH_ALL_ENDLESS uses Steam API name ACH_ALL_ENDLLESS.
+# Omitted: ACH_REPLAY_UPLOADED (Killstagram suppressed on Vita) and ACH_HALLOWEEN (seasonal/ps4=0).
+# Never renumber existing entries — PS Vita trophy databases key progress by numeric ID.
+1	ACH_KILL_KATANA_100	S	no
+2	ACH_THROW_KATANA_2	S	no
+3	ACH_KILL_PISTOL_100	B	no
+4	ACH_KILL_SHOTGUN_100	B	no
+5	ACH_KILL_RIFLE_100	S	no
+6	ACH_KILL_MELEE_100	B	no
+7	ACH_HEADSHOTS_100	B	no
+8	ACH_KILL_ENDLESS_1001	G	no
+9	ACH_SHOTGUN_SHOT_3	S	no
+10	ACH_BULLET_SHOT	B	yes
+11	ACH_BULLET_CUT	B	yes
+12	ACH_RIFLE_SHOOT_3	B	no
+13	ACH_JUMP_KILL	B	yes
+14	ACH_GET_BACK	B	yes
+15	ACH_HALL_OF_FAME	B	yes
+16	ACH_ALL_ENDLLESS	G	no
+17	ACH_GAME_COMPLETED	B	yes
+18	ACH_HACKING_READ	G	yes
+19	ACH_SECRETS_FOUND	G	yes
+20	ACH_SUBWAY	B	yes
+21	ACH_APPS	S	yes
+22	ACH_HERCULES	G	no
+23	ACH_RED_STANDARD	G	no
+24	ACH_RED_RT	G	no
