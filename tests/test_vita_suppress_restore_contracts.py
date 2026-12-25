@@ -213,6 +213,9 @@ class VitaSuppressRestoreContractTests(unittest.TestCase):
         self.assertIn("LightType.Point", lights_fn)
         self.assertIn("l.enabled = false;", lights_fn)
         self.assertIn("SimpleXulmAnimateLight", lights_fn)
+        self.assertIn("if (anim.target == null)", lights_fn)
+        self.assertIn("if (pc == null && anim.OnAnimEnd != null)", lights_fn)
+        self.assertIn("if (pc.Lights == null || pc.Lights.Count == 0)", lights_fn)
         self.assertIn("pc.OnLightAnimEnd();", lights_fn)
 
         splat_fn = _extract_method(opt_src, "static void TrackAndCapActiveBloodSplat(GameObject go)")

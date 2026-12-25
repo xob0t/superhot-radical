@@ -2252,6 +2252,7 @@ namespace SHCompat
 
         static void DisableBurstPointLights(GameObject go)
         {
+            ParticlesControler pc = go.GetComponent<ParticlesControler>();
             Light[] lights = go.GetComponentsInChildren<Light>(true);
             bool disabledAny = false;
             if (lights != null)
@@ -2269,8 +2270,14 @@ namespace SHCompat
                     SimpleXulmAnimateLight anim = l.GetComponent<SimpleXulmAnimateLight>();
                     if (anim != null)
                     {
+                        if (anim.target == null)
+                            anim.target = l;
                         anim.enabled = false;
-                        if (anim.OnAnimEnd != null)
+                        // ParticlesControler.OnLightAnimEnd() dereferences Lights[j].target without
+                        // a null check; before Start() runs, sibling non-Point lights (e.g. SpawnerEffect's
+                        // FrontSpotZcieniem) still have target == null. Only fire anim.OnAnimEnd() directly
+                        // for non-ParticlesControler prefabs (MuzzleFlash/MuzzleFlashPlayer).
+                        if (pc == null && anim.OnAnimEnd != null)
                             anim.OnAnimEnd();
                     }
 
@@ -2285,22 +2292,19 @@ namespace SHCompat
                 }
             }
 
-            if (disabledAny)
+            if (disabledAny && pc != null)
             {
-                ParticlesControler pc = go.GetComponent<ParticlesControler>();
-                if (pc != null)
+                if (pc.Lights != null)
                 {
-                    if (pc.Lights != null)
+                    for (int i = pc.Lights.Count - 1; i >= 0; i--)
                     {
-                        for (int i = pc.Lights.Count - 1; i >= 0; i--)
-                        {
-                            SimpleXulmAnimateLight anim = pc.Lights[i];
-                            if (anim == null || !anim.enabled)
-                                pc.Lights.RemoveAt(i);
-                        }
+                        SimpleXulmAnimateLight anim = pc.Lights[i];
+                        if (anim == null || !anim.enabled)
+                            pc.Lights.RemoveAt(i);
                     }
-                    pc.OnLightAnimEnd();
                 }
+                if (pc.Lights == null || pc.Lights.Count == 0)
+                    pc.OnLightAnimEnd();
             }
         }
 
