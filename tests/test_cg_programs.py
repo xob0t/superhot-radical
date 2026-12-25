@@ -813,6 +813,65 @@ class CgProgramsTests(unittest.TestCase):
             "stale entries in ZERO_ALPHA_VERIFIED_PASS_ALLOWLIST",
         )
 
+    def test_ground_fog_uses_symmetric_cubic_band_and_hdr_boost(self):
+        # Stock PC ground fog is a symmetric cubic band centered at _LocalGroundFogZero:
+        #   t = abs(_LocalGroundFogZero - w.y) / _LocalGroundFogScale
+        #   gf = (1 - saturate(t^3)) * show_fog * _LocalShowGroundFog
+        #   hdr_mult = 1 + 5 * gf^2 * _LocalGroundFogColor.a
+        # Never regress to a one-sided linear half-space saturate((_LocalGroundFogZero - w.y) / scale).
+        vs_with_zero = []
+        fs_with_color = []
+        for path in sorted(CG_DIR.glob("*.cg")):
+            code = "\n".join(line.split("//", 1)[0] for line in path.read_text(encoding="utf-8").splitlines())
+            if "_LocalGroundFogZero" in code:
+                vs_with_zero.append((path.name, code))
+                self.assertNotIn(
+                    "saturate((_LocalGroundFogZero -",
+                    code,
+                    f"{path.name} must not clamp one-sided (_LocalGroundFogZero - w.y)",
+                )
+                if "_LocalGroundFogColor" in code:
+                    # VS-only ground-fog shader (crystal-final / fov-indep-final).
+                    self.assertIn("abs(_LocalGroundFogZero -", code, f"{path.name} must use symmetric abs()")
+                    self.assertIn("gf_t * gf_t * gf_t", code, f"{path.name} must use cubic falloff")
+                    self.assertIn("_LocalGroundFogColor.a", code, f"{path.name} must apply HDR alpha boost")
+                else:
+                    # VS -> FS split shader: outputs unclamped signed gf_u (2.0 when disabled) for exact per-pixel FS band.
+                    self.assertIn("float gf_u = (show_gf > 0.5)", code, f"{path.name} must output signed gf_u")
+                    self.assertIn("(_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale)", code, path.name)
+            elif "_LocalGroundFogColor" in code:
+                fs_with_color.append((path.name, code))
+                self.assertIn("saturate(abs(", code, f"{path.name} must evaluate symmetric abs() per pixel")
+                self.assertIn("gf_t * gf_t * gf_t", code, f"{path.name} must evaluate cubic falloff per pixel")
+                self.assertIn("_LocalGroundFogColor.a", code, f"{path.name} must apply HDR alpha boost")
+        self.assertEqual(
+            {name for name, _ in vs_with_zero},
+            {
+                "concrete-cutout-final.vert.cg",
+                "concrete-final.vert.cg",
+                "crystal-final.vert.cg",
+                "emissive.vert.cg",
+                "fov-indep-final.vert.cg",
+                "monitor-screen.vert.cg",
+                "phong-final.vert.cg",
+                "phong-fwd.vert.cg",
+                "probuilder-diffuse.vert.cg",
+            },
+        )
+        self.assertEqual(
+            {name for name, _ in fs_with_color},
+            {
+                "concrete-cutout-final.frag.cg",
+                "concrete-final.frag.cg",
+                "emissive.frag.cg",
+                "monitor-screen.frag.cg",
+                "phong-final.frag.cg",
+                "phong-fwd.frag.cg",
+                "probuilder-diffuse-final.frag.cg",
+                "probuilder-diffuse-fwd.frag.cg",
+            },
+        )
+
     def test_pack_py_validates_manifest_and_digest(self):
         pack = _find_radical_pack_module()
         if pack is None:

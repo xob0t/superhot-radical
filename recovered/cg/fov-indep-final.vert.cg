@@ -87,10 +87,12 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
     float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
     float fog_t = saturate((dist2 * inv_dist) / max(_LocalFogScale, 1e-3));
     float fog_w = saturate(saturate(fog_t * (2.5 - 1.5 * fog_t)) * _LocalFogPower * show_fog);
-    float show_gf = saturate(abs(_LocalShowGroundFog) * 1000.0);
-    float gf_w = saturate((_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3)) * show_gf;
+    float show_gf = show_fog * saturate(abs(_LocalShowGroundFog) * 1000.0);
+    float gf_t = saturate(abs(_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3));
+    float gf_w = (1.0 - gf_t * gf_t * gf_t) * show_gf;
+    float3 gf_rgb = saturate(_LocalGroundFogColor.rgb * (1.0 + 5.0 * gf_w * gf_w * _LocalGroundFogColor.a));
     float keep = (1.0 - fog_w) * (1.0 - gf_w);
-    float3 fog_rgb = _LocalFogColor.rgb * (fog_w * (1.0 - gf_w)) + _LocalGroundFogColor.rgb * gf_w;
+    float3 fog_rgb = _LocalFogColor.rgb * (fog_w * (1.0 - gf_w)) + gf_rgb * gf_w;
 
     float side_key = saturate(dot(wn, float3(0.42, 0.72, -0.55)));
     o_wnormal_fbase = float4(wn, 0.12 + 0.62 * ndl + 0.14 * side_key);

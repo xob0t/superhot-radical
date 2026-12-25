@@ -106,12 +106,14 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
     float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
     float fog_z = c.w / max(_LocalFogScale, 1e-3);
     float fog_pow = max(_LocalFogPower, 0.0) * show_fog;
-    float show_gf = saturate(abs(_LocalShowGroundFog) * 1000.0);
-    float gf_w = saturate((_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3)) * show_gf;
+    float show_gf = show_fog * saturate(abs(_LocalShowGroundFog) * 1000.0);
+    float gf_u = (show_gf > 0.5)
+        ? ((_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3))
+        : 2.0;
 
     o_wnormal_camdot = float4(wn, cam_dot);
     o_hv_ndl = float4(hv, 0.84 + 0.28 * ndl);
-    o_fog_tp = float4(fog_z, fog_pow, gf_w, 0.0);
+    o_fog_tp = float4(fog_z, fog_pow, gf_u, 0.0);
 
 #ifdef LIGHTMAP_ON
     o_vlit = float4(0.0, 0.0, 0.0, 0.0);

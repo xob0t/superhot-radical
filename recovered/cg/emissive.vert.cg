@@ -32,6 +32,8 @@ void main(float3 position : POSITION,
 #endif
     o_position = c;
     float show_gf = saturate(abs(_LocalShowGroundFog) * 1000.0);
-    float gf_w = saturate((_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3)) * show_gf;
-    o_depth = float2(c.w, gf_w);
+    float gf_u = (show_gf > 0.5)
+        ? ((_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3))
+        : 2.0;
+    o_depth = float2(c.w, gf_u);
 }
