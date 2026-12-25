@@ -1,101 +1,99 @@
-# SUPERHOT on Radical
+# SUPERHOT for PS Vita
 
-Code-only port of SUPERHOT (Unity `2020.3.24f1`, Steam build `27089675`) for [Radical](https://github.com/xob0t/radical), targeting **Windows x64** and **PS Vita (`SPHT00001`)**. Compiles your own PC install's managed assemblies to C++ via Radical's `dn2cpp` AOT pipeline and loads the original Unity data. No game, Unity, or Sony binaries live in this repository.
+PS Vita port of [SUPERHOT](https://store.steampowered.com/app/322500/). Play the campaign, challenges, and
+Endless arenas natively on PS Vita at full `960×544` resolution.
 
-## Status
+You'll need your own Windows copy from **Steam** (build `27089675`). No game files are included.
 
-- **Windows x64:** Passes scripted gameplay routes through level 4 (`CezarySurrenderOrDie_Van_P`), byte-identical Unity save round-trip (`7/7` files), all 32 direct scene startups (`0.1495` 64-frame mean RGB MAE vs Unity, `0.0762` outer 8-px edge MAE, zero managed exceptions), and all 35 Unity 2020 navigation/3D physics conformance cases.
-- **PS Vita (`SPHT00001`):** Stages in `1.34 GiB` (down from `4.04 GiB`) with `512px` lightmaps (`78.8 MiB` peak CDRAM, `0.0 MiB` LPDDR texture spill, `0` shader misses) and runs at **full native `960×544`** (`RADICAL_RENDER_SCALE=1.0`): **60 FPS** in `SHMenu`, **locked 30 FPS display pacing** (`0` missed refreshes, `33.37 ms` max hold) across both real-time combat pacing gates, and **30 FPS median pacing** across all seven heaviest gameplay scenes. See [docs/testing.md](docs/testing.md#ps-vita-hardware-benchmarks).
-- **Open work:** Full end-to-end campaign playthrough verification beyond level 4 and final Vita control polish.
+## [Build the game for your Vita in the browser →](https://xob0t.github.io/superhot-radical/web/)
 
-## Setup and Windows Build
+The [web builder](https://xob0t.github.io/superhot-radical/web/) turns your copy into an installable VPK.
+It reads your game folder without changing or uploading any files. There's nothing else to install on your computer.
 
-Requires a sibling checkout of [xob0t/radical](https://github.com/xob0t/radical) (or `RADICAL_ROOT`), MinGW-w64, Python 3.11+ with `UnityPy` (and `Pillow` for visual checks/LiveArea), .NET Framework `csc`, the .NET 11 SDK, and Radical's pinned [dn2cpp checkout](https://github.com/xob0t/radical/blob/main/docs/aot-runtime.md#setup-dn2cpp-external-checkout). Set `SUPERHOT_GAME` to the folder containing `SH_Data` (or pass `--game <folder>`); Steam's default library path is checked automatically.
+1. On a Vita with HENkaku or Ensō and VitaShell, [install `libshacccg.suprx`](https://cimmerian.gitbook.io/vita-troubleshooting-guide/shader-compiler/extract-libshacccg.suprx)
+   in `ur0:data/` or `ur0:data/external/`. You don't need kubridge or FdFix.
+2. Find your game folder in **Steam**: right-click **SUPERHOT** and choose **Manage → Browse local files**. Go up one
+   folder so you can see the `SUPERHOT` folder.
+3. Open the web builder in desktop Chrome or Edge and drop that folder onto the page. You can also click
+   **Select game folder**. When it's ready, click **Save VPK**.
+4. Copy `SUPERHOT.vpk` to `ux0:VPK/` over USB or FTP and install it with VitaShell. Leave **2.5 GB free**
+   for installation. Once you delete the VPK, the game takes up about **1.22 GB**.
 
-1. Build Radical with **both 3D physics and NavMesh enabled**:
-   ```powershell
-   cmake -G Ninja -B build -DRADICAL_PHYSICS3D=ON -DRADICAL_NAVMESH=ON
-   cmake --build build
-   ```
-2. Build, test, and run SUPERHOT from this checkout:
-   ```powershell
-   python -I port.py build
-   python -I -m unittest discover -s tests -v
-   python -I port.py run --frames 120
-   ```
+The first time you start the game, the Vita shows a progress bar while it compiles the shaders. If you close
+the game partway through, it resumes from the last checkpoint next time. Later launches reuse the shaders.
 
-`port.py build` fetches SHA-256-verified `Mono.Cecil 0.10.0-beta6` into `work/`, generates Unity `2020.3.24f1`/`2020.3.22f1` type-tree schemas, verifies the pinned Steam build, runs the managed passes, and links `work/recovered-build/x64-dn2cpp/GameAssembly.dll`. Rebuild after pulling changes to passes or compat code.
+### Saves and updates
 
-- **Automated runs (`port.py run --frames N`):** Hidden window, silent audio, fixed timestep (`RADICAL_FIXED_DT=1`), noon terminal clock, saves in `work/sandbox/`, outputs in `work/run/` (`radical.log`, `icall-report.txt`, `frames.tsv`). Set `RADICAL_RENDER_SHOT=f1,f2` for backbuffer readbacks.
-- **Interactive play (`port.py play`):** Normal window, device audio, real-time pacing, persistent saves in `work/desktop/sandbox/`, clears inherited `RADICAL_*` test switches.
+To update, build a new VPK and install it over the old one. Your progress stays in `ux0:data/radical/` using
+the game's standard Unity save format.
 
-## PS Vita Build, LiveArea, Trophies, and Deploy
+### Trophies
 
-`scripts/vita/build.py` builds `work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk` (`SPHT00001`):
+There are [25 PS Vita trophies](docs/trophies.md) (`SPHT00001_00`), including a Platinum. To enable them on
+retail firmware, install [NoTrpDrm](https://github.com/Rinnegatamante/NoTrpDrm) under `*main` in
+`ur0:tai/config.txt` and reboot. The game runs fine without it.
 
-```powershell
-# Release VPK (default): exports app0:cg-jobs.bin (1,831 jobs) + LiveArea art + TROPHY.TRP; verifies VPK
-python -I scripts/vita/build.py --release
+## About the port
 
-# Local dev VPK: precompiles GXP shaders on PC (psp2cgc or Vita3K) into app0:shader-cache.bin
-# Add --vita-test-controls for automated console/Vita3K routes
-python -I scripts/vita/build.py --precompile-shaders
+SUPERHOT shipped on Unity 2020.3.24f1 (Mono) with 3D PhysX physics and NavMesh. The port runs the game's own
+code on [Radical](https://github.com/xob0t/radical), an open source Unity-compatible runtime. The browser
+repacks 744 textures for the Vita (`512px` lightmaps, `1024px` cap), compacts Cubemap `.resS` streams, trims
+desktop video tails from `resources.resource`, and applies verified in-place streaming-audio, QEM mesh-decimation,
+and static-batch patches — shrinking the `4.04 GB` PC install down to `~1.22 GB`. The VPK includes all the game
+data, so there's no separate data folder to copy.
 
-# Export LiveArea art or PS Vita trophies standalone
-python -I scripts/vita/build.py --export-livearea
-python -I scripts/vita/build.py --export-trophies
+### Performance
 
-# Stop after local ARMv7 C++ generation (no remote VPK build)
-python -I scripts/vita/build.py --dn2cpp-trim-reflection recover repair link il2cpp
-```
+On real PS Vita hardware at native `960×544` (`RADICAL_RENDER_SCALE=1.0`, `0.0 MiB` LPDDR texture spill,
+`0` shader misses): **60 fps** in `SHMenu`, **locked 30 fps** display pacing (`0` missed refreshes, `33.37 ms`
+max hold) across both real-time combat pacing gates (`--first-room` and `--subway`), and **30 fps** median across
+all seven heaviest gameplay levels (`barAlpha`, `CezaryDesperadosBar_P`, `wareHouse3`, `TirAlley`, `TheBridge2`,
+`TrainFight`, `PowerPlant3`). See [PS Vita hardware benchmarks](docs/testing.md#ps-vita-hardware-benchmarks).
 
-- **Shader policy:** Release VPKs ship `app0:cg-jobs.bin` for resumable on-device first-launch compilation (requires `libshacccg.suprx` in `ur0:data/` or `ur0:data/external/`; subsequent launches verify `ready.bin` and never load `libshacccg.suprx`). `--release` rejects `--precompile-shaders`, `--vita-shader-cache`, `--no-shaders`, `--no-livearea`, `--no-trophies`, and `--vita-test-controls`.
-- **LiveArea (`recovered/livearea.json`, `tools/superhot_livearea.py`):** Automatically generated into `work/livearea/` and bundled during `vpk` unless `--no-livearea` or `--vita-livearea DIR` is passed.
-- **Native Trophies (`trophies.lock`, `tools/superhot_trophies.py`, [docs/trophies.md](docs/trophies.md)):** Automatically builds `work/trophies/TROPHY.TRP` (`SPHT00001_00`: 1P/7G/5S/12B = 960 pts) and bundles it during `vpk` unless `--no-trophies` or `--vita-trophy` is passed. Requires `NoTrpDrm` on retail PS Vita firmware (local offline use only).
-- **Vita3K test run:** `python -I scripts/vita/run.py [--vpk <vpk>] [--out work/vita/emu] [vita_emu.sh options ...]`.
+## Building from source
 
-## PS Vita Asset Pipeline
+Radical uses `dn2cpp` to compile the game's Mono assemblies for PC or PS Vita. See
+[testing and benchmarks](docs/testing.md), [trophies](docs/trophies.md), and
+[how to build a browser release](docs/web-builder.md).
 
-Run these steps once per install update to compact `SH_Data` from `4.04 GiB` to `1.34 GiB` and stage it to `ux0:radical-data/superhot/` (all generated files stay under `work/`, leaving the game install untouched):
+<details>
+<summary>Build the Windows x64 version</summary>
 
-```powershell
-python -I tools/stream_audio.py                                        # 1. Stream 36 large clips (>1 MiB) -> work/audio-overlay/ (~21 MiB resident)
-python -I tools/build_vita_textures.py                                 # 2. DXT/A8 pack (512px lightmaps, 1024px cap) + Cubemap .resS compaction + video-tail trim + QEM mesh decimation
-python -I tools/consolidate_vita_static_batches.py --pack work/textures/pack  # 3. In-place static-batch submesh consolidation for level* files
-python -I scripts/vita/stage_data.py [--console <host>]                # 4. Verify SHA-256 manifests and stage slim data + schemas to Vita3K or console
-```
-
-`build_vita_textures.py` automatically invokes `tools/compact_vita_streams.py` (lossless Cubemap `.resS` compaction over the audio overlay + `.resource` video-tail trimming) and `tools/decimate_vita_meshes.py` (in-place non-collider static mesh index-buffer decimation). Pass `--no-compact-streams` or `--no-decimate-meshes` to skip them. `stage_data.py` verifies every file hash against `staging.json` and skips desktop-only `Managed/`, `Plugins/`, `FFMPEGEncoding/`, and `StreamingAssets/*.mp4`.
-
-## Runtime Architecture and Scope
-
-`recovered/game-pack.json` pins Steam build `27089675`, Vita runtime defaults (`RADICAL_RENDER_SCALE=1.0`, `RADICAL_SKIN_POSE_EPS=0.002`, `24 kHz` / `16` real voices / `750 ms` streaming audio, `gc_time_slice_ms=3`), and assembly passes.
-
-- **Disabled desktop/store features (`Platform` pass + `forbid_native`):** Steamworks, online services, external video export (`ReplayRecorder`/FFMPEG), remote camera streams, native controller/VR plugins, and native convex decomposition. Local account storage, Unity input, in-game replays, and authored colliders are preserved.
-- **Managed AOT & determinism (`JsonAot`, `LuaAot`, `LuaInterfaceAot`, `ProgressAot`, `ReflectionCompat`, `ReflectionPreserve`, `StringCompat`):** Late-bound JSON/progress registration, KopiLua source/bytecode/C# interop (no dynamic CLR proxies or external assembly loading), managed string helpers, `--dn2cpp-float-semantics mono` (matches Unity 2020 Mono double-precision intermediate timer comparisons), fixed noon terminal clock under `RADICAL_FIXED_DT=1`, and Unity 2020 Mono scene-name hash seeding.
-- **Vita shaders (`recovered/cg/cg-programs.txt`):** Cleanroom SGX543 HSR-enabled FP16 Cg programs (concrete, crystal, procedural skybox, glass, emissive, Dual-Kawase bloom, direct-to-backbuffer overlays, distance-adaptive trails).
-- **Vita runtime helpers (`recovered/compat/` -> `SHCompat`, wired by `recovered/passes/`):**
-  - `VitaPostFX`: Dual-Kawase bloom, DirectBB on-chip overlays (`VitaDirectOverlay`), `SHGUI` dirty-row diffing & idle UI camera gating, cutscene/ASCII blackout and 4:3 CRT bezel failsafes, dynamic `vSyncCount` (60 FPS menus, 30 FPS gameplay).
-  - `VitaStaticBatch`: Runtime static-batch consolidation for remaining readable world props, micro-amplitude `ObjectSinner` props, and decorative `ObjectRotator`/`ObjectSinner` swarms (paired with build-time `consolidate_vita_static_batches.py`).
-  - `VitaSpawnEffect`: Zero-spike `MaterialPropertyBlock` `_ColorSwap` spawn/disappear waves.
-  - `VitaPlayback` & `VitaPiotrFlushDriver` (`+10800`): Staggered replay mimic setup, deferred held-weapon/throwing/melee/Hotswitch hands recording, clean loop wrap, and static registry cleanup on scene unload.
-  - `VitaMenuCompat`: `SHMenu` `APPvideo` hang fail-safe, `SHGUIprogressbar` NaN/Infinity guard, and Vita-only hiding of PC-only menu/settings items.
-  - `Pad`, `VitaScriptOpt`, `VitaShatter`, `VitaSpawn`, `VitaMusic`, `VitaTunnels`, `VitaTextBounds`, `VitaTextWarmup`: Vita gamepad input, `AudioMixer.SetFloat` dedup, FinalIK iteration caps, pooled/fade audio & bullet-hum/ambient caps, shatter debris/physics budgets, lazy on-demand tunnel text decoding, `15 Hz` enemy AnimLOD, and directional contact shadows.
-
-## Testing and Performance Gates
+Requires a built checkout of [xob0t/radical](https://github.com/xob0t/radical) next to this repository as
+`../radical` (or pointed to by `RADICAL_ROOT`) built with `-DRADICAL_PHYSICS3D=ON -DRADICAL_NAVMESH=ON`,
+Python 3.11+ with `UnityPy`, `Pillow`, `numpy`, and `lz4`, .NET Framework `csc`, the .NET 11 SDK, and
+Radical's pinned `dn2cpp` checkout. Set `SUPERHOT_GAME` to your Steam `SUPERHOT` folder if it isn't in the
+default Steam library path.
 
 ```powershell
-# Unit + offline JSON/Lua compat tests
+python -I port.py build
 python -I -m unittest discover -s tests -v
-
-# Representative Windows route & visual checks (requires SUPERHOT_GAME)
-python -I tools/check_intro.py --game "$env:SUPERHOT_GAME" --advance --require-clean
-python -I tools/check_scenes.py --game "$env:SUPERHOT_GAME"
-
-# Vita replay, real-time combat pacing, and CPU-headroom gates
-python -I tools/check_vita_replay.py
-python -I tools/check_vita_pacing.py <run>/frames.tsv --subway --require-30
-python -I scripts/vita/check_perf.py <run_dir_or_frames_tsv> --scene auto
+python -I port.py run --frames 120   # hidden automated test run (use `port.py play` for interactive play)
 ```
 
-See [docs/testing.md](docs/testing.md) for the complete Windows route matrix, diagnostic tools, Vita console test parameters, and measured PS Vita hardware benchmarks.
+</details>
+
+<details>
+<summary>Build the PS Vita VPK and stage data</summary>
+
+```powershell
+python -I tools/stream_audio.py                                              # 1. Streaming audio overlay -> work/audio-overlay/
+python -I tools/build_vita_textures.py                                       # 2. Vita texture pack + Cubemap compaction + video-tail trim + QEM decimation
+python -I tools/consolidate_vita_static_batches.py --pack work/textures/pack # 3. Static-batch consolidation for level*
+python -I scripts/vita/build.py --release                                    # 4. Build ARMv7 dn2cpp release VPK (or --precompile-shaders for local dev)
+python -I scripts/vita/stage_data.py [--console <host> | --local work/stage-local]
+```
+
+</details>
+
+## Acknowledgements
+
+- SUPERHOT Team for SUPERHOT.
+- The [VitaSDK](https://vitasdk.org) team, TheFloW for VitaShell and Team Molecule for HENkaku and Ensō.
+- [Pyodide](https://pyodide.org), UnityPy, NumPy, Pillow, python-lz4 and Brotli for the browser build.
+
+This is an independent fan port, unaffiliated with SUPERHOT Team.
+
+## License
+
+The port is licensed under the [MIT License](LICENSE).

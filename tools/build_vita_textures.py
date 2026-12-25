@@ -32,9 +32,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
-sys.path.insert(0, str(HERE))
-sys.path.insert(0, str(REPO))
-import port  # noqa: E402
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
 
 VITA_MAX_TEXTURE = 1024
 VITA_MAX_LIGHTMAP = 512
@@ -211,9 +210,23 @@ def file_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+def _resolve_stream_path(data_dir: Path, stream_rel: str) -> Path:
+    base = Path(data_dir)
+    name = str(stream_rel).replace("\\", "/").rsplit("/", 1)[-1]
+    direct = base / name
+    if direct.is_file():
+        return direct
+    low = name.lower()
+    for p in base.iterdir():
+        if p.name.lower() == low and p.is_file():
+            return p
+    return direct
+
+
 def read_stream(data_dir: Path, tex) -> bytes:
     sd = tex.m_StreamData
-    with open(Path(data_dir) / sd.path, "rb") as f:
+    path = _resolve_stream_path(data_dir, sd.path)
+    with open(path, "rb") as f:
         f.seek(sd.offset)
         data = f.read(sd.size)
     if len(data) != sd.size:
@@ -247,8 +260,12 @@ def decode_rgba(tex, raw: bytes):
 def build_file(job):
     """Worker: decode, resample, and encode a chunk of Texture2Ds from one serialized file."""
     data_dir, name, only, path_ids, radical_root, max_size, lightmap_cap, alpha8_cap = job
-    sys.path.insert(0, str(Path(radical_root) / "tools" / "texture-subst"))
-    sys.path.insert(0, str(HERE))
+    if radical_root:
+        subst_dir = str(Path(radical_root) / "tools" / "texture-subst")
+        if subst_dir not in sys.path:
+            sys.path.insert(0, subst_dir)
+    if str(HERE) not in sys.path:
+        sys.path.insert(0, str(HERE))
     import subst as w_subst  # noqa: E402
     import UnityPy  # noqa: E402
 
@@ -309,7 +326,7 @@ def build_file(job):
     return out
 
 
-def plan_jobs(textures, data_dir: Path, only, radical_root: Path, max_size, lightmap_cap, alpha8_cap,
+def plan_jobs(textures, data_dir: Path, only, radical_root: Path | None, max_size, lightmap_cap, alpha8_cap,
               chunk_bytes=64 << 20):
     files = sorted({t["file"] for t in textures if not t["info"]["readable"]})
     weight = {f: 0 for f in files}
@@ -319,6 +336,7 @@ def plan_jobs(textures, data_dir: Path, only, radical_root: Path, max_size, ligh
             continue
         weight[t["file"]] += t["info"]["data_size"]
         sizes[(t["file"], t["path_id"])] = t["info"]["data_size"]
+    rad_str = str(radical_root) if radical_root is not None else ""
     jobs = []
     for f in sorted(files, key=lambda x: -weight[x]):
         ids = sorted(t["path_id"] for t in textures if t["file"] == f and not t["info"]["readable"])
@@ -327,10 +345,10 @@ def plan_jobs(textures, data_dir: Path, only, radical_root: Path, max_size, ligh
             chunk.append(pid)
             size += sizes[(f, pid)]
             if size > chunk_bytes:
-                jobs.append((str(data_dir), f, only, set(chunk), str(radical_root), max_size, lightmap_cap, alpha8_cap))
+                jobs.append((str(data_dir), f, only, set(chunk), rad_str, max_size, lightmap_cap, alpha8_cap))
                 chunk, size = [], 0
         if chunk:
-            jobs.append((str(data_dir), f, only, set(chunk), str(radical_root), max_size, lightmap_cap, alpha8_cap))
+            jobs.append((str(data_dir), f, only, set(chunk), rad_str, max_size, lightmap_cap, alpha8_cap))
     return jobs
 
 
@@ -360,6 +378,10 @@ def main(argv=None):
     ap.add_argument("--no-audio-overlay", action="store_true",
                     help="patch stock non-streaming resources.assets during stream compaction")
     a = ap.parse_args(argv)
+
+    if str(REPO) not in sys.path:
+        sys.path.insert(0, str(REPO))
+    import port  # noqa: E402
 
     locator = port.locate()
     radical = locator.radical(needs=("pipeline", "texture_subst"), exe=False)
