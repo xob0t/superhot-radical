@@ -29,27 +29,29 @@ Requires a sibling checkout of [xob0t/radical](https://github.com/xob0t/radical)
 - **Automated runs (`port.py run --frames N`):** Hidden window, silent audio, fixed timestep (`RADICAL_FIXED_DT=1`), noon terminal clock, saves in `work/sandbox/`, outputs in `work/run/` (`radical.log`, `icall-report.txt`, `frames.tsv`). Set `RADICAL_RENDER_SHOT=f1,f2` for backbuffer readbacks.
 - **Interactive play (`port.py play`):** Normal window, device audio, real-time pacing, persistent saves in `work/desktop/sandbox/`, clears inherited `RADICAL_*` test switches.
 
-## PS Vita Build, LiveArea, and Deploy
+## PS Vita Build, LiveArea, Trophies, and Deploy
 
 `scripts/vita/build.py` builds `work/recovered-build/armv7-dn2cpp/vpk/radical_vita_game.vpk` (`SPHT00001`):
 
 ```powershell
-# Release VPK (default): exports app0:cg-jobs.bin (1,831 jobs) + LiveArea art; verifies VPK
+# Release VPK (default): exports app0:cg-jobs.bin (1,831 jobs) + LiveArea art + TROPHY.TRP; verifies VPK
 python -I scripts/vita/build.py --release
 
 # Local dev VPK: precompiles GXP shaders on PC (psp2cgc or Vita3K) into app0:shader-cache.bin
 # Add --vita-test-controls for automated console/Vita3K routes
 python -I scripts/vita/build.py --precompile-shaders
 
-# Export LiveArea art only (work/livearea/ from recovered/livearea.json)
+# Export LiveArea art or PS Vita trophies standalone
 python -I scripts/vita/build.py --export-livearea
+python -I scripts/vita/build.py --export-trophies
 
 # Stop after local ARMv7 C++ generation (no remote VPK build)
 python -I scripts/vita/build.py --dn2cpp-trim-reflection recover repair link il2cpp
 ```
 
-- **Shader policy:** Release VPKs ship `app0:cg-jobs.bin` for resumable on-device first-launch compilation (requires `libshacccg.suprx` in `ur0:data/` or `ur0:data/external/`; subsequent launches verify `ready.bin` and never load `libshacccg.suprx`). `--release` rejects `--precompile-shaders`, `--vita-shader-cache`, `--no-shaders`, `--no-livearea`, and `--vita-test-controls`.
+- **Shader policy:** Release VPKs ship `app0:cg-jobs.bin` for resumable on-device first-launch compilation (requires `libshacccg.suprx` in `ur0:data/` or `ur0:data/external/`; subsequent launches verify `ready.bin` and never load `libshacccg.suprx`). `--release` rejects `--precompile-shaders`, `--vita-shader-cache`, `--no-shaders`, `--no-livearea`, `--no-trophies`, and `--vita-test-controls`.
 - **LiveArea (`recovered/livearea.json`, `tools/superhot_livearea.py`):** Automatically generated into `work/livearea/` and bundled during `vpk` unless `--no-livearea` or `--vita-livearea DIR` is passed.
+- **Native Trophies (`trophies.lock`, `tools/superhot_trophies.py`, [docs/trophies.md](docs/trophies.md)):** Automatically builds `work/trophies/TROPHY.TRP` (`SPHT00001_00`: 1P/7G/5S/12B = 960 pts) and bundles it during `vpk` unless `--no-trophies` or `--vita-trophy` is passed. Requires `NoTrpDrm` on retail PS Vita firmware (local offline use only).
 - **Vita3K test run:** `python -I scripts/vita/run.py [--vpk <vpk>] [--out work/vita/emu] [vita_emu.sh options ...]`.
 
 ## PS Vita Asset Pipeline

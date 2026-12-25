@@ -18,7 +18,7 @@ static class Platform
         {
             LocalAccount(module, changed);
             ReplayClock(module, changed);
-            OfflineAchievements(module, changed);
+            OfflineAchievements(module, changed, log);
             // Launch analytics schedules retries before any network API is called.
             // Disable the component and its coroutine state machines at the source.
             PlatformStubs.StubType(module, "GameSight", Tag, changed, log, errors);
@@ -187,19 +187,29 @@ static class Platform
         changed.Add(local);
     }
 
-    static void OfflineAchievements(ModuleDefinition module, ISet<MethodDefinition> changed)
+    static void OfflineAchievements(ModuleDefinition module, ISet<MethodDefinition> changed, List<string> log)
     {
         // Keep the local achievement manager alive. Finish async operations through its original
-        // null-safe callback helpers, with empty online lists and the original local state.
+        // null-safe callback helpers, with empty online lists and the original local state, while
+        // forwarding save-load catch-up and live unlocks to SHCompat.VitaTrophies.
         var manager = module.GetType("SteamSystemAchievements");
         var ok = module.GetType("GameAchievements.AchievementResult").Fields.Single(f => f.Name == "OK");
+        var achievementState = module.GetType("GameAchievements.AchievementState");
+        var changeType = module.GetType("GameAchievements.AchievementStateChangeType");
+        var vitaTrophies = VitaIl.CompatType(module, "VitaTrophies");
+        var syncStateRef = VitaIl.StaticRef(vitaTrophies, module.TypeSystem.Void, "SyncState", achievementState);
+        var onStateChangedRef = VitaIl.StaticRef(
+            vitaTrophies, module.TypeSystem.Void, "OnStateChanged", achievementState, changeType);
         foreach (var m in manager.Methods.Where(m => m.HasBody && !m.IsConstructor))
         {
             if (m.Name == "SyncWithLocalState")
             {
                 var local = Replace(m, changed);
                 local.Emit(OpCodes.Ldarg_1);
+                local.Emit(OpCodes.Call, syncStateRef);
+                local.Emit(OpCodes.Ldarg_1);
                 local.Emit(OpCodes.Ret);
+                log.Add(Tag + " trophy hook " + m.FullName + " -> SHCompat.VitaTrophies::SyncState");
                 continue;
             }
             var callback = m.Parameters.LastOrDefault();
@@ -218,6 +228,13 @@ static class Platform
             var safeCall = m.Body.Instructions.Select(i => i.Operand as GenericInstanceMethod)
                 .First(r => r != null && r.Name == "SafeCall" && r.DeclaringType.FullName == "GameExtensions");
             var il = Replace(m, changed);
+            if (m.Name == "OnAchievementStateChanged")
+            {
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldarg_3);
+                il.Emit(OpCodes.Call, onStateChangedRef);
+                log.Add(Tag + " trophy hook " + m.FullName + " -> SHCompat.VitaTrophies::OnStateChanged");
+            }
             il.Emit(OpCodes.Ldarg, callback);
             if (m.Name == "OnAchievementStateChanged")
             {

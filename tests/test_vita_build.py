@@ -101,6 +101,7 @@ class VitaBuildWrapperTests(unittest.TestCase):
         good = _write_vpk(self.root / "good.vpk", {
             "eboot.bin": b"ELF",
             "cg-jobs.bin": b"RCGJ" + b"\x00" * 64,
+            "sce_sys/trophy/SPHT00001_00/TROPHY.TRP": b"\xdc\xa2\x4d\x00" + b"\x00" * 60,
             "radical-game.txt": b"data ux0:radical-data/superhot/Data\ncg_programs app0:cg/cg-programs.txt\n",
         })
         self.assertEqual(vita_build.verify_release_vpk(good), 68)
@@ -109,6 +110,7 @@ class VitaBuildWrapperTests(unittest.TestCase):
             "eboot.bin": b"ELF",
             "cg-jobs.bin": b"RCGJ" + b"\x00" * 16,
             "shader-cache.bin": b"RGXP",
+            "sce_sys/trophy/SPHT00001_00/TROPHY.TRP": b"\xdc\xa2\x4d\x00" + b"\x00" * 60,
             "radical-game.txt": b"data ux0:radical-data/superhot/Data\n",
         })
         with self.assertRaisesRegex(ValueError, "Precompiled shaders are for local builds only"):
@@ -116,18 +118,165 @@ class VitaBuildWrapperTests(unittest.TestCase):
 
         missing_jobs = _write_vpk(self.root / "nojobs.vpk", {
             "eboot.bin": b"ELF",
+            "sce_sys/trophy/SPHT00001_00/TROPHY.TRP": b"\xdc\xa2\x4d\x00" + b"\x00" * 60,
             "radical-game.txt": b"data ux0:radical-data/superhot/Data\n",
         })
         with self.assertRaisesRegex(ValueError, "Release VPK needs cg-jobs.bin"):
             vita_build.verify_release_vpk(missing_jobs)
 
+        missing_trp = _write_vpk(self.root / "notrp.vpk", {
+            "eboot.bin": b"ELF",
+            "cg-jobs.bin": b"RCGJ" + b"\x00" * 16,
+            "radical-game.txt": b"data ux0:radical-data/superhot/Data\n",
+        })
+        with self.assertRaisesRegex(ValueError, "sce_sys/trophy/SPHT00001_00/TROPHY.TRP"):
+            vita_build.verify_release_vpk(missing_trp)
+
+        bad_trp = _write_vpk(self.root / "badtrp.vpk", {
+            "eboot.bin": b"ELF",
+            "cg-jobs.bin": b"RCGJ" + b"\x00" * 16,
+            "sce_sys/trophy/SPHT00001_00/TROPHY.TRP": b"NOPE" + b"\x00" * 60,
+            "radical-game.txt": b"data ux0:radical-data/superhot/Data\n",
+        })
+        with self.assertRaisesRegex(ValueError, "unexpected header"):
+            vita_build.verify_release_vpk(bad_trp)
+
         test_ctl = _write_vpk(self.root / "testctl.vpk", {
             "eboot.bin": b"ELF",
             "cg-jobs.bin": b"RCGJ" + b"\x00" * 16,
+            "sce_sys/trophy/SPHT00001_00/TROPHY.TRP": b"\xdc\xa2\x4d\x00" + b"\x00" * 60,
             "radical-game.txt": b"data ux0:radical-data/superhot/Data\ntest_controls 1\n",
         })
         with self.assertRaisesRegex(ValueError, "test_controls"):
             vita_build.verify_release_vpk(test_ctl)
+
+    def test_parse_trophy_args_and_want_trophies(self):
+        fwd, no_trp, exp = vita_build.parse_trophy_args(["--no-trophies", "vpk"])
+        self.assertEqual(fwd, ["vpk"])
+        self.assertTrue(no_trp)
+        self.assertIsNone(exp)
+
+        fwd, no_trp, exp = vita_build.parse_trophy_args(["--export-trophies"])
+        self.assertEqual(fwd, [])
+        self.assertFalse(no_trp)
+        self.assertEqual(exp, "")
+
+        fwd, no_trp, exp = vita_build.parse_trophy_args(["--export-trophies", "out/trp", "vpk"])
+        self.assertEqual(fwd, ["vpk"])
+        self.assertEqual(exp, "out/trp")
+
+        fwd, no_trp, exp = vita_build.parse_trophy_args(["--export-trophies=out/eq"])
+        self.assertEqual(fwd, [])
+        self.assertEqual(exp, "out/eq")
+
+        # Must not consume a stage name as the directory argument.
+        fwd, no_trp, exp = vita_build.parse_trophy_args(["--export-trophies", "vpk"])
+        self.assertEqual(fwd, ["vpk"])
+        self.assertEqual(exp, "")
+
+        self.assertTrue(vita_build.want_trophies([]))
+        self.assertTrue(vita_build.want_trophies(["package", "vpk"]))
+        self.assertTrue(vita_build.want_trophies(["vpk"]))
+        self.assertFalse(vita_build.want_trophies(["recover", "repair", "link", "il2cpp"]))
+        self.assertFalse(vita_build.want_trophies(["package"]))
+        self.assertFalse(vita_build.want_trophies(["vpk"], no_trophies=True))
+        self.assertFalse(vita_build.want_trophies(["--no-trophies", "vpk"]))
+        self.assertFalse(vita_build.want_trophies(["--vita-trophy", "SPHT00001_00=x.trp", "vpk"]))
+        self.assertFalse(vita_build.want_trophies(["--vita-trophy=SPHT00001_00=x.trp", "vpk"]))
+
+    def test_build_command_wires_trophy_and_checks_conflicts(self):
+        trp_path = self.root / "trophies" / "TROPHY.TRP"
+        cmd = vita_build.build_command(
+            self.engine, self.game, ["package", "vpk"], schemas=self.schemas, trophy=trp_path
+        )
+        self.assertIn("--vita-trophy", cmd)
+        self.assertEqual(cmd[cmd.index("--vita-trophy") + 1], f"SPHT00001_00={trp_path}")
+
+        cmd_no_vpk = vita_build.build_command(
+            self.engine, self.game, ["package"], schemas=self.schemas, trophy=trp_path
+        )
+        self.assertNotIn("--vita-trophy", cmd_no_vpk)
+
+        cmd_explicit = vita_build.build_command(
+            self.engine, self.game, ["--vita-trophy", "SPHT00001_00=custom.trp", "vpk"],
+            schemas=self.schemas, trophy=trp_path,
+        )
+        self.assertEqual(cmd_explicit.count("--vita-trophy"), 1)
+        self.assertEqual(cmd_explicit[cmd_explicit.index("--vita-trophy") + 1], "SPHT00001_00=custom.trp")
+
+        cmd_stripped = vita_build.build_command(
+            self.engine, self.game, ["--no-trophies", "vpk"], schemas=self.schemas
+        )
+        self.assertNotIn("--no-trophies", cmd_stripped)
+        self.assertNotIn("--vita-trophy", cmd_stripped)
+
+        with self.assertRaises(ValueError):
+            vita_build.build_command(
+                self.engine, self.game, ["--no-trophies", "--vita-trophy", "SPHT00001_00=x.trp", "vpk"],
+                schemas=self.schemas,
+            )
+        with self.assertRaises(ValueError):
+            vita_build.build_command(
+                self.engine, self.game, ["--no-trophies", "vpk"], schemas=self.schemas, release=True
+            )
+
+    def test_main_auto_exports_trophies_and_supports_standalone_and_no_trophies(self):
+        from unittest.mock import MagicMock
+
+        fake_locator = MagicMock()
+        fake_locator.radical.return_value = self.engine
+        fake_locator.game.return_value = self.game
+        fake_run = MagicMock(return_value=MagicMock(returncode=0))
+        trp_dir = self.root / "trophies"
+        trp_file = trp_dir / "TROPHY.TRP"
+        la_dir = self.root / "livearea"
+
+        with (
+            patch.object(vita_build.port, "locate", return_value=fake_locator),
+            patch.object(vita_build.port, "installed_game", return_value=self.game),
+            patch.object(vita_build.port, "cecil", return_value=self.root / "Mono.Cecil.dll"),
+            patch.object(vita_build, "ensure_schemas", return_value=self.schemas),
+            patch.object(vita_build, "export_livearea", return_value=la_dir),
+            patch.object(vita_build, "export_trophies", return_value=trp_file) as exp_trp,
+            patch.object(vita_build.subprocess, "run", fake_run),
+        ):
+            # Standalone --export-trophies
+            rc = vita_build.main(["--export-trophies", str(trp_dir)])
+            self.assertEqual(rc, 0)
+            exp_trp.assert_called_once_with(self.engine, out_dir=trp_dir.resolve())
+            fake_run.assert_not_called()
+
+            # Auto-export on vpk
+            exp_trp.reset_mock()
+            rc = vita_build.main(["--no-livearea", "vpk"])
+            self.assertEqual(rc, 0)
+            exp_trp.assert_called_once_with(self.engine, out_dir=vita_build.TROPHIES_DIR)
+            cmd = fake_run.call_args.args[0]
+            self.assertIn("--vita-trophy", cmd)
+            self.assertEqual(cmd[cmd.index("--vita-trophy") + 1], f"SPHT00001_00={trp_file}")
+
+            # Combined --export-trophies vpk exports once and forwards
+            exp_trp.reset_mock()
+            fake_run.reset_mock()
+            rc = vita_build.main(["--export-trophies", "--no-livearea", "vpk"])
+            self.assertEqual(rc, 0)
+            exp_trp.assert_called_once_with(self.engine, out_dir=vita_build.TROPHIES_DIR)
+            cmd = fake_run.call_args.args[0]
+            self.assertEqual(cmd.count("--vita-trophy"), 1)
+
+            # --no-trophies skips export and flag
+            exp_trp.reset_mock()
+            fake_run.reset_mock()
+            rc = vita_build.main(["--no-livearea", "--no-trophies", "vpk"])
+            self.assertEqual(rc, 0)
+            exp_trp.assert_not_called()
+            cmd = fake_run.call_args.args[0]
+            self.assertNotIn("--vita-trophy", cmd)
+            self.assertNotIn("--no-trophies", cmd)
+
+            # --release + --no-trophies refuses cleanly
+            with self.assertRaises(SystemExit):
+                vita_build.main(["--release", "--no-trophies", "vpk"])
 
     def test_ensure_schemas_skips_when_present_and_generates_when_missing(self):
         with patch.object(vita_build.subprocess, "run") as run:
