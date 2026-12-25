@@ -43,6 +43,7 @@ namespace SHCompat
         void LateUpdate()
         {
             VitaScriptOpt.FlushPendingPiotrRecords();
+            VitaScriptOpt.FlushDirtyRendererWrappersNow();
         }
     }
 
@@ -101,6 +102,8 @@ namespace SHCompat
         static readonly List<PiotrThis> s_PendingPiotrRecords = new List<PiotrThis>();
         static readonly HashSet<int> s_PendingPiotrRecordIds = new HashSet<int>();
         static readonly HashSet<int> s_SettledRecorderIds = new HashSet<int>();
+        static readonly Dictionary<int, int> s_PiotrDeferredSinceFrame = new Dictionary<int, int>();
+        static int s_LastPiotrFixedFrame = -1;
         static int s_PendingPiotrRecordScene = int.MinValue;
         static VitaPiotrFlushDriver s_PiotrFlushDriver;
         static Component s_PiotrFlushOwner;
@@ -520,6 +523,7 @@ namespace SHCompat
                 {
                     s_ActiveFixedPiotrs[write] = e;
                     s_ActiveFixedCounters[write] = s_ActiveFixedCounters[i];
+                    s_ActiveFixedStationary[write] = s_ActiveFixedStationary[i];
                 }
                 write++;
             }
@@ -527,9 +531,16 @@ namespace SHCompat
             {
                 s_ActiveFixedPiotrs.RemoveRange(write, count - write);
                 s_ActiveFixedCounters.RemoveRange(write, count - write);
+                s_ActiveFixedStationary.RemoveRange(write, count - write);
                 s_ActiveFixedPiotrIndex.Clear();
+                s_AutoSettledPickupIds.Clear();
                 for (int i = 0; i < write; i++)
+                {
                     s_ActiveFixedPiotrIndex[s_ActiveFixedPiotrs[i].Id] = i;
+                    StationaryPiotrState st = s_ActiveFixedStationary[i];
+                    if (st.AutoSettled && st.Kind == 1 && st.PickupId != 0)
+                        s_AutoSettledPickupIds.Add(st.PickupId);
+                }
             }
         }
 
@@ -577,17 +588,20 @@ namespace SHCompat
             PruneActiveFixedPiotrs(unloadedScene, true);
             PrunePiotrList(s_PendingPiotrStarts, null, unloadedScene, true);
             PrunePiotrList(s_PendingPiotrRecords, s_PendingPiotrRecordIds, unloadedScene, true);
+            PruneCentralizedCallbackQueues(unloadedScene, true);
             if (ShouldDropForScene(s_PiotrFlushDriver, unloadedScene, true))
             {
                 s_PiotrFlushDriver = null;
                 s_PiotrFlushOwner = null;
             }
             s_SettledRecorderIds.Clear();
+            s_PiotrDeferredSinceFrame.Clear();
             s_PiotrWeaponRbCache.Clear();
             s_PiotrFastProjCache.Clear();
             s_PiotrStaggeredIds.Clear();
             s_MeshMimicCache.Clear();
             s_LastMeshMimicMgr = null;
+            ClearContactShadowSceneState(unloadedScene, true);
             ClearGlobalShaderCache();
             ReleaseFoldedWeaponMeshes();
             VitaPlayback.ClearTrackedRegistries(unloadedScene);
@@ -697,14 +711,13 @@ namespace SHCompat
             s_SightCache.Clear();
             s_EnemyAnimLod.Clear();
             s_WeaponShotGraceUntil.Clear();
-            s_EnemyContactShadows.Clear();
-            s_ContactShadowHasLightDir = false;
-            s_ContactShadowLightScene = int.MinValue;
+            ClearContactShadowSceneState(default(Scene), false);
             s_PickupMetaCache.Clear();
             s_GoToPlayerCache.Clear();
             s_PendingBodyPartCollisions.Clear();
             s_PendingBodyPartCollisionIds.Clear();
             s_DeadEnemyShatterCounts.Clear();
+            PruneCentralizedCallbackQueues(default(Scene), false);
             s_CrowdFrame = -1;
             s_CrowdLiveCount = 0;
             s_CrowdTop3MaxSqrDist = float.MaxValue;
@@ -723,6 +736,7 @@ namespace SHCompat
             PrunePiotrList(s_PendingPiotrStarts, null, default(Scene), false);
             PrunePiotrList(s_PendingPiotrRecords, s_PendingPiotrRecordIds, default(Scene), false);
             s_SettledRecorderIds.Clear();
+            s_PiotrDeferredSinceFrame.Clear();
             s_PiotrWeaponRbCache.Clear();
             s_PiotrFastProjCache.Clear();
             s_PiotrStaggeredIds.Clear();
@@ -776,13 +790,48 @@ namespace SHCompat
         {
             if (p == null)
                 return;
-            if (s_SettledRecorderIds.Count == 0 && s_ActiveFixedPiotrs.Count == 0)
+            if (s_SettledRecorderIds.Count == 0 && s_ActiveFixedPiotrs.Count == 0 && s_PiotrDeferredSinceFrame.Count == 0)
                 return;
             int id = p.GetInstanceID();
             if (s_SettledRecorderIds.Count != 0)
                 s_SettledRecorderIds.Remove(id);
+            if (s_PiotrDeferredSinceFrame.Count != 0)
+                s_PiotrDeferredSinceFrame.Remove(id);
             if (s_ActiveFixedPiotrs.Count != 0)
                 UnregisterActivePiotrFixedById(id);
+        }
+
+        static bool IsImmediatePiotrFlush(PiotrThis p, int id)
+        {
+            if (s_SettledRecorderIds.Contains(id) || p.CameraRelative)
+                return true;
+            PiotrThis.PiotringMode mode = p.mode;
+            if (mode == PiotrThis.PiotringMode.EnemyMaster)
+                return false;
+            if (mode == PiotrThis.PiotringMode.Simple)
+            {
+                if (IsFastProjectileRecorder(p))
+                    return true;
+                int sh = s_FlushSceneHandle;
+                if (sh != s_WeaponRbSceneHandle)
+                {
+                    s_WeaponRbSceneHandle = sh;
+                    s_PiotrWeaponRbCache.Clear();
+                }
+                Rigidbody rb;
+                if (!s_PiotrWeaponRbCache.TryGetValue(id, out rb))
+                {
+                    rb = p.GetComponent<Rigidbody>();
+                    s_PiotrWeaponRbCache[id] = rb;
+                }
+                // Defer only sleeping/kinematic Rigidbody Simple props & frozen shards off fs=1;
+                // keep rb==null (player/hand/UI attachments) and awake dynamic thrown props immediate.
+                if (rb != null && (rb.isKinematic || rb.IsSleeping()))
+                    return false;
+                return true;
+            }
+            // Cam, Weapon, WeaponSkinnedMesh, SkinnedMesh, Particle, Light always flush immediately.
+            return true;
         }
 
         static bool s_InFlushPendingPiotrRecords;
@@ -803,6 +852,7 @@ namespace SHCompat
                 s_PendingPiotrRecordScene = handle;
                 s_PendingPiotrRecords.Clear();
                 s_PendingPiotrRecordIds.Clear();
+                s_PiotrDeferredSinceFrame.Clear();
                 return;
             }
 
@@ -811,6 +861,7 @@ namespace SHCompat
             {
                 s_PendingPiotrRecords.Clear();
                 s_PendingPiotrRecordIds.Clear();
+                s_PiotrDeferredSinceFrame.Clear();
                 return;
             }
 
@@ -826,10 +877,20 @@ namespace SHCompat
                 s_BonePoseGen = 1;
             }
 
-            // ApplyPiotrInitialPhaseStagger() already spreads EnemyMaster ticks across stride
-            // slots 1..stride. Flush due enemies on their staggered tick (up to 3 non-settled
-            // live EnemyMasters per frame on Vita so 8-enemy rooms cannot spike, while NEVER
-            // deferring HoldSettledPose() settled ragdolls or Camera/Weapons/Bullets/Trails).
+            // On Vita, split heavy EnemyMaster + non-fast Simple recordings off Physics3D (fs=1)
+            // frames onto the immediately following fs=0 frame:
+            //   - Cam, held/moving Weapons, Bullets/Trails, and HoldSettledPose() ALWAYS flush now.
+            //   - On fs=1 frames (s_LastPiotrFixedFrame == frame): defer fresh EnemyMaster + Simple
+            //     recorders to the following fs=0 frame; if consecutive fs=1 frames occur, allow 1
+            //     aged EnemyMaster (age==1) and ALWAYS flush any recorder once age >= 2 frames so
+            //     no enemy or prop ever lags more than 2 frames.
+            //   - On fs=0 frames: flush up to 3 live EnemyMasters and all deferred Simple recorders.
+            //   - s_FlushCurrentTime is always read on the actual flush frame so keyframe timestamps
+            //     match captured world transforms 1:1.
+            int frame = Time.frameCount;
+            EnsureCombatConfig();
+            bool deferPiotr = s_FlushVita && s_EnablePiotrDefer;
+            bool isFixedFrame = deferPiotr && (s_LastPiotrFixedFrame == frame);
             int writeIdx = 0;
             int enemyFlushed = 0;
             bool capEnemies = s_FlushVita;
@@ -842,15 +903,42 @@ namespace SHCompat
                     if (p == null)
                         continue;
                     int id = p.GetInstanceID();
-                    bool isLiveEnemy = capEnemies &&
-                        p.mode == PiotrThis.PiotringMode.EnemyMaster &&
-                        !s_SettledRecorderIds.Contains(id);
-                    if (isLiveEnemy && enemyFlushed >= 3)
+                    bool isEnemy = p.mode == PiotrThis.PiotringMode.EnemyMaster;
+                    bool isLiveEnemy = capEnemies && isEnemy && !s_SettledRecorderIds.Contains(id);
+
+                    if (deferPiotr && !IsImmediatePiotrFlush(p, id))
                     {
-                        s_PendingPiotrRecords[writeIdx++] = p;
-                        continue;
+                        int deferStart;
+                        bool wasDeferred = s_PiotrDeferredSinceFrame.TryGetValue(id, out deferStart);
+                        int deferAge = wasDeferred ? (frame - deferStart) : 0;
+                        bool mustFlushOverdue = wasDeferred && deferAge >= 2;
+
+                        if (isFixedFrame && !mustFlushOverdue)
+                        {
+                            // On fs=1: defer fresh recorders (age==0) off the Physics3D frame;
+                            // on consecutive fs=1 frames (age==1), allow at most 1 EnemyMaster so
+                            // consecutive fs=1 frames stay smooth without bursting on age==2.
+                            bool allowConsecutiveEnemy = isLiveEnemy && wasDeferred && deferAge >= 1 && enemyFlushed < 1;
+                            if (!allowConsecutiveEnemy)
+                            {
+                                if (!wasDeferred)
+                                    s_PiotrDeferredSinceFrame[id] = frame;
+                                s_PendingPiotrRecords[writeIdx++] = p;
+                                continue;
+                            }
+                        }
+                        else if (!isFixedFrame && isLiveEnemy && !mustFlushOverdue && enemyFlushed >= 3)
+                        {
+                            if (!wasDeferred)
+                                s_PiotrDeferredSinceFrame[id] = frame;
+                            s_PendingPiotrRecords[writeIdx++] = p;
+                            continue;
+                        }
                     }
+
                     s_PendingPiotrRecordIds.Remove(id);
+                    if (s_PiotrDeferredSinceFrame.Count != 0)
+                        s_PiotrDeferredSinceFrame.Remove(id);
                     if (p.isActiveAndEnabled)
                     {
                         p.Record();
@@ -1106,9 +1194,9 @@ namespace SHCompat
         static int s_MaxActiveDebris = 12;
         static int s_HardMaxActiveDebris = 16;
         static int s_MaxActiveRagdolls = 1;
-        static int s_SoftVisibleFrozenDebris = 10;
-        static int s_MaxVisibleFrozenDebris = 16;
-        static int s_MaxVisibleFrozenRagdolls = 2;
+        static int s_SoftVisibleFrozenDebris = 6;
+        static int s_MaxVisibleFrozenDebris = 8;
+        static int s_MaxVisibleFrozenRagdolls = 1;
         static int s_MaxGlassShards = 8;
         static int s_MaxGunShards = 8;
         static int s_MaxShatterableShards = 8;
@@ -1132,6 +1220,7 @@ namespace SHCompat
         static int s_AIProbesPerFrame = 1;
         static int s_AISlowMoStride = 4;
         static int s_ReplayStrideOverride = -1;
+        static bool s_EnablePiotrDefer = true;
         static int s_MaxBurstParticles = 48;
         static int s_ParticleSceneHandle = int.MinValue;
         static readonly HashSet<int> s_CappedParticleIds = new HashSet<int>();
@@ -1200,6 +1289,7 @@ namespace SHCompat
             s_AIProbesPerFrame = VitaEnv.GetInt("SUPERHOT_VITA_AI_PROBES_PER_FRAME", s_AIProbesPerFrame, 1, int.MaxValue);
             s_AISlowMoStride = VitaEnv.GetInt("SUPERHOT_VITA_AI_SLOWMO_STRIDE", s_AISlowMoStride, 1, int.MaxValue);
             s_ReplayStrideOverride = VitaEnv.GetInt("SUPERHOT_VITA_REPLAY_STRIDE", s_ReplayStrideOverride, 0, int.MaxValue);
+            s_EnablePiotrDefer = VitaEnv.GetFlag("SUPERHOT_VITA_PIOTR_DEFER", s_EnablePiotrDefer);
             s_MaxBurstParticles = VitaEnv.GetInt("SUPERHOT_VITA_MAX_BURST_PARTICLES", s_MaxBurstParticles, 0, int.MaxValue);
         }
 
@@ -1816,12 +1906,25 @@ namespace SHCompat
         // margin outside the ~91.5 deg horizontal FOV so visible enemies never snap when panning.
         const float BehindCamCosSq = 0.3025f; // (-0.55f)^2
 
+        // Outside camera horizontal frustum: cos(angle) < 0.45 (~63.3 deg from camera forward,
+        // leaving ~18 deg margin outside SUPERHOT's ~45.5 deg half-HFOV) and dist > 3.5 m.
+        const float OffscreenFrustumCosSq = 0.2025f; // (0.45f)^2
+        const float OffscreenMinSqrDist = 12.25f;    // (3.5f)^2
+
         static bool IsStrictlyBehindCam(Vector3 toTarget, float sqrDist)
         {
             if (sqrDist <= 6.25f) // <= 2.5 m: never cull close enemies
                 return false;
             float dot = toTarget.x * s_LookAtCamFwd.x + toTarget.y * s_LookAtCamFwd.y + toTarget.z * s_LookAtCamFwd.z;
             return dot < 0f && (dot * dot) > BehindCamCosSq * sqrDist;
+        }
+
+        static bool IsOutsideCamFrustum(Vector3 toTarget, float sqrDist)
+        {
+            if (sqrDist <= OffscreenMinSqrDist) // <= 3.5 m: always treat as on-screen/near
+                return false;
+            float dot = toTarget.x * s_LookAtCamFwd.x + toTarget.y * s_LookAtCamFwd.y + toTarget.z * s_LookAtCamFwd.z;
+            return dot <= 0f || (dot * dot) < OffscreenFrustumCosSq * sqrDist;
         }
 
         public static bool ShouldSkipLookAtIK(Transform enemyTf)
@@ -1837,6 +1940,8 @@ namespace SHCompat
             float sqrDist = toEnemy.x * toEnemy.x + toEnemy.y * toEnemy.y + toEnemy.z * toEnemy.z;
             if (sqrDist > 625f) // > 25 m away
                 return true;
+            if (IsCrowdActive())
+                return IsOutsideCamFrustum(toEnemy, sqrDist);
             return IsStrictlyBehindCam(toEnemy, sqrDist);
         }
 
@@ -3796,12 +3901,10 @@ namespace SHCompat
                 {
                     Vector3 d = ownerTf.position - s_LookAtCamPos;
                     float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
-                    if (sqrDist > 324f)
+                    if (sqrDist > 100f || IsCrowdReducedIKForOwner(ownerTf, true))
                         iterCap = 1;
-                    else if (sqrDist > 144f)
+                    else if (sqrDist > 36f)
                         iterCap = 2;
-                    else if (IsCrowdReducedIKForOwner(ownerTf, true))
-                        iterCap = 1;
                 }
             }
 
@@ -3846,7 +3949,7 @@ namespace SHCompat
                 int wsId = ws.GetInstanceID();
                 if (mustSolveNow)
                 {
-                    s_WeaponShotGraceUntil[wsId] = frame + 10;
+                    s_WeaponShotGraceUntil[wsId] = frame + 4;
                 }
                 else if (ownerTf != null)
                 {
@@ -3859,18 +3962,31 @@ namespace SHCompat
                         {
                             Vector3 d = ownerTf.position - s_LookAtCamPos;
                             float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
-                            // Skip WeaponSocket IK for non-grace enemies strictly behind the camera past 5 m.
-                            if (sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist))
-                                return;
-                            // Distance- and crowd-adaptive iteration budget for visible non-grace enemies:
-                            //   <= 12 m & top-3 closest (or < 5 live): full 4 iterations
-                            //   12-18 m OR crowd non-top-3 (5+ live):  2 iterations
-                            //   >  18 m (sqrDist >  324): 1 iteration (never hard-skip visible enemies,
-                            //     so distant guns never snap back to raw Animator pose)
-                            if (sqrDist > 324f)
-                                iterCap = 1;
-                            else if (sqrDist > 144f || IsCrowdReducedIKForOwner(ownerTf, false))
-                                iterCap = 2;
+                            if (IsCrowdActive())
+                            {
+                                // In crowd rooms (>= 3 live enemies): skip WeaponSocket IK outside camera
+                                // horizontal frustum (>63 deg, >3.5 m), and tighten visible iteration budget:
+                                //   <= 6 m & top-2 closest visible (top-1 when 5+ live): full 4 iterations
+                                //   6-10 m (top-2 visible):                              2 iterations
+                                //   > 10 m (sqrDist > 100) OR crowd non-top-2:           1 iteration
+                                if (IsOutsideCamFrustum(d, sqrDist))
+                                    return;
+                                if (sqrDist > 100f || IsCrowdReducedIKForOwner(ownerTf, false))
+                                    iterCap = 1;
+                                else if (sqrDist > 36f)
+                                    iterCap = 2;
+                            }
+                            else
+                            {
+                                // 1-2 enemy rooms already have large Vita headroom: only skip strictly behind
+                                // camera past 5 m and keep full 4 iterations up to 12 m.
+                                if (sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist))
+                                    return;
+                                if (sqrDist > 324f)
+                                    iterCap = 1;
+                                else if (sqrDist > 144f)
+                                    iterCap = 2;
+                            }
                         }
                     }
                 }
@@ -4026,7 +4142,7 @@ namespace SHCompat
         // CPU without freezing bones. Set SUPERHOT_VITA_ANIM_CULL=1 to opt into CullUpdateTransforms.
         static bool s_EnableEnemyAnimCull = false;
         static bool s_EnableEnemyAnimLod = true;
-        static int s_CrowdEnemyThreshold = 5;
+        static int s_CrowdEnemyThreshold = 3;
         static int s_VitaMaxHighLodEnemies = 4;
 
         // Zero-alloc per-frame live enemy crowd snapshot (count + top 3 closest enemy IDs).
@@ -4108,6 +4224,10 @@ namespace SHCompat
                     continue;
                 Vector3 d = tf.position - s_LookAtCamPos;
                 float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
+                // Only visible (inside horizontal frustum or <= 3.5 m) enemies compete for top-2
+                // full-rate slots so off-screen enemies never steal 30 Hz budget from visible threats.
+                if (IsOutsideCamFrustum(d, sqrDist))
+                    continue;
                 if (sqrDist >= d2)
                     continue;
                 int animId = anim != null ? anim.GetInstanceID() : 0;
@@ -4149,11 +4269,19 @@ namespace SHCompat
         static int GetEffectiveMaxVisibleFrozenRagdolls()
         {
             EnsurePhysConfig();
-            if (s_MaxVisibleFrozenRagdolls <= 1)
-                return s_MaxVisibleFrozenRagdolls;
+            if (s_MaxVisibleFrozenRagdolls <= 0)
+                return 0;
             EnsureAnimConfigParsed();
             EnsureCrowdSnapshot();
-            return s_CrowdLiveCount >= s_CrowdEnemyThreshold ? 1 : s_MaxVisibleFrozenRagdolls;
+            // Keep active falling/dissolving ragdolls visible in s_ActiveRagdolls until frozen;
+            // once frozen, allow 0 frozen corpses when >= 5 live enemies, else baseline cap (default 1).
+            return s_CrowdLiveCount >= 5 ? 0 : s_MaxVisibleFrozenRagdolls;
+        }
+
+        static bool IsCrowdActive()
+        {
+            EnsureCrowdSnapshot();
+            return s_CrowdLiveCount >= s_CrowdEnemyThreshold;
         }
 
         static bool IsCrowdStaggerEligibleForAnimator(int animId)
@@ -4161,9 +4289,11 @@ namespace SHCompat
             EnsureCrowdSnapshot();
             if (s_CrowdLiveCount < s_CrowdEnemyThreshold)
                 return false;
+            // Top 1 closest visible at 30 Hz when >= 5 live; top 2 closest visible when 3-4 live.
+            if (s_CrowdLiveCount >= 5)
+                return animId != s_CrowdClosestAnimId0;
             return animId != s_CrowdClosestAnimId0 &&
-                   animId != s_CrowdClosestAnimId1 &&
-                   animId != s_CrowdClosestAnimId2;
+                   animId != s_CrowdClosestAnimId1;
         }
 
         static bool IsCrowdReducedIKForOwner(Transform ownerTf, bool isLookAt)
@@ -4174,10 +4304,17 @@ namespace SHCompat
             if (s_CrowdLiveCount < s_CrowdEnemyThreshold)
                 return false;
             int tfId = ownerTf.GetInstanceID();
-            if (tfId == s_CrowdClosestTfId0 || tfId == s_CrowdClosestTfId1 || tfId == s_CrowdClosestTfId2)
+            if (tfId == s_CrowdClosestTfId0)
                 return false;
-            if (isLookAt && (tfId == s_CrowdClosestLookAtTfId0 || tfId == s_CrowdClosestLookAtTfId1 || tfId == s_CrowdClosestLookAtTfId2))
+            if (isLookAt && tfId == s_CrowdClosestLookAtTfId0)
                 return false;
+            if (s_CrowdLiveCount < 5)
+            {
+                if (tfId == s_CrowdClosestTfId1)
+                    return false;
+                if (isLookAt && tfId == s_CrowdClosestLookAtTfId1)
+                    return false;
+            }
             return true;
         }
 
@@ -4564,23 +4701,40 @@ namespace SHCompat
 
         static readonly Dictionary<int, EnemyAnimLodState> s_EnemyAnimLod = new Dictionary<int, EnemyAnimLodState>();
 
-        // --- Vita grounded directional enemy contact shadows (1 shared 32x32 texture, 1 material, 1 quad mesh) ---
-        struct ContactShadowEntry
+        // --- Vita grounded directional enemy contact shadows (1 shared 32x32 texture, 1 material, 1 dynamic batched Mesh) ---
+        struct ContactShadowSource
         {
-            public GameObject Go;
-            public Transform Tf;
+            public int Id;
+            public Transform EnemyTf;
+            public Vector3 LastPos;
+            public bool WasVisible;
         }
 
+        const int InitialContactShadowCapacity = 16;
         static bool s_ContactShadowConfigParsed;
         static bool s_ContactShadowsEnabled = true;
         static bool s_ContactShadowAssetsAttempted;
         static Texture2D s_ContactShadowTex;
         static Material s_ContactShadowMat;
-        static Mesh s_ContactShadowMesh;
+        static Mesh s_ContactShadowBatchMesh;
+        static GameObject s_ContactShadowBatchGo;
+        static MeshRenderer s_ContactShadowBatchMr;
+        static Vector3[] s_ContactShadowVerts;
+        static Vector2[] s_ContactShadowUvs;
+        static Color[] s_ContactShadowColors;
+        static Vector3[] s_ContactShadowNormals;
+        static int[] s_ContactShadowTris;
+        static int s_ContactShadowCapacity;
+        static int s_ContactShadowBatchScene = int.MinValue;
+        static int s_ContactShadowBatchFrame = -1;
+        static int s_ContactShadowLastVisibleCount = -1;
+        static bool s_ContactShadowDirty = true;
         static int s_ContactShadowLightScene = int.MinValue;
         static bool s_ContactShadowHasLightDir;
+        static Vector3 s_ContactShadowCastDir = new Vector3(0.45f, 0f, 0.89f);
         static Quaternion s_ContactShadowWorldRot = Quaternion.identity;
-        static readonly Dictionary<int, ContactShadowEntry> s_EnemyContactShadows = new Dictionary<int, ContactShadowEntry>();
+        static readonly List<ContactShadowSource> s_ContactShadowSources = new List<ContactShadowSource>();
+        static readonly Dictionary<int, int> s_ContactShadowSourceIndex = new Dictionary<int, int>();
 
         static bool EnsureContactShadowConfig()
         {
@@ -4592,6 +4746,45 @@ namespace SHCompat
             return s_ContactShadowsEnabled && VitaPostFX.Enabled() && !VitaPostFX.ShadowsEnabled();
         }
 
+        static void ClearContactShadowSceneState(Scene unloadedScene, bool hasUnloadedScene)
+        {
+            s_ContactShadowHasLightDir = false;
+            s_ContactShadowLightScene = int.MinValue;
+            s_ContactShadowBatchFrame = -1;
+            s_ContactShadowLastVisibleCount = -1;
+            s_ContactShadowDirty = true;
+
+            int count = s_ContactShadowSources.Count;
+            if (count > 0)
+            {
+                int write = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    ContactShadowSource src = s_ContactShadowSources[i];
+                    if (ShouldDropForScene(src.EnemyTf, unloadedScene, hasUnloadedScene))
+                        continue;
+                    if (write != i)
+                        s_ContactShadowSources[write] = src;
+                    write++;
+                }
+                if (write < count)
+                {
+                    s_ContactShadowSources.RemoveRange(write, count - write);
+                    s_ContactShadowSourceIndex.Clear();
+                    for (int i = 0; i < write; i++)
+                        s_ContactShadowSourceIndex[s_ContactShadowSources[i].Id] = i;
+                }
+            }
+
+            if (s_ContactShadowBatchGo != null &&
+                (!hasUnloadedScene || s_ContactShadowBatchGo.scene == unloadedScene))
+            {
+                s_ContactShadowBatchGo = null;
+                s_ContactShadowBatchMr = null;
+                s_ContactShadowBatchScene = int.MinValue;
+            }
+        }
+
         static Quaternion GetSceneContactShadowWorldRotation()
         {
             int handle = GetActiveSceneHandleCached();
@@ -4600,6 +4793,7 @@ namespace SHCompat
 
             s_ContactShadowLightScene = handle;
             s_ContactShadowHasLightDir = true;
+            s_ContactShadowDirty = true;
 
             // Default studio cast direction if scene has no active directional light.
             Vector3 castDir = new Vector3(0.45f, 0f, 0.89f);
@@ -4633,27 +4827,69 @@ namespace SHCompat
                 if (sqr > 1e-4f)
                     castDir = fwd / (float)Math.Sqrt(sqr);
             }
+            s_ContactShadowCastDir = castDir;
             s_ContactShadowWorldRot = Quaternion.LookRotation(castDir, Vector3.up);
             return s_ContactShadowWorldRot;
         }
 
         static void SyncEnemyContactShadowOrientation(int id)
         {
-            if (s_EnemyContactShadows.Count == 0)
+            if (s_ContactShadowSources.Count == 0)
                 return;
-            ContactShadowEntry entry;
-            if (!s_EnemyContactShadows.TryGetValue(id, out entry) || entry.Tf == null)
-                return;
-            Quaternion want = GetSceneContactShadowWorldRotation();
-            if (Math.Abs(Quaternion.Dot(entry.Tf.rotation, want)) < 0.9995f)
-                entry.Tf.rotation = want;
+            GetSceneContactShadowWorldRotation();
+        }
+
+        static void AllocateContactShadowMeshBuffers(int cap)
+        {
+            int vCount = cap * 4;
+            int iCount = cap * 6;
+            s_ContactShadowCapacity = cap;
+            s_ContactShadowVerts = new Vector3[vCount];
+            s_ContactShadowUvs = new Vector2[vCount];
+            s_ContactShadowColors = new Color[vCount];
+            s_ContactShadowNormals = new Vector3[vCount];
+            s_ContactShadowTris = new int[iCount];
+            for (int q = 0; q < cap; q++)
+            {
+                int vb = q * 4;
+                int ib = q * 6;
+                s_ContactShadowUvs[vb + 0] = new Vector2(0f, 0f);
+                s_ContactShadowUvs[vb + 1] = new Vector2(1f, 0f);
+                s_ContactShadowUvs[vb + 2] = new Vector2(1f, 1f);
+                s_ContactShadowUvs[vb + 3] = new Vector2(0f, 1f);
+                s_ContactShadowColors[vb + 0] = Color.white;
+                s_ContactShadowColors[vb + 1] = Color.white;
+                s_ContactShadowColors[vb + 2] = Color.white;
+                s_ContactShadowColors[vb + 3] = Color.white;
+                s_ContactShadowNormals[vb + 0] = Vector3.up;
+                s_ContactShadowNormals[vb + 1] = Vector3.up;
+                s_ContactShadowNormals[vb + 2] = Vector3.up;
+                s_ContactShadowNormals[vb + 3] = Vector3.up;
+                s_ContactShadowTris[ib + 0] = vb + 0;
+                s_ContactShadowTris[ib + 1] = vb + 3;
+                s_ContactShadowTris[ib + 2] = vb + 2;
+                s_ContactShadowTris[ib + 3] = vb + 0;
+                s_ContactShadowTris[ib + 4] = vb + 2;
+                s_ContactShadowTris[ib + 5] = vb + 1;
+            }
+            if (s_ContactShadowBatchMesh != null)
+            {
+                s_ContactShadowBatchMesh.Clear();
+                s_ContactShadowBatchMesh.vertices = s_ContactShadowVerts;
+                s_ContactShadowBatchMesh.uv = s_ContactShadowUvs;
+                s_ContactShadowBatchMesh.colors = s_ContactShadowColors;
+                s_ContactShadowBatchMesh.normals = s_ContactShadowNormals;
+                s_ContactShadowBatchMesh.triangles = s_ContactShadowTris;
+                s_ContactShadowBatchMesh.bounds = new Bounds(Vector3.zero, Vector3.one);
+            }
+            s_ContactShadowDirty = true;
         }
 
         static bool EnsureContactShadowAssets()
         {
-            if (s_ContactShadowMat != null && s_ContactShadowMesh != null && s_ContactShadowTex != null)
+            if (s_ContactShadowMat != null && s_ContactShadowBatchMesh != null && s_ContactShadowTex != null)
                 return true;
-            if (s_ContactShadowAssetsAttempted && (s_ContactShadowMat == null || s_ContactShadowMesh == null))
+            if (s_ContactShadowAssetsAttempted && (s_ContactShadowMat == null || s_ContactShadowBatchMesh == null))
                 return false;
             s_ContactShadowAssetsAttempted = true;
 
@@ -4707,47 +4943,46 @@ namespace SHCompat
             mat.SetColor("_TintColor", new Color(0.5f, 0.5f, 0.5f, 0.5f));
 
             Mesh mesh = new Mesh();
-            mesh.name = "VitaContactShadowQuad";
+            mesh.name = "VitaContactShadowBatchMesh";
             mesh.hideFlags = HideFlags.HideAndDontSave;
-            // Elongated ~0.66m x 1.80m directional shadow quad: ankle centered at z=0 (v=0.18),
-            // tail cast along local +Z (oriented to scene directional light XZ vector).
-            const float halfW = 0.33f;
-            const float zMin = -0.32f;
-            const float zMax = 1.48f;
-            mesh.vertices = new Vector3[]
-            {
-                new Vector3(-halfW, 0f, zMin),
-                new Vector3( halfW, 0f, zMin),
-                new Vector3( halfW, 0f, zMax),
-                new Vector3(-halfW, 0f, zMax),
-            };
-            mesh.uv = new Vector2[]
-            {
-                new Vector2(0f, 0f),
-                new Vector2(1f, 0f),
-                new Vector2(1f, 1f),
-                new Vector2(0f, 1f),
-            };
-            mesh.colors = new Color[]
-            {
-                Color.white,
-                Color.white,
-                Color.white,
-                Color.white,
-            };
-            mesh.normals = new Vector3[]
-            {
-                Vector3.up,
-                Vector3.up,
-                Vector3.up,
-                Vector3.up,
-            };
-            mesh.triangles = new int[] { 0, 3, 2, 0, 2, 1 };
-            mesh.RecalculateBounds();
+            mesh.MarkDynamic();
 
             s_ContactShadowTex = tex;
             s_ContactShadowMat = mat;
-            s_ContactShadowMesh = mesh;
+            s_ContactShadowBatchMesh = mesh;
+            AllocateContactShadowMeshBuffers(InitialContactShadowCapacity);
+            return true;
+        }
+
+        static bool EnsureContactShadowBatchObject()
+        {
+            int handle = GetActiveSceneHandleCached();
+            if (s_ContactShadowBatchGo != null && s_ContactShadowBatchMr != null && s_ContactShadowBatchScene == handle)
+                return true;
+            if (!EnsureContactShadowAssets())
+                return false;
+
+            GameObject go = new GameObject("VitaContactShadowBatch");
+            go.layer = 0;
+            Transform tf = go.transform;
+            tf.position = Vector3.zero;
+            tf.rotation = Quaternion.identity;
+            tf.localScale = Vector3.one;
+
+            MeshFilter mf = go.AddComponent<MeshFilter>();
+            mf.sharedMesh = s_ContactShadowBatchMesh;
+
+            MeshRenderer mr = go.AddComponent<MeshRenderer>();
+            mr.sharedMaterial = s_ContactShadowMat;
+            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+            mr.receiveShadows = false;
+            mr.enabled = false;
+
+            s_ContactShadowBatchGo = go;
+            s_ContactShadowBatchMr = mr;
+            s_ContactShadowBatchScene = handle;
+            s_ContactShadowLastVisibleCount = -1;
+            s_ContactShadowDirty = true;
             return true;
         }
 
@@ -4763,38 +4998,32 @@ namespace SHCompat
                 return;
 
             GetActiveSceneHandleCached();
+            GetSceneContactShadowWorldRotation();
+            Transform tf = pa.transform;
+            if (tf == null)
+                return;
+
             int id = pa.GetInstanceID();
-            ContactShadowEntry existing;
-            if (s_EnemyContactShadows.TryGetValue(id, out existing) && existing.Go != null)
+            int idx;
+            if (s_ContactShadowSourceIndex.TryGetValue(id, out idx) && idx >= 0 && idx < s_ContactShadowSources.Count)
             {
-                if (!existing.Go.activeSelf)
-                    existing.Go.SetActive(true);
-                if (existing.Tf != null)
-                    existing.Tf.rotation = GetSceneContactShadowWorldRotation();
+                ContactShadowSource existing = s_ContactShadowSources[idx];
+                existing.EnemyTf = tf;
+                s_ContactShadowSources[idx] = existing;
+                s_ContactShadowDirty = true;
                 return;
             }
 
-            Transform parent = pa.transform;
-            if (parent == null)
-                return;
-
-            GameObject go = new GameObject("VitaContactShadow");
-            go.layer = 0;
-            Transform tf = go.transform;
-            tf.SetParent(parent, false);
-            tf.localPosition = new Vector3(0f, 0.013f, 0f);
-            tf.rotation = GetSceneContactShadowWorldRotation();
-            tf.localScale = Vector3.one;
-
-            MeshFilter mf = go.AddComponent<MeshFilter>();
-            mf.sharedMesh = s_ContactShadowMesh;
-
-            MeshRenderer mr = go.AddComponent<MeshRenderer>();
-            mr.sharedMaterial = s_ContactShadowMat;
-            mr.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            mr.receiveShadows = false;
-
-            s_EnemyContactShadows[id] = new ContactShadowEntry { Go = go, Tf = tf };
+            ContactShadowSource src;
+            src.Id = id;
+            src.EnemyTf = tf;
+            src.LastPos = new Vector3(float.NaN, float.NaN, float.NaN);
+            src.WasVisible = false;
+            s_ContactShadowSourceIndex[id] = s_ContactShadowSources.Count;
+            s_ContactShadowSources.Add(src);
+            s_ContactShadowDirty = true;
+            EnsureContactShadowBatchObject();
+            Debug.Log("SHCompat.VitaScriptOpt: VitaContactShadow attached");
         }
 
         public static void OnEnemyAnimatorKilled(PejAiAnimator pa)
@@ -4804,13 +5033,191 @@ namespace SHCompat
             int id = pa.GetInstanceID();
             if (s_EnemyAnimLod.Count != 0)
                 s_EnemyAnimLod.Remove(id);
-            ContactShadowEntry shadowEntry;
-            if (s_EnemyContactShadows.Count != 0 && s_EnemyContactShadows.TryGetValue(id, out shadowEntry))
+            int idx;
+            if (s_ContactShadowSourceIndex.Count != 0 && s_ContactShadowSourceIndex.TryGetValue(id, out idx))
             {
-                s_EnemyContactShadows.Remove(id);
-                if (shadowEntry.Go != null && shadowEntry.Go.activeSelf)
-                    shadowEntry.Go.SetActive(false);
+                s_ContactShadowSourceIndex.Remove(id);
+                int last = s_ContactShadowSources.Count - 1;
+                if (idx >= 0 && idx < last)
+                {
+                    ContactShadowSource moved = s_ContactShadowSources[last];
+                    s_ContactShadowSources[idx] = moved;
+                    s_ContactShadowSourceIndex[moved.Id] = idx;
+                }
+                if (last >= 0 && idx >= 0 && idx <= last)
+                    s_ContactShadowSources.RemoveAt(last);
+                s_ContactShadowDirty = true;
             }
+        }
+
+        // Batches all active enemy contact shadow quads into 1 single dynamic Mesh draw call.
+        public static void UpdateContactShadowBatch()
+        {
+            if (s_ContactShadowSources.Count == 0)
+            {
+                if (s_ContactShadowBatchMr != null && s_ContactShadowBatchMr.enabled)
+                    s_ContactShadowBatchMr.enabled = false;
+                s_ContactShadowLastVisibleCount = 0;
+                return;
+            }
+            if (!EnsureContactShadowConfig())
+            {
+                if (s_ContactShadowBatchMr != null && s_ContactShadowBatchMr.enabled)
+                    s_ContactShadowBatchMr.enabled = false;
+                return;
+            }
+
+            int frame = Time.frameCount;
+            if (frame == s_ContactShadowBatchFrame)
+                return;
+            s_ContactShadowBatchFrame = frame;
+
+            SHReplays.SHReplaysManager replayMgr = SHReplays.SHReplaysManager.Instance;
+            if (replayMgr != null && replayMgr.Playback)
+            {
+                if (s_ContactShadowBatchMr != null && s_ContactShadowBatchMr.enabled)
+                    s_ContactShadowBatchMr.enabled = false;
+                return;
+            }
+
+            if (!EnsureContactShadowBatchObject())
+                return;
+            GetSceneContactShadowWorldRotation();
+
+            // Prune destroyed sources and check whether any active shadow moved or toggled visibility.
+            int visCount = 0;
+            bool needRebuild = s_ContactShadowDirty;
+            for (int i = s_ContactShadowSources.Count - 1; i >= 0; i--)
+            {
+                ContactShadowSource src = s_ContactShadowSources[i];
+                Transform tf = src.EnemyTf;
+                if (tf == null)
+                {
+                    s_ContactShadowSourceIndex.Remove(src.Id);
+                    int last = s_ContactShadowSources.Count - 1;
+                    if (i < last)
+                    {
+                        ContactShadowSource moved = s_ContactShadowSources[last];
+                        s_ContactShadowSources[i] = moved;
+                        s_ContactShadowSourceIndex[moved.Id] = i;
+                    }
+                    s_ContactShadowSources.RemoveAt(last);
+                    needRebuild = true;
+                    continue;
+                }
+                bool active = tf.gameObject.activeInHierarchy;
+                if (active != src.WasVisible)
+                {
+                    src.WasVisible = active;
+                    needRebuild = true;
+                }
+                if (active)
+                {
+                    visCount++;
+                    Vector3 pos = tf.position;
+                    if (!needRebuild)
+                    {
+                        float dx = pos.x - src.LastPos.x;
+                        float dy = pos.y - src.LastPos.y;
+                        float dz = pos.z - src.LastPos.z;
+                        if (float.IsNaN(dx) || (dx * dx + dy * dy + dz * dz) > 1e-6f)
+                            needRebuild = true;
+                    }
+                    src.LastPos = pos;
+                }
+                s_ContactShadowSources[i] = src;
+            }
+
+            if (visCount == 0)
+            {
+                if (s_ContactShadowBatchMr.enabled)
+                    s_ContactShadowBatchMr.enabled = false;
+                s_ContactShadowLastVisibleCount = 0;
+                s_ContactShadowDirty = false;
+                return;
+            }
+
+            if (visCount != s_ContactShadowLastVisibleCount)
+                needRebuild = true;
+
+            if (needRebuild)
+            {
+                if (visCount > s_ContactShadowCapacity)
+                {
+                    int nextCap = s_ContactShadowCapacity < InitialContactShadowCapacity
+                        ? InitialContactShadowCapacity
+                        : s_ContactShadowCapacity;
+                    while (nextCap < visCount)
+                        nextCap *= 2;
+                    AllocateContactShadowMeshBuffers(nextCap);
+                }
+
+                // Elongated ~0.66m x 1.80m directional shadow quad: ankle centered at z=0 (v=0.18),
+                // tail cast along s_ContactShadowCastDir (oriented to scene directional light XZ vector).
+                const float halfW = 0.33f;
+                const float zMin = -0.32f;
+                const float zMax = 1.48f;
+                Vector3 cast = s_ContactShadowCastDir;
+                float rx = cast.z * halfW;
+                float rz = -cast.x * halfW;
+                float fxMin = cast.x * zMin;
+                float fzMin = cast.z * zMin;
+                float fxMax = cast.x * zMax;
+                float fzMax = cast.z * zMax;
+
+                Vector3[] verts = s_ContactShadowVerts;
+                float minX = float.MaxValue, minY = float.MaxValue, minZ = float.MaxValue;
+                float maxX = float.MinValue, maxY = float.MinValue, maxZ = float.MinValue;
+                int q = 0;
+                int srcCount = s_ContactShadowSources.Count;
+                for (int i = 0; i < srcCount; i++)
+                {
+                    ContactShadowSource src = s_ContactShadowSources[i];
+                    if (!src.WasVisible)
+                        continue;
+                    Vector3 p = src.LastPos;
+                    float y = p.y + 0.013f;
+                    int vb = q * 4;
+                    Vector3 v0 = new Vector3(p.x - rx + fxMin, y, p.z - rz + fzMin);
+                    Vector3 v1 = new Vector3(p.x + rx + fxMin, y, p.z + rz + fzMin);
+                    Vector3 v2 = new Vector3(p.x + rx + fxMax, y, p.z + rz + fzMax);
+                    Vector3 v3 = new Vector3(p.x - rx + fxMax, y, p.z - rz + fzMax);
+                    verts[vb + 0] = v0;
+                    verts[vb + 1] = v1;
+                    verts[vb + 2] = v2;
+                    verts[vb + 3] = v3;
+                    if (v0.x < minX) minX = v0.x; if (v0.x > maxX) maxX = v0.x;
+                    if (v1.x < minX) minX = v1.x; if (v1.x > maxX) maxX = v1.x;
+                    if (v2.x < minX) minX = v2.x; if (v2.x > maxX) maxX = v2.x;
+                    if (v3.x < minX) minX = v3.x; if (v3.x > maxX) maxX = v3.x;
+                    if (v0.z < minZ) minZ = v0.z; if (v0.z > maxZ) maxZ = v0.z;
+                    if (v1.z < minZ) minZ = v1.z; if (v1.z > maxZ) maxZ = v1.z;
+                    if (v2.z < minZ) minZ = v2.z; if (v2.z > maxZ) maxZ = v2.z;
+                    if (v3.z < minZ) minZ = v3.z; if (v3.z > maxZ) maxZ = v3.z;
+                    if (y < minY) minY = y; if (y > maxY) maxY = y;
+                    q++;
+                }
+
+                Vector3 center = new Vector3((minX + maxX) * 0.5f, (minY + maxY) * 0.5f, (minZ + maxZ) * 0.5f);
+                Vector3 size = new Vector3((maxX - minX) + 0.1f, (maxY - minY) + 0.2f, (maxZ - minZ) + 0.1f);
+                // Collapse unused quad slots to degenerate zero-area points at AABB center.
+                for (int r = q; r < s_ContactShadowCapacity; r++)
+                {
+                    int vb = r * 4;
+                    verts[vb + 0] = center;
+                    verts[vb + 1] = center;
+                    verts[vb + 2] = center;
+                    verts[vb + 3] = center;
+                }
+
+                s_ContactShadowBatchMesh.vertices = verts;
+                s_ContactShadowBatchMesh.bounds = new Bounds(center, size);
+                s_ContactShadowLastVisibleCount = visCount;
+                s_ContactShadowDirty = false;
+            }
+
+            if (!s_ContactShadowBatchMr.enabled)
+                s_ContactShadowBatchMr.enabled = true;
         }
 
         public static bool PrepareEnemyAnimatorLateUpdate(
@@ -4863,36 +5270,51 @@ namespace SHCompat
                 return true;
             }
 
+            bool crowdActive = IsCrowdActive();
             if (deferredBulletSpawn)
-                st.ShotGraceUntil = frame + 10;
+                st.ShotGraceUntil = frame + (crowdActive ? 4 : 10);
 
+            // In crowd rooms (>= 3 live enemies), only truly frame-critical combat states bypass
+            // stagger (active shot + 4-frame grace and active hand grab IK); useBodyRotation and
+            // animAimIKWeight stay true throughout normal aiming and previously prevented crowd/far
+            // AnimLOD from engaging. In 1-2 enemy rooms (large Vita headroom), keep them in critical
+            // so lone enemies turning from behind the camera retain exact 30 Hz root motion.
             bool critical = deferredBulletSpawn || frame <= st.ShotGraceUntil ||
-                            grabIKWeight > 0.01f || useBodyRotation || animAimIKWeight;
+                            grabIKWeight > 0.01f ||
+                            (!crowdActive && (useBodyRotation || animAimIKWeight));
 
-            bool wantStagger = false;
-            if (!critical)
+            int desiredStride = 1;
+            if (crowdActive && !critical)
             {
                 EnsureLookAtCam();
                 if (s_LookAtHasCam)
                 {
                     Vector3 d = pa.transform.position - s_LookAtCamPos;
                     float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
-                    bool closeMelee = (meleeWeight > 0.25f || meleeWeaponWeight > 0.25f) && sqrDist < 25f;
+                    bool closeMelee = (meleeWeight > 0.25f || meleeWeaponWeight > 0.25f) && sqrDist < 20.25f;
                     if (!closeMelee)
                     {
-                        // Stagger non-grace enemies at 15 Hz when strictly behind the camera (>123 deg)
-                        // past 5 m, when mid/far visible (>11 m), or under heavy crowd load (>=5 live
-                        // enemies) for non-top-3 closest enemies. On skipped frames anim.enabled==false and
-                        // PejAiAnimator.LateUpdate returns before Poser/IK, holding the previous post-IK pose
-                        // with zero snap; firing immediately exits ManualMode for full 30 Hz + 4-iter IK.
-                        bool behindCam = sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist);
-                        bool farVisible = sqrDist > 121f;
-                        bool crowdStagger = IsCrowdStaggerEligibleForAnimator(id);
-                        wantStagger = behindCam || farVisible || crowdStagger;
+                        // In crowd rooms (>= 3 live enemies), stagger non-grace enemies:
+                        //   - Outside camera horizontal frustum (>63 deg, >3.5 m): 10 Hz (stride 3)
+                        //   - Visible non-top-2 (3-4 live) / non-top-1 (5+ live), or >18 m: 15 Hz (stride 2)
+                        // 1-2 enemy rooms already have large Vita headroom and stay at native 30 Hz.
+                        bool offscreen = IsOutsideCamFrustum(d, sqrDist);
+                        if (offscreen)
+                        {
+                            desiredStride = 3;
+                        }
+                        else
+                        {
+                            bool farVisible = sqrDist > 324f;
+                            bool crowdStagger = IsCrowdStaggerEligibleForAnimator(id);
+                            if (farVisible || crowdStagger)
+                                desiredStride = 2;
+                        }
                     }
                 }
             }
 
+            bool wantStagger = desiredStride > 1;
             if (!st.ManualMode)
             {
                 if (wantStagger)
@@ -4926,7 +5348,7 @@ namespace SHCompat
                 return true;
             }
 
-            if (((frame + id) & 1) == 0)
+            if (((uint)(frame + id) % (uint)desiredStride) == 0u)
             {
                 float stepDt = st.AccumDt;
                 st.AccumDt = 0f;
@@ -5080,9 +5502,108 @@ namespace SHCompat
             public int OrigStride;
         }
 
+        struct StationaryPiotrState
+        {
+            public byte Kind; // 0 = normal, 1 = GunPickup/ThrowableItem, 2 = intact BreakGlass
+            public byte SettledTicks;
+            public bool AutoSettled;
+            public int PickupId;
+            public GunPickup Pickup;
+            public Rigidbody Rb;
+            public Transform Tf;
+            public Vector3 LastPos;
+            public Quaternion LastRot;
+        }
+
         static readonly List<ActivePiotrFixedEntry> s_ActiveFixedPiotrs = new List<ActivePiotrFixedEntry>();
         static readonly List<int> s_ActiveFixedCounters = new List<int>();
+        static readonly List<StationaryPiotrState> s_ActiveFixedStationary = new List<StationaryPiotrState>();
         static readonly Dictionary<int, int> s_ActiveFixedPiotrIndex = new Dictionary<int, int>();
+        static readonly HashSet<int> s_AutoSettledPickupIds = new HashSet<int>();
+
+        static StationaryPiotrState ClassifyStationaryPiotr(PiotrThis p)
+        {
+            StationaryPiotrState st = default(StationaryPiotrState);
+            if (p == null)
+                return st;
+            PiotrThis.PiotringMode mode = p.mode;
+            if (mode != PiotrThis.PiotringMode.Weapon && mode != PiotrThis.PiotringMode.Simple)
+                return st;
+            if (IsFastProjectileRecorder(p))
+                return st;
+            GunPickup gp = p.GetComponentInParent<GunPickup>();
+            if (gp != null)
+            {
+                if (p.GetComponentInParent<PejAiController>() != null)
+                    return st;
+                st.Kind = 1;
+                st.Pickup = gp;
+                st.PickupId = gp.GetInstanceID();
+                st.Rb = gp.GetComponent<Rigidbody>();
+                st.Tf = p.Transform != null ? p.Transform : p.transform;
+                return st;
+            }
+            if (mode == PiotrThis.PiotringMode.Simple && p.GetComponent<BreakGlass>() != null && p.GetComponent<Rigidbody>() == null)
+            {
+                st.Kind = 2;
+                st.Tf = p.Transform != null ? p.Transform : p.transform;
+                return st;
+            }
+            return st;
+        }
+
+        static void StampSettledHoldKeyframe(PiotrThis p, float currentTime)
+        {
+            if (p == null || p.MimicObject == null)
+                return;
+            List<SHTimeline> timelines = p.MimicObject.Timelines;
+            if (timelines == null)
+                return;
+            float holdTime = currentTime - Time.fixedDeltaTime;
+            if (holdTime <= 0f)
+                return;
+            int count = timelines.Count;
+            for (int i = 0; i < count; i++)
+            {
+                SHTimeline tl = timelines[i];
+                if (tl == null || tl.Timeline == null || tl.Timeline.Count == 0)
+                    continue;
+                SHKeyFrame last = tl.Timeline.Last.Value;
+                if (last != null && last.Visible && holdTime > last.Time + 1e-4f)
+                {
+                    SHKeyFrame copy = last.GetCopy();
+                    copy.Time = holdTime;
+                    tl.Timeline.AddLast(copy);
+                }
+            }
+        }
+
+        public static void WakeStationaryPickup(GunPickup gp)
+        {
+            if (gp == null || s_AutoSettledPickupIds.Count == 0)
+                return;
+            int pid = gp.GetInstanceID();
+            if (!s_AutoSettledPickupIds.Remove(pid))
+                return;
+            SHReplays.SHReplaysManager mgr = SHReplays.SHReplaysManager.Instance;
+            float now = (mgr != null && mgr.IsRecording) ? mgr.CurrentTime : 0f;
+            int count = s_ActiveFixedStationary.Count;
+            for (int i = 0; i < count; i++)
+            {
+                StationaryPiotrState st = s_ActiveFixedStationary[i];
+                if (st.Kind != 1 || st.PickupId != pid)
+                    continue;
+                PiotrThis p = s_ActiveFixedPiotrs[i].Comp;
+                if (st.AutoSettled && p != null && now > 0f)
+                    StampSettledHoldKeyframe(p, now);
+                st.AutoSettled = false;
+                st.SettledTicks = 0;
+                s_ActiveFixedStationary[i] = st;
+                s_ActiveFixedCounters[i] = 0;
+                if (p != null && mgr != null && mgr.IsRecording)
+                    RegisterPendingPiotrRecord(p);
+            }
+        }
 
         static int ComputePiotrOrigStride(PiotrThis p)
         {
@@ -5114,6 +5635,7 @@ namespace SHCompat
                     cur.OrigStride = origStride;
                     s_ActiveFixedPiotrs[idx] = cur;
                     s_ActiveFixedCounters[idx] = 0;
+                    s_ActiveFixedStationary[idx] = ClassifyStationaryPiotr(p);
                 }
                 return;
             }
@@ -5124,6 +5646,7 @@ namespace SHCompat
             s_ActiveFixedPiotrIndex[id] = s_ActiveFixedPiotrs.Count;
             s_ActiveFixedPiotrs.Add(entry);
             s_ActiveFixedCounters.Add(0);
+            s_ActiveFixedStationary.Add(ClassifyStationaryPiotr(p));
         }
 
         public static void RefreshActivePiotrFixedStride(PiotrThis p)
@@ -5143,6 +5666,7 @@ namespace SHCompat
                 entry.OrigStride = origStride;
                 s_ActiveFixedPiotrs[idx] = entry;
                 s_ActiveFixedCounters[idx] = 0;
+                s_ActiveFixedStationary[idx] = ClassifyStationaryPiotr(p);
                 return;
             }
             RegisterActivePiotrFixed(p);
@@ -5160,17 +5684,20 @@ namespace SHCompat
                 ActivePiotrFixedEntry moved = s_ActiveFixedPiotrs[last];
                 s_ActiveFixedPiotrs[idx] = moved;
                 s_ActiveFixedCounters[idx] = s_ActiveFixedCounters[last];
+                s_ActiveFixedStationary[idx] = s_ActiveFixedStationary[last];
                 s_ActiveFixedPiotrIndex[moved.Id] = idx;
             }
             if (last >= 0 && idx >= 0 && idx <= last)
             {
                 s_ActiveFixedPiotrs.RemoveAt(last);
                 s_ActiveFixedCounters.RemoveAt(last);
+                s_ActiveFixedStationary.RemoveAt(last);
             }
         }
 
         public static void TickActivePiotrFixedUpdates()
         {
+            s_LastPiotrFixedFrame = Time.frameCount;
             int count = s_ActiveFixedPiotrs.Count;
             if (count == 0)
                 return;
@@ -5178,6 +5705,7 @@ namespace SHCompat
             if (mgr == null || !mgr.IsRecording)
                 return;
 
+            bool vita = VitaPostFX.Enabled();
             for (int i = count - 1; i >= 0; i--)
             {
                 ActivePiotrFixedEntry e = s_ActiveFixedPiotrs[i];
@@ -5191,6 +5719,79 @@ namespace SHCompat
                 int c = s_ActiveFixedCounters[i] - 1;
                 if (c <= 0)
                 {
+                    if (vita)
+                    {
+                        StationaryPiotrState st = s_ActiveFixedStationary[i];
+                        if (st.Kind != 0)
+                        {
+                            bool canSettle = false;
+                            if (st.Kind == 1)
+                            {
+                                if (st.Pickup != null && !st.Pickup.IsAttachedToEnemy && !st.Pickup.IsInPickupAnimation)
+                                {
+                                    if (st.Rb == null)
+                                        st.Rb = st.Pickup.GetComponent<Rigidbody>();
+                                    canSettle = st.Rb != null && (st.Rb.IsSleeping() || st.Rb.isKinematic);
+                                }
+                            }
+                            else if (st.Kind == 2)
+                            {
+                                canSettle = true;
+                            }
+
+                            if (canSettle && st.Tf != null)
+                            {
+                                Vector3 pos = st.Tf.position;
+                                Quaternion rot = st.Tf.rotation;
+                                if (st.SettledTicks > 0)
+                                {
+                                    Vector3 dp = pos - st.LastPos;
+                                    bool same = (dp.x * dp.x + dp.y * dp.y + dp.z * dp.z) < 1e-6f &&
+                                                Math.Abs(Quaternion.Dot(rot, st.LastRot)) > 0.99999f;
+                                    if (same)
+                                    {
+                                        if (st.SettledTicks >= 2)
+                                        {
+                                            st.AutoSettled = true;
+                                            if (st.Kind == 1 && st.PickupId != 0)
+                                                s_AutoSettledPickupIds.Add(st.PickupId);
+                                            s_ActiveFixedStationary[i] = st;
+                                            s_ActiveFixedCounters[i] = (st.Kind == 2) ? 30 : 15;
+                                            continue;
+                                        }
+                                        st.SettledTicks++;
+                                        s_ActiveFixedStationary[i] = st;
+                                    }
+                                    else
+                                    {
+                                        if (st.AutoSettled)
+                                            StampSettledHoldKeyframe(p, mgr.CurrentTime);
+                                        st.AutoSettled = false;
+                                        st.SettledTicks = 0;
+                                        st.LastPos = pos;
+                                        st.LastRot = rot;
+                                        s_ActiveFixedStationary[i] = st;
+                                    }
+                                }
+                                else
+                                {
+                                    st.LastPos = pos;
+                                    st.LastRot = rot;
+                                    st.SettledTicks = 1;
+                                    s_ActiveFixedStationary[i] = st;
+                                }
+                            }
+                            else if (st.AutoSettled || st.SettledTicks != 0)
+                            {
+                                if (st.AutoSettled)
+                                    StampSettledHoldKeyframe(p, mgr.CurrentTime);
+                                st.AutoSettled = false;
+                                st.SettledTicks = 0;
+                                s_ActiveFixedStationary[i] = st;
+                            }
+                        }
+                    }
+
                     RegisterPendingPiotrRecord(p);
                     c = EffectivePiotrStride(e.OrigStride, p);
                 }
@@ -6469,6 +7070,245 @@ namespace SHCompat
                 f.desiredVolume = desiredVolume;
                 f.fadeinTime = fadeinTime;
             }
+        }
+
+        // =========================================================================
+        // Wave 9: Centralized active-only MonoBehaviour callback queues & FinalIK cleanup
+        //   - RendererWrapper.OnWillRenderObject -> dirty-only Camera.onPreRender flush
+        //   - BodyPartMeshCutter.Update -> active-only breakJoints queue
+        //   - BreakGlass.FixedUpdate -> pending-collision queue
+        //   - PejAiBody.FixedUpdate -> pending-kill queue
+        //   - GrowToTargetScale.Update -> active-only running queue
+        //   - RootMotion.FinalIK.SolverManager -> disable initiated manual-only IK components
+        // =========================================================================
+
+        static readonly List<RendererWrapper> s_DirtyRendererWrappers = new List<RendererWrapper>();
+        static readonly HashSet<int> s_DirtyRendererWrapperIds = new HashSet<int>();
+        static Action s_FlushDirtyRenderersAction;
+        static bool s_CameraPreRenderHooked;
+
+        static readonly List<BodyPartMeshCutter> s_ActiveBodyPartMeshCutters = new List<BodyPartMeshCutter>();
+        static readonly HashSet<int> s_ActiveBodyPartMeshCutterIds = new HashSet<int>();
+
+        static readonly List<BreakGlass> s_PendingBreakGlass = new List<BreakGlass>();
+        static readonly HashSet<int> s_PendingBreakGlassIds = new HashSet<int>();
+
+        static readonly List<PejAiBody> s_PendingKillBodies = new List<PejAiBody>();
+        static readonly HashSet<int> s_PendingKillBodyIds = new HashSet<int>();
+
+        static readonly List<GrowToTargetScale> s_ActiveGrowScales = new List<GrowToTargetScale>();
+        static readonly HashSet<int> s_ActiveGrowScaleIds = new HashSet<int>();
+
+        static void PruneComponentList<T>(List<T> list, HashSet<int> ids, Scene unloadedScene, bool hasUnloadedScene) where T : Component
+        {
+            int count = list.Count;
+            if (count == 0)
+                return;
+            int write = 0;
+            for (int i = 0; i < count; i++)
+            {
+                T c = list[i];
+                if (ShouldDropForScene(c, unloadedScene, hasUnloadedScene))
+                    continue;
+                list[write++] = c;
+            }
+            if (write < count)
+            {
+                list.RemoveRange(write, count - write);
+                if (ids != null)
+                {
+                    ids.Clear();
+                    for (int i = 0; i < write; i++)
+                        ids.Add(list[i].GetInstanceID());
+                }
+            }
+        }
+
+        static void PruneCentralizedCallbackQueues(Scene unloadedScene, bool hasUnloadedScene)
+        {
+            PruneComponentList(s_DirtyRendererWrappers, s_DirtyRendererWrapperIds, unloadedScene, hasUnloadedScene);
+            PruneComponentList(s_ActiveBodyPartMeshCutters, s_ActiveBodyPartMeshCutterIds, unloadedScene, hasUnloadedScene);
+            PruneComponentList(s_PendingBreakGlass, s_PendingBreakGlassIds, unloadedScene, hasUnloadedScene);
+            PruneComponentList(s_PendingKillBodies, s_PendingKillBodyIds, unloadedScene, hasUnloadedScene);
+            PruneComponentList(s_ActiveGrowScales, s_ActiveGrowScaleIds, unloadedScene, hasUnloadedScene);
+        }
+
+        static void OnCameraPreRenderFlushDirtyRenderers(Camera cam)
+        {
+            FlushDirtyRendererWrappersNow();
+        }
+
+        public static void RegisterDirtyRendererWrapper(RendererWrapper rw, Action flushCallback)
+        {
+            if (rw == null)
+                return;
+            EnsureSceneUnloadedHook();
+            if (!s_CameraPreRenderHooked)
+            {
+                s_CameraPreRenderHooked = true;
+                Camera.onPreRender += OnCameraPreRenderFlushDirtyRenderers;
+            }
+            if (s_FlushDirtyRenderersAction == null && flushCallback != null)
+                s_FlushDirtyRenderersAction = flushCallback;
+            int id = rw.GetInstanceID();
+            if (s_DirtyRendererWrapperIds.Add(id))
+                s_DirtyRendererWrappers.Add(rw);
+        }
+
+        public static RendererWrapper PopDirtyRendererWrapper()
+        {
+            int count = s_DirtyRendererWrappers.Count;
+            if (count == 0)
+                return null;
+            int last = count - 1;
+            RendererWrapper rw = s_DirtyRendererWrappers[last];
+            s_DirtyRendererWrappers.RemoveAt(last);
+            if (rw != null)
+                s_DirtyRendererWrapperIds.Remove(rw.GetInstanceID());
+            if (s_DirtyRendererWrappers.Count == 0 && s_DirtyRendererWrapperIds.Count != 0)
+                s_DirtyRendererWrapperIds.Clear();
+            return rw;
+        }
+
+        public static void FlushDirtyRendererWrappersNow()
+        {
+            if (s_DirtyRendererWrappers.Count == 0 || s_FlushDirtyRenderersAction == null)
+                return;
+            s_FlushDirtyRenderersAction();
+        }
+
+        public static void RegisterActiveBodyPartMeshCutter(BodyPartMeshCutter cutter)
+        {
+            if (cutter == null)
+                return;
+            EnsureSceneUnloadedHook();
+            int id = cutter.GetInstanceID();
+            if (s_ActiveBodyPartMeshCutterIds.Add(id))
+                s_ActiveBodyPartMeshCutters.Add(cutter);
+        }
+
+        public static int GetActiveBodyPartMeshCutterCount()
+        {
+            return s_ActiveBodyPartMeshCutters.Count;
+        }
+
+        public static BodyPartMeshCutter GetActiveBodyPartMeshCutterAt(int idx)
+        {
+            return s_ActiveBodyPartMeshCutters[idx];
+        }
+
+        public static void RemoveActiveBodyPartMeshCutterAt(int idx)
+        {
+            int last = s_ActiveBodyPartMeshCutters.Count - 1;
+            if (idx < 0 || idx > last)
+                return;
+            BodyPartMeshCutter removed = s_ActiveBodyPartMeshCutters[idx];
+            if (removed != null)
+                s_ActiveBodyPartMeshCutterIds.Remove(removed.GetInstanceID());
+            if (idx < last)
+                s_ActiveBodyPartMeshCutters[idx] = s_ActiveBodyPartMeshCutters[last];
+            s_ActiveBodyPartMeshCutters.RemoveAt(last);
+            if (s_ActiveBodyPartMeshCutters.Count == 0 && s_ActiveBodyPartMeshCutterIds.Count != 0)
+                s_ActiveBodyPartMeshCutterIds.Clear();
+        }
+
+        public static void RegisterPendingBreakGlass(BreakGlass bg)
+        {
+            if (bg == null)
+                return;
+            EnsureSceneUnloadedHook();
+            int id = bg.GetInstanceID();
+            if (s_PendingBreakGlassIds.Add(id))
+                s_PendingBreakGlass.Add(bg);
+        }
+
+        public static BreakGlass PopPendingBreakGlass()
+        {
+            int count = s_PendingBreakGlass.Count;
+            if (count == 0)
+                return null;
+            BreakGlass bg = s_PendingBreakGlass[0];
+            s_PendingBreakGlass.RemoveAt(0);
+            if (bg != null)
+                s_PendingBreakGlassIds.Remove(bg.GetInstanceID());
+            if (s_PendingBreakGlass.Count == 0 && s_PendingBreakGlassIds.Count != 0)
+                s_PendingBreakGlassIds.Clear();
+            return bg;
+        }
+
+        public static void RegisterPendingKillBody(PejAiBody body)
+        {
+            if (body == null)
+                return;
+            EnsureSceneUnloadedHook();
+            int id = body.GetInstanceID();
+            if (s_PendingKillBodyIds.Add(id))
+                s_PendingKillBodies.Add(body);
+        }
+
+        public static PejAiBody PopPendingKillBody()
+        {
+            int count = s_PendingKillBodies.Count;
+            if (count == 0)
+                return null;
+            PejAiBody body = s_PendingKillBodies[0];
+            s_PendingKillBodies.RemoveAt(0);
+            if (body != null)
+                s_PendingKillBodyIds.Remove(body.GetInstanceID());
+            if (s_PendingKillBodies.Count == 0 && s_PendingKillBodyIds.Count != 0)
+                s_PendingKillBodyIds.Clear();
+            return body;
+        }
+
+        public static void RegisterActiveGrowToTargetScale(GrowToTargetScale g)
+        {
+            if (g == null)
+                return;
+            EnsureSceneUnloadedHook();
+            int id = g.GetInstanceID();
+            if (s_ActiveGrowScaleIds.Add(id))
+                s_ActiveGrowScales.Add(g);
+        }
+
+        public static int GetActiveGrowToTargetScaleCount()
+        {
+            return s_ActiveGrowScales.Count;
+        }
+
+        public static GrowToTargetScale GetActiveGrowToTargetScaleAt(int idx)
+        {
+            return s_ActiveGrowScales[idx];
+        }
+
+        public static void RemoveActiveGrowToTargetScaleAt(int idx)
+        {
+            int last = s_ActiveGrowScales.Count - 1;
+            if (idx < 0 || idx > last)
+                return;
+            GrowToTargetScale removed = s_ActiveGrowScales[idx];
+            if (removed != null)
+                s_ActiveGrowScaleIds.Remove(removed.GetInstanceID());
+            if (idx < last)
+                s_ActiveGrowScales[idx] = s_ActiveGrowScales[last];
+            s_ActiveGrowScales.RemoveAt(last);
+            if (s_ActiveGrowScales.Count == 0 && s_ActiveGrowScaleIds.Count != 0)
+                s_ActiveGrowScaleIds.Clear();
+        }
+
+        // After SolverManager.Start() finishes initiating its solver, disable manual-only IK
+        // components (AimIK/CCDIK/FullBodyBipedIK whose solver.DoUpdate == false) so Unity
+        // stops dispatching no-op SolverManager.LateUpdate() callbacks every frame while
+        // PejAiAnimator/PejAiLookAtController/WeaponSocket continue calling solver.Update() manually.
+        public static void DisableIdleManualIK(SolverManager sm)
+        {
+            if (sm == null || !sm.enabled)
+                return;
+            IK ik = sm as IK;
+            if (ik == null)
+                return;
+            IKSolver solver = ik.GetIKSolver();
+            if (solver != null && solver.initiated && !solver.DoUpdate)
+                sm.enabled = false;
         }
     }
 }

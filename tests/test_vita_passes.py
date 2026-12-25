@@ -391,23 +391,23 @@ class VitaPackAndPassTests(unittest.TestCase):
         # Full 4-iteration IK budget for close/firing enemies, with distance-adaptive scaling (2 mid / 1 far).
         self.assertIn("s_IKMaxIter = 4;", src)
         self.assertIn("s_ScopedIKMaxIter", src)
-        # WeaponSocket IK keeps a 10-frame post-shot grace window, skips strictly behind-camera >5 m,
-        # and uses distance-adaptive iterations (never hard-skipping visible distant enemies).
+        # WeaponSocket IK keeps a 4-frame post-shot grace window, skips outside camera horizontal
+        # frustum (>63 deg, >3.5 m), and uses tighter distance-adaptive iterations (never hard-skipping visible enemies).
         ws_ik = src.split("public static void FastUpdateWeaponSocketIK(", 1)[1].split("\n        // Exact cross-platform", 1)[0]
         self.assertIn("s_WeaponShotGraceUntil", ws_ik)
-        self.assertIn("frame + 10", ws_ik)
-        self.assertIn("sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist)", ws_ik)
-        self.assertIn("sqrDist > 324f", ws_ik)
-        self.assertIn("sqrDist > 144f", ws_ik)
+        self.assertIn("frame + 4", ws_ik)
+        self.assertIn("IsOutsideCamFrustum(d, sqrDist)", ws_ik)
+        self.assertIn("sqrDist > 100f", ws_ik)
+        self.assertIn("sqrDist > 36f", ws_ik)
         self.assertNotIn("sqrDist > 625f", ws_ik)
-        # AnimLOD keeps a 10-frame post-shot grace window, staggers behind-camera >5 m and mid/far
-        # visible non-grace enemies >11 m, and resets ManualMode on exit.
+        # AnimLOD keeps a 4-frame post-shot grace window, staggers off-screen frustum at stride 3 (10 Hz)
+        # and far/crowd visible enemies at stride 2 (15 Hz), and resets ManualMode on exit.
         anim_lod = src.split("public static bool PrepareEnemyAnimatorLateUpdate(", 1)[1].split("\n        // --- 3.", 1)[0]
         self.assertNotIn("slowMoDist", anim_lod)
         self.assertIn("ShotGraceUntil", anim_lod)
-        self.assertIn("frame + 10", anim_lod)
-        self.assertIn("sqrDist > 25f && IsStrictlyBehindCam(d, sqrDist)", anim_lod)
-        self.assertIn("sqrDist > 121f", anim_lod)
+        self.assertIn("frame + (crowdActive ? 4 : 10)", anim_lod)
+        self.assertIn("IsOutsideCamFrustum(d, sqrDist)", anim_lod)
+        self.assertIn("sqrDist > 324f", anim_lod)
         self.assertIn("st.ManualMode = false;", anim_lod)
         self.assertIn("anim.enabled = true;", anim_lod)
         # Body/root transform dirty-guards must compare live Transform state, never static caches
@@ -465,11 +465,11 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("CapReplayParticleSystem", pb_pass)
 
         # 3. Debris freeze requires grace time, trims active budgets (12/16/22), and uses two-tier
-        #    frozen shard renderer hiding (10 offscreen/far, 16 unconditional) without SetActive(false).
+        #    frozen shard renderer hiding (6 offscreen/far, 8 unconditional) without SetActive(false).
         self.assertIn("s_MaxActiveDebris = 12", opt_src)
         self.assertIn("s_HardMaxActiveDebris = 16", opt_src)
-        self.assertIn("s_SoftVisibleFrozenDebris = 10", opt_src)
-        self.assertIn("s_MaxVisibleFrozenDebris = 16", opt_src)
+        self.assertIn("s_SoftVisibleFrozenDebris = 6", opt_src)
+        self.assertIn("s_MaxVisibleFrozenDebris = 8", opt_src)
         self.assertIn("s_DebrisGraceTime = 0.30f", opt_src)
         self.assertIn("s_DebrisAutoFreezeTime = 0.70f", opt_src)
         self.assertIn("s_DebrisAutoFreezeTime * 1.4f", opt_src)
@@ -1198,7 +1198,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         eff_vis = opt_src.split("static int GetEffectiveMaxVisibleFrozenRagdolls()", 1)[1].split(
             "\n        static bool IsCrowdStaggerEligibleForAnimator(", 1
         )[0]
-        self.assertIn("s_CrowdLiveCount >= s_CrowdEnemyThreshold ? 1 : s_MaxVisibleFrozenRagdolls", eff_vis)
+        self.assertIn("return s_CrowdLiveCount >= 5 ? 0 : s_MaxVisibleFrozenRagdolls;", eff_vis)
 
         tick_phys = opt_src.split("public static void TickVitaPhysicsBudgets(", 1)[1].split(
             "\n        // --- ObjectSinner.Update()", 1
@@ -1255,8 +1255,9 @@ class VitaPackAndPassTests(unittest.TestCase):
             self.assertIn(token, shatter_pass)
 
         # 3. Crowd-adaptive Enemy Animator, FinalIK, and LOD budget (zero GC allocs, replay-safe,
-        #    protects closest 3 enemies + firing/grace/melee/grab/rotation).
-        self.assertIn("static int s_CrowdEnemyThreshold = 5;", opt_src)
+        #    triggers at 3+ live enemies, protects top-2 closest visible / top-1 when 5+ live +
+        #    firing/grace/grab/close-melee, and staggers off-screen frustum at 10 Hz / stride 3).
+        self.assertIn("static int s_CrowdEnemyThreshold = 3;", opt_src)
         self.assertIn("static int s_VitaMaxHighLodEnemies = 4;", opt_src)
         self.assertIn('"SUPERHOT_VITA_CROWD_ENEMY_THRESHOLD"', opt_src)
         self.assertIn('"SUPERHOT_VITA_MAX_HIGH_LOD_ENEMIES"', opt_src)
@@ -1266,18 +1267,31 @@ class VitaPackAndPassTests(unittest.TestCase):
         )[0]
         self.assertIn("if (replayMgr != null && replayMgr.Playback)", snap)
         self.assertIn("PejAiManager.CURRENT", snap)
+        self.assertIn("if (IsOutsideCamFrustum(d, sqrDist))", snap)
         self.assertIn("s_CrowdClosestAnimId0", snap)
         self.assertIn("s_CrowdClosestAnimId1", snap)
-        self.assertIn("s_CrowdClosestAnimId2", snap)
         self.assertIn("s_CrowdClosestLookAtTfId0", snap)
         self.assertNotIn("new ", snap)
 
         anim_lod = opt_src.split("public static bool PrepareEnemyAnimatorLateUpdate(", 1)[1].split(
             "\n        // --- 3.", 1
         )[0]
+        self.assertIn("bool crowdActive = IsCrowdActive();", anim_lod)
+        self.assertIn("st.ShotGraceUntil = frame + (crowdActive ? 4 : 10);", anim_lod)
+        self.assertIn("bool offscreen = IsOutsideCamFrustum(d, sqrDist);", anim_lod)
+        self.assertIn("desiredStride = 3;", anim_lod)
         self.assertIn("bool crowdStagger = IsCrowdStaggerEligibleForAnimator(id);", anim_lod)
-        self.assertIn("wantStagger = behindCam || farVisible || crowdStagger;", anim_lod)
-        # Firing, grace, grab, body-rotation, aiming, and close melee must remain outside crowdStagger.
+        self.assertIn("if (farVisible || crowdStagger)", anim_lod)
+        self.assertIn("desiredStride = 2;", anim_lod)
+        self.assertIn("((uint)(frame + id) % (uint)desiredStride) == 0u", anim_lod)
+        # In crowd rooms (>= 3 live), over-broad useBodyRotation/animAimIKWeight must NOT block
+        # AnimLOD stagger; firing, 4-frame grace, grab, and close melee (<4.5 m) stay protected.
+        crit_line = anim_lod.split("bool critical =", 1)[1].split(";", 1)[0]
+        self.assertIn("deferredBulletSpawn", crit_line)
+        self.assertIn("st.ShotGraceUntil", crit_line)
+        self.assertIn("grabIKWeight > 0.01f", crit_line)
+        self.assertIn("(!crowdActive && (useBodyRotation || animAimIKWeight))", crit_line)
+        self.assertIn("sqrDist < 20.25f", anim_lod)
         self.assertLess(anim_lod.index("bool critical ="), anim_lod.index("crowdStagger"))
         self.assertLess(anim_lod.index("bool closeMelee ="), anim_lod.index("crowdStagger"))
 
@@ -1285,11 +1299,16 @@ class VitaPackAndPassTests(unittest.TestCase):
             "\n        // Per-WeaponSocket post-shot grace", 1
         )[0]
         self.assertIn("IsCrowdReducedIKForOwner(ownerTf, true)", look_ik)
+        self.assertIn("sqrDist > 100f", look_ik)
+        self.assertIn("sqrDist > 36f", look_ik)
 
         ws_ik = opt_src.split("public static void FastUpdateWeaponSocketIK(", 1)[1].split(
             "\n        // Exact cross-platform", 1
         )[0]
-        self.assertIn("IsCrowdReducedIKForOwner(ownerTf, false)", ws_ik)
+        self.assertIn("s_WeaponShotGraceUntil[wsId] = frame + 4;", ws_ik)
+        self.assertIn("if (IsOutsideCamFrustum(d, sqrDist))", ws_ik)
+        self.assertIn("sqrDist > 100f || IsCrowdReducedIKForOwner(ownerTf, false)", ws_ik)
+        self.assertIn("sqrDist > 36f", ws_ik)
         self.assertLess(ws_ik.index("bool inGrace ="), ws_ik.index("IsCrowdReducedIKForOwner(ownerTf, false)"))
 
         lod_fn = opt_src.split("public static void UpdateEnemiesLODsFast(", 1)[1].split(
@@ -1297,6 +1316,127 @@ class VitaPackAndPassTests(unittest.TestCase):
         )[0]
         self.assertIn("maxHighLod = s_VitaMaxHighLodEnemies;", lod_fn)
         self.assertIn("if (c == null || c.IsDead || c._animator == null)", lod_fn)
+
+    def test_vita_piotr_deferral_callbacks_animlod_and_contact_shadow_batch(self):
+        opt_src = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        opt_pass = (REPO / "recovered" / "passes" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        postfx_src = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
+
+        # 1. PiotrThis fs=1 deferral + stationary recorder auto-settle & wake (replay-safe).
+        flush_piotr = opt_src.split("public static void FlushPendingPiotrRecords()", 1)[1].split(
+            "\n        // --- Vita distance-adaptive", 1
+        )[0]
+        self.assertIn("bool deferPiotr = s_FlushVita && s_EnablePiotrDefer;", flush_piotr)
+        self.assertIn("bool isFixedFrame = deferPiotr && (s_LastPiotrFixedFrame == frame);", flush_piotr)
+        self.assertIn("IsImmediatePiotrFlush(p, id)", flush_piotr)
+        self.assertIn("s_PiotrDeferredSinceFrame", flush_piotr)
+        self.assertIn("deferAge >= 2", flush_piotr)
+        self.assertIn("s_FlushCurrentTime = mgr.CurrentTime;", flush_piotr)
+
+        imm_fn = opt_src.split("static bool IsImmediatePiotrFlush(", 1)[1].split(
+            "\n        static bool s_InFlushPendingPiotrRecords;", 1
+        )[0]
+        self.assertIn("s_SettledRecorderIds.Contains(id) || p.CameraRelative", imm_fn)
+        self.assertIn("if (mode == PiotrThis.PiotringMode.EnemyMaster)", imm_fn)
+        self.assertIn("IsFastProjectileRecorder(p)", imm_fn)
+        self.assertIn("if (rb != null && (rb.isKinematic || rb.IsSleeping()))", imm_fn)
+
+        tick_piotr = opt_src.split("public static void TickActivePiotrFixedUpdates()", 1)[1].split(
+            "\n        // --- 6. O(1) SHMeshMimic", 1
+        )[0]
+        self.assertIn("s_LastPiotrFixedFrame = Time.frameCount;", tick_piotr)
+        self.assertIn("s_ActiveFixedStationary", tick_piotr)
+        self.assertIn("s_AutoSettledPickupIds.Add(st.PickupId)", tick_piotr)
+        self.assertIn("StampSettledHoldKeyframe(p, mgr.CurrentTime)", tick_piotr)
+
+        self.assertIn("public static void WakeStationaryPickup(GunPickup gp)", opt_src)
+        self.assertIn("static void StampSettledHoldKeyframe(PiotrThis p, float currentTime)", opt_src)
+        self.assertIn("static StationaryPiotrState ClassifyStationaryPiotr(PiotrThis p)", opt_src)
+
+        # 2. Frustum off-screen check (cos < 0.45 -> cos^2 < 0.2025, dist > 3.5 m -> sqrDist > 12.25).
+        self.assertIn("const float OffscreenFrustumCosSq = 0.2025f;", opt_src)
+        self.assertIn("const float OffscreenMinSqrDist = 12.25f;", opt_src)
+        should_look = opt_src.split("public static bool ShouldSkipLookAtIK(", 1)[1].split(
+            "\n        static bool IsDescendantOf(", 1
+        )[0]
+        self.assertIn("return IsOutsideCamFrustum(toEnemy, sqrDist);", should_look)
+
+        crowd_anim = opt_src.split("static bool IsCrowdStaggerEligibleForAnimator(", 1)[1].split(
+            "\n        static bool IsCrowdReducedIKForOwner(", 1
+        )[0]
+        self.assertIn("if (s_CrowdLiveCount >= 5)", crowd_anim)
+        self.assertIn("return animId != s_CrowdClosestAnimId0;", crowd_anim)
+        self.assertIn("animId != s_CrowdClosestAnimId1", crowd_anim)
+        self.assertNotIn("s_CrowdClosestAnimId2", crowd_anim)
+
+        # 3. Wave 9 no-op MonoBehaviour callback elimination & FinalIK cleanup.
+        for helper in (
+            "RegisterDirtyRendererWrapper(RendererWrapper rw, Action flushCallback)",
+            "PopDirtyRendererWrapper()",
+            "FlushDirtyRendererWrappersNow()",
+            "RegisterActiveBodyPartMeshCutter(BodyPartMeshCutter cutter)",
+            "RegisterPendingBreakGlass(BreakGlass bg)",
+            "PopPendingBreakGlass()",
+            "RegisterPendingKillBody(PejAiBody body)",
+            "PopPendingKillBody()",
+            "RegisterActiveGrowToTargetScale(GrowToTargetScale g)",
+            "DisableIdleManualIK(SolverManager sm)",
+        ):
+            self.assertIn(helper, opt_src)
+        self.assertIn("Camera.onPreRender += OnCameraPreRenderFlushDirtyRenderers;", opt_src)
+        self.assertIn("PruneCentralizedCallbackQueues(unloadedScene, true);", opt_src)
+
+        wave9 = opt_pass.split("static int PatchWave9CallbackStorms(", 1)[1].split(
+            "\n    static int StripEmptyPhysicsCallbacks(", 1
+        )[0]
+        for token in (
+            '"__VitaRemovedOnWillRenderObject"',
+            '"__VitaFlushDirty"',
+            '"RegisterDirtyRendererWrapper"',
+            '"__VitaTickBreakJoints"',
+            '"RegisterActiveBodyPartMeshCutter"',
+            '"BreakGlass"',
+            '"GlassBreaker"',
+            '"RegisterPendingBreakGlass"',
+            '"PejAiBody"',
+            '"KillOnNextFixedUpdate"',
+            '"RegisterPendingKillBody"',
+            '"GrowToTargetScale"',
+            '"RegisterActiveGrowToTargetScale"',
+            '"WakeStationaryPickup"',
+            '"IsSleeping"',
+            '"get_isKinematic"',
+            '"RootMotion.FinalIK.SolverManager"',
+            '"DisableIdleManualIK"',
+        ):
+            self.assertIn(token, wave9)
+
+        # 4. Tighter visible debris/ragdoll caps + single-mesh VitaContactShadow.
+        self.assertIn("static int s_SoftVisibleFrozenDebris = 6;", opt_src)
+        self.assertIn("static int s_MaxVisibleFrozenDebris = 8;", opt_src)
+        self.assertIn("static int s_MaxVisibleFrozenRagdolls = 1;", opt_src)
+        self.assertIn('new GameObject("VitaContactShadowBatch")', opt_src)
+        self.assertIn('mesh.name = "VitaContactShadowBatchMesh";', opt_src)
+        self.assertIn("public static void UpdateContactShadowBatch()", opt_src)
+        self.assertIn("ClearContactShadowSceneState(unloadedScene, true);", opt_src)
+        self.assertIn("VitaScriptOpt.UpdateContactShadowBatch();", postfx_src)
+
+        # Verify repair logs when a build is present.
+        acs_log_path = WORK / "recovered" / "repair-Assembly-CSharp.log"
+        if acs_log_path.is_file():
+            acs_log = acs_log_path.read_text(encoding="utf-8")
+            for expected in (
+                "VitaScriptOpt: centralized RendererWrapper.OnWillRenderObject() into dirty-only Camera.onPreRender flush",
+                "VitaScriptOpt: centralized BodyPartMeshCutter.Update() into active-only breakJoints queue",
+                "VitaScriptOpt: centralized BreakGlass.FixedUpdate() into SHReplays.SHReplays.FixedUpdate()",
+                "VitaScriptOpt: centralized PejAiBody.FixedUpdate() into SHReplays.SHReplays.FixedUpdate()",
+                "VitaScriptOpt: centralized GrowToTargetScale.Update() into active-only running queue",
+                "VitaScriptOpt: wired WakeStationaryPickup() on 4 GunPickup event handlers",
+                "VitaScriptOpt: added sleeping/kinematic Rigidbody early-out to GunPickup.FixedUpdate()",
+                "VitaScriptOpt: stripped 2 empty no-op callbacks from RootMotion.FinalIK.SolverManager",
+                "VitaScriptOpt: disabled initiated manual-only FinalIK components in SolverManager.Start()",
+            ):
+                self.assertIn(expected, acs_log)
 
 
 if __name__ == "__main__":

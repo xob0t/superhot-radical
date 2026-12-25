@@ -2253,6 +2253,7 @@ namespace SHCompat
             VitaScriptOpt.TickObjectSinners(sceneHandle);
             VitaScriptOpt.TickObjectRotators(sceneHandle);
             VitaSpawnEffect.Tick(sceneHandle);
+            VitaScriptOpt.UpdateContactShadowBatch();
 
             if (!s_SkipEmptyUI)
                 return;
