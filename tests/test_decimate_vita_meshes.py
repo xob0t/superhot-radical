@@ -388,7 +388,7 @@ class DecimateVitaMeshesTests(unittest.TestCase):
                 (root / name).write_bytes(b"fake")
             fake_unitypy = SimpleNamespace(load=lambda p: SimpleNamespace(file=fake_files[Path(p).name]))
             with patch.dict(sys.modules, {"UnityPy": fake_unitypy}):
-                colliders, skinned, particles, static_rd, non_lm = dvm.scan_mesh_references(root)
+                colliders, skinned, particles, static_rd, non_lm, excl_sms = dvm.scan_mesh_references(root)
 
         self.assertEqual(colliders, {("sharedassets3.assets", 15)})
         self.assertEqual(skinned, set())
@@ -399,6 +399,145 @@ class DecimateVitaMeshesTests(unittest.TestCase):
         )
         self.assertIn(("sharedassets3.assets", 11), non_lm)
         self.assertNotIn(("sharedassets3.assets", 10), non_lm)
+        self.assertEqual(excl_sms, set())
+
+    def test_scan_mesh_references_excludes_static_batched_wire_submeshes(self):
+        def mk_obj(pid, tname, data=None, raw=b""):
+            return SimpleNamespace(
+                path_id=pid,
+                type=SimpleNamespace(name=tname),
+                parse_as_dict=(lambda d=data or {}: d),
+                get_raw_data=(lambda r=raw: r),
+            )
+
+        def mb_raw(go_pid, sc_fid, sc_pid):
+            return struct.pack("<iqIiq", 0, go_pid, 1, sc_fid, sc_pid)
+
+        sh_objs = {
+            1: mk_obj(1, "MonoScript", {"m_ClassName": "Wire"}),
+        }
+        lvl_objs = {
+            # GO 100: static-batched Wire (by Wire component) -> submesh 1 of Combined Mesh 26
+            100: mk_obj(100, "GameObject", {"m_Name": "CableSegment"}),
+            101: mk_obj(101, "MonoBehaviour", raw=mb_raw(100, 1, 1)),
+            102: mk_obj(102, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 100}, "m_Mesh": {"m_FileID": 0, "m_PathID": 26}}),
+            103: mk_obj(103, "MeshRenderer", {
+                "m_GameObject": {"m_FileID": 0, "m_PathID": 100},
+                "m_LightmapIndex": 0,
+                "m_StaticBatchInfo": {"firstSubMesh": 1, "subMeshCount": 1},
+            }),
+            # GO 200: static-batched Wire (by GO name 'Wire 1 (7)', no script) -> submesh 0 of Combined Mesh 26
+            200: mk_obj(200, "GameObject", {"m_Name": "Wire 1 (7)"}),
+            201: mk_obj(201, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 200}, "m_Mesh": {"m_FileID": 0, "m_PathID": 26}}),
+            202: mk_obj(202, "MeshRenderer", {
+                "m_GameObject": {"m_FileID": 0, "m_PathID": 200},
+                "m_LightmapIndex": 0,
+                "m_StaticBatchInfo": {"firstSubMesh": 0, "subMeshCount": 1},
+            }),
+            # GO 300: normal static-batched wall sharing Combined Mesh 26 submesh 2 -> NOT excluded!
+            300: mk_obj(300, "GameObject", {"m_Name": "ConcreteWall"}),
+            301: mk_obj(301, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 300}, "m_Mesh": {"m_FileID": 0, "m_PathID": 26}}),
+            302: mk_obj(302, "MeshRenderer", {
+                "m_GameObject": {"m_FileID": 0, "m_PathID": 300},
+                "m_LightmapIndex": 0,
+                "m_StaticBatchInfo": {"firstSubMesh": 2, "subMeshCount": 1},
+            }),
+            # GO 400: non-batched Wire mesh 44 (subMeshCount=0) -> whole mesh excluded (si=None)
+            400: mk_obj(400, "GameObject", {"m_Name": "Wire 1 (1)"}),
+            401: mk_obj(401, "MeshFilter", {"m_GameObject": {"m_FileID": 0, "m_PathID": 400}, "m_Mesh": {"m_FileID": 0, "m_PathID": 44}}),
+            402: mk_obj(402, "MeshRenderer", {
+                "m_GameObject": {"m_FileID": 0, "m_PathID": 400},
+                "m_LightmapIndex": 0,
+                "m_StaticBatchInfo": {"firstSubMesh": 0, "subMeshCount": 0},
+            }),
+        }
+        exts = [SimpleNamespace(path="sharedassets30.assets")]
+        fake_files = {
+            "sharedassets30.assets": SimpleNamespace(name="sharedassets30.assets", externals=[], objects=sh_objs),
+            "level30": SimpleNamespace(name="level30", externals=exts, objects=lvl_objs),
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in fake_files:
+                (root / name).write_bytes(b"fake")
+            fake_unitypy = SimpleNamespace(load=lambda p: SimpleNamespace(file=fake_files[Path(p).name]))
+            with patch.dict(sys.modules, {"UnityPy": fake_unitypy}):
+                _, _, _, _, _, excl_sms = dvm.scan_mesh_references(root)
+
+        self.assertTrue(dvm.is_submesh_excluded("level30", 26, 0, excl_sms))
+        self.assertTrue(dvm.is_submesh_excluded("level30", 26, 1, excl_sms))
+        self.assertFalse(dvm.is_submesh_excluded("level30", 26, 2, excl_sms))
+        self.assertTrue(dvm.is_submesh_excluded("level30", 44, 0, excl_sms))
+        self.assertTrue(dvm.is_submesh_excluded("level30", 44, 3, excl_sms))
+
+    def test_quality_guards_reject_area_explosion_collapse_and_edge_explosion(self):
+        # 2x2 unit square split into 2x2 quads (8 triangles, total area=4.0, max edge=sqrt(2)~1.414)
+        # plus extra vertices for synthetic explosion/collapse/edge tests.
+        pos = np.array([
+            [0.0, 0.0, 0.0],   # 0
+            [1.0, 0.0, 0.0],   # 1
+            [2.0, 0.0, 0.0],   # 2
+            [0.0, 1.0, 0.0],   # 3
+            [1.0, 1.0, 0.0],   # 4
+            [2.0, 1.0, 0.0],   # 5
+            [0.0, 2.0, 0.0],   # 6
+            [1.0, 2.0, 0.0],   # 7
+            [2.0, 2.0, 0.0],   # 8
+            [10.0, 0.0, 0.0],  # 9 (far vertex for chord/edge explosion)
+            [0.0, 10.0, 0.0],  # 10
+            [1.9, 0.0, 0.0],   # 11 (within 1.5x edge, exact area)
+            [0.0, 1.9, 0.0],   # 12
+        ], dtype="<f4")
+        # Original: 8 triangles covering [0,2]x[0,2], area=4.0, max_edge=sqrt(2)=1.4142
+        orig = np.array([
+            0, 1, 4, 0, 4, 3,
+            1, 2, 5, 1, 5, 4,
+            3, 4, 7, 3, 7, 6,
+            4, 5, 8, 4, 8, 7,
+        ], dtype=np.uint32)
+
+        # Valid: area=3.5 (ratio 0.875 in [0.80, 1.25]), max edge <= 1.5*sqrt(2) (~2.12).
+        valid = np.array([
+            0, 2, 4,   # area 1.0, max edge 2.0 (ratio 1.414 <= 1.5)
+            0, 4, 6,   # area 1.0
+            4, 2, 8,   # area 1.0
+            4, 8, 7,   # area 0.5
+        ], dtype=np.uint32)
+        ok, reason, m = dvm.check_decimation_quality(pos, orig, valid)
+        self.assertTrue(ok, f"expected valid quality, got {reason} {m}")
+        self.assertIsNone(reason)
+        self.assertAlmostEqual(m["area_ratio"], 0.875, places=4)
+        self.assertLessEqual(m["edge_ratio"], 1.50)
+
+        # Area collapse (< 0.80x): area=2.0 -> ratio 0.50 -> rejected as AreaCollapse.
+        collapsed = np.array([0, 1, 4, 0, 4, 3, 1, 2, 5, 1, 5, 4], dtype=np.uint32)
+        ok, reason, m = dvm.check_decimation_quality(pos, orig, collapsed)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "AreaCollapse")
+        self.assertAlmostEqual(m["area_ratio"], 0.50, places=4)
+
+        # Area explosion (> 1.25x): big chord triangle (area=50.0 -> ratio 12.5x) -> rejected as AreaExplosion.
+        exploded = np.array([0, 9, 10], dtype=np.uint32)
+        ok, reason, m = dvm.check_decimation_quality(pos, orig, exploded)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "AreaExplosion")
+        self.assertGreater(m["area_ratio"], 1.25)
+
+        # Max-edge explosion (> 1.50x) with preserved total area (~1.0x):
+        # 2 triangles spanning [0,2]x[0,2] have area=4.0 (ratio 1.0) but diagonal 2*sqrt(2)=2.828 (2.0x > 1.5x).
+        edge_exploded = np.array([0, 2, 8, 0, 8, 6], dtype=np.uint32)
+        ok, reason, m = dvm.check_decimation_quality(pos, orig, edge_exploded)
+        self.assertFalse(ok)
+        self.assertEqual(reason, "MaxEdgeExplosion")
+        self.assertAlmostEqual(m["area_ratio"], 1.0, places=4)
+        self.assertAlmostEqual(m["edge_ratio"], 2.0, places=4)
+
+        # Non-finite (NaN) vertex coordinates must be cleanly rejected.
+        nan_pos = pos.copy()
+        nan_pos[11] = [np.nan, 0.0, 0.0]
+        ok, reason, _ = dvm.check_decimation_quality(nan_pos, orig, np.array([0, 1, 11], dtype=np.uint32))
+        self.assertFalse(ok)
+        self.assertEqual(reason, "NonFiniteOutput")
 
     def test_qem_compact_uv1_patch_simplifies_micro_charts(self):
         # Small prop packed inside a 0.03 x 0.03 lightmap patch with split micro-charts:

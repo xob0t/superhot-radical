@@ -73,16 +73,17 @@ namespace SHCompat
             for (int i = s_Entries.Count - 1; i >= 0; i--)
             {
                 SpawnEntry e = s_Entries[i];
-                if (e.Renderer == null)
+                GameObject go = e.Renderer != null ? e.Renderer.gameObject : e.DestroyOnFinish;
+                if (go == null)
                 {
                     DecrementParent(e.ParentFx);
                     RemoveAtSwap(i);
                     continue;
                 }
-                GameObject go = e.Renderer.gameObject;
-                if (go == null || go.scene == unloadedScene)
+                if (go.scene == unloadedScene)
                 {
-                    e.Renderer.SetPropertyBlock(null);
+                    if (e.Renderer != null)
+                        e.Renderer.SetPropertyBlock(null);
                     DecrementParent(e.ParentFx);
                     RemoveAtSwap(i);
                 }
@@ -115,11 +116,14 @@ namespace SHCompat
 
         static void AddOrReplaceEntry(SpawnEntry entry)
         {
-            if (entry.Renderer == null)
+            if (entry.Renderer == null && entry.DestroyOnFinish == null)
                 return;
             for (int i = 0; i < s_Entries.Count; i++)
             {
-                if (s_Entries[i].Renderer == entry.Renderer)
+                bool match = entry.Renderer != null
+                    ? s_Entries[i].Renderer == entry.Renderer
+                    : (s_Entries[i].Renderer == null && s_Entries[i].DestroyOnFinish == entry.DestroyOnFinish);
+                if (match)
                 {
                     SpawnEntry old = s_Entries[i];
                     DecrementParent(old.ParentFx);
@@ -308,7 +312,28 @@ namespace SHCompat
                 if (r == null)
                 {
                     if (delay <= 0f)
+                    {
                         Object.Destroy(go);
+                    }
+                    else
+                    {
+                        SpawnEntry delayed = new SpawnEntry
+                        {
+                            Renderer = null,
+                            Wrapper = null,
+                            ParentFx = null,
+                            DestroyOnFinish = go,
+                            Delay = delay,
+                            Elapsed = 0f,
+                            TimeOffset = 0f,
+                            EffectTime = safeEffectTime,
+                            MaxSwap = 1.0f,
+                            Reversed = true,
+                            UnscaledDelay = true,
+                            Started = false,
+                        };
+                        AddOrReplaceEntry(delayed);
+                    }
                     continue;
                 }
 
@@ -351,8 +376,33 @@ namespace SHCompat
                 SpawnEntry e = s_Entries[i];
                 if (e.Renderer == null)
                 {
-                    DecrementParent(e.ParentFx);
-                    RemoveAtSwap(i);
+                    if (e.DestroyOnFinish == null)
+                    {
+                        DecrementParent(e.ParentFx);
+                        RemoveAtSwap(i);
+                        continue;
+                    }
+                    if (!e.Started)
+                    {
+                        e.Delay -= e.UnscaledDelay ? udt : dt;
+                        if (e.Delay > 0f)
+                        {
+                            s_Entries[i] = e;
+                            continue;
+                        }
+                        e.Started = true;
+                        s_Entries[i] = e;
+                        continue;
+                    }
+                    e.Elapsed += udt;
+                    if (e.Elapsed >= e.TimeOffset + e.EffectTime)
+                    {
+                        Object.Destroy(e.DestroyOnFinish);
+                        DecrementParent(e.ParentFx);
+                        RemoveAtSwap(i);
+                        continue;
+                    }
+                    s_Entries[i] = e;
                     continue;
                 }
 

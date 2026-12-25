@@ -55,6 +55,7 @@ REQUIRED_ENTRIES = (
     ("Custom/BlitSHGUI", 0),
     ("Typogenic/Unlit Font", 0),
     ("SH/Text Shader", 0),
+    ("SUPERHOT/Text Shader", 0),
     ("XULM/postprocess/Vignette from mask", 0),
     ("XULM/postprocess/Gradient Color Correction", 0),
     ("XULM/postprocess/Gradient Color Correction Subtitle", 0),
@@ -599,6 +600,10 @@ class CgProgramsTests(unittest.TestCase):
         self.assertNotIn("img.a", mi_code)
         sht = (CG_DIR / "sh-text.frag.cg").read_text(encoding="utf-8")
         self.assertIn("half4(color.rgb * a, color.a)", sht)
+        self.assertEqual(by_sp[("SH/Text Shader", 0)][:2], ("unlit-tex-vcolor.vert.cg", "sh-text.frag.cg"))
+        supert = (CG_DIR / "superhot-text.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("half4(color.rgb, color.a * a)", supert)
+        self.assertEqual(by_sp[("SUPERHOT/Text Shader", 0)][:2], ("unlit-tex-vcolor.vert.cg", "superhot-text.frag.cg"))
 
         # Batch 2: SUPERHOT/Phong, Generic Crystal, Concrete secret-terminal hover.
         self.assertEqual(by_sp[("SUPERHOT/Phong", 0)][:2], ("phong-fwd.vert.cg", "phong-fwd.frag.cg"))

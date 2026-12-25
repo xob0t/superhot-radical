@@ -9,7 +9,8 @@ Adapted from xob0t/mrb-radical and xob0t/rubinite-radical (MIT, (c) 2026 xob0t):
   (default 1024x1024) in DXT5 so RGBM / directional alpha channels stay intact.
 - BC6H (Unity format 24, unsupported natively on SGX543) is decoded and re-encoded to Vita-native
   DXT1 / DXT5 capped at 1024.
-- Normal maps (*_NRM / *normal*) stay DXT5 capped at 1024 to preserve DXT5nm channels.
+- Normal maps (*_NRM / *normal* / *bump*) stay DXT5 capped at 1024 and resample/mipmap with
+  straight alpha (never premultiplied) to preserve DXT5nm X-in-A / Y-in-G channels.
 - All other textures cap at --max-size (default 1024) in power-of-two DXT1 / DXT1A / DXT5, with
   tiny textures (< 4 px or small point-filtered <= 64x64) kept as RGBA8.
 
@@ -46,7 +47,12 @@ LUT_SIDES = (16, 32, 64)
 POINT = 0
 
 LIGHTMAP_RE = re.compile(r"^Lightmap-\d+_comp_(?:light|dir)$", re.IGNORECASE)
-NORMAL_RE = re.compile(r"(?:_nrm$|normal)", re.IGNORECASE)
+NORMAL_RE = re.compile(r"(?:_nrm$|normal|bump)", re.IGNORECASE)
+
+
+def is_normal_map(name: str) -> bool:
+    """Return True if `name` is a DXT5nm normal/bump map (must use straight-alpha resize & mips)."""
+    return bool(NORMAL_RE.search(name))
 
 
 def nearest_pot(n, limit):
@@ -82,7 +88,7 @@ def alpha_kind(rgba):
     return "partial"
 
 
-def resample(rgba, width, height, point=False, *, texture_format=None):
+def resample(rgba, width, height, point=False, *, texture_format=None, premultiply_alpha=True):
     """Resample (h, w, 4) uint8 bottom-first RGBA to width x height."""
     import numpy as np
     from PIL import Image
@@ -98,9 +104,50 @@ def resample(rgba, width, height, point=False, *, texture_format=None):
         image = image.resize((width, height), Image.Resampling.BOX)
     elif point:
         image = image.resize((width, height), Image.Resampling.NEAREST)
+    elif not premultiply_alpha:
+        # DXT5nm normal maps store X in A and Y in G; Pillow's RGBA resize and RGBa conversion
+        # both premultiply RGB by A (zeroing G whenever A == 0). Resampling each channel
+        # independently with LANCZOS preserves exact straight-alpha normal channels.
+        channels = [
+            np.asarray(image.getchannel(c).resize((width, height), Image.Resampling.LANCZOS), dtype=np.uint8)
+            for c in range(4)
+        ]
+        return np.ascontiguousarray(np.stack(channels, axis=-1))
     else:
         image = image.convert("RGBa").resize((width, height), Image.Resampling.LANCZOS).convert("RGBA")
     return np.ascontiguousarray(np.asarray(image))
+
+
+def _downsample_straight(rgba):
+    """Half the size (at least 1), box filtered on straight alpha per channel (no RGB*A weighting)."""
+    import numpy as np
+
+    h, w = rgba.shape[:2]
+    nh, nw = max(1, h // 2), max(1, w // 2)
+    a = rgba.astype(np.float32)
+    a = a[: nh * (h // nh), : nw * (w // nw)].reshape(nh, h // nh, nw, w // nw, 4).mean(axis=(1, 3))
+    return np.clip(a + 0.5, 0, 255).astype(np.uint8)
+
+
+def encode_mip_chain(subst_mod, rgba, fmt, mips, *, premultiply_alpha=True):
+    """Encode `mips` levels using `subst_mod`, preserving straight alpha when `premultiply_alpha=False`.
+
+    Delegates `premultiply_alpha=False` to `subst_mod.mip_chain` when Radical's `subst.py`
+    supports it, and falls back cleanly to straight-alpha per-channel box downsampling +
+    `subst_mod.encode()` on older `subst.py` checkouts.
+    """
+    if premultiply_alpha:
+        return subst_mod.mip_chain(rgba, fmt, mips)
+    import inspect
+
+    if "premultiply_alpha" in inspect.signature(subst_mod.mip_chain).parameters:
+        return subst_mod.mip_chain(rgba, fmt, mips, premultiply_alpha=False)
+    out, level = [], rgba
+    for m in range(mips):
+        if m:
+            level = _downsample_straight(level)
+        out.append(subst_mod.encode(level, fmt))
+    return b"".join(out)
 
 
 def decide(name, width, height, texture_format, mip_count, filter_mode, source=None, *,
@@ -235,12 +282,14 @@ def build_file(job):
             tex.m_MipCount, tex.m_TextureSettings.m_FilterMode, rgba,
             max_size=max_size, lightmap_cap=lightmap_cap, alpha8_cap=alpha8_cap,
         )
+        premult = not is_normal_map(tex.m_Name)
         level = resample(
             rgba, w, h,
             point=tex.m_TextureSettings.m_FilterMode == POINT,
             texture_format=int(tex.m_TextureFormat),
+            premultiply_alpha=premult,
         )
-        texels = w_subst.mip_chain(level, fmt_map[fmt], mips)
+        texels = encode_mip_chain(w_subst, level, fmt_map[fmt], mips, premultiply_alpha=premult)
         decision = {
             "name": tex.m_Name,
             "logical": [tex.m_Width, tex.m_Height],
@@ -251,6 +300,7 @@ def build_file(job):
             "format": fmt,
             "mips": mips,
             "why": why,
+            "premultiply_alpha": premult,
             "texel_bytes": len(texels),
             "seconds": round(time.time() - t0, 3),
         }

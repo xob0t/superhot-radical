@@ -11,6 +11,7 @@ program	XULM/postprocess/ascii	0	-	blit.vert.cg	post-ascii.frag.cg
 program	Custom/BlitSHGUI	0	-	blit.vert.cg	blit-shgui.frag.cg
 program	Typogenic/Unlit Font	0	-	unlit-tex-vcolor.vert.cg	typogenic-font.frag.cg
 program	SH/Text Shader	0	-	unlit-tex-vcolor.vert.cg	sh-text.frag.cg
+program	SUPERHOT/Text Shader	0	-	unlit-tex-vcolor.vert.cg	superhot-text.frag.cg
 program	SUPERHOT/Overlay/Additive	0	-	unlit-tex-vcolor.vert.cg	overlay-additive.frag.cg
 program	SUPERHOT/Overlay/Bloom	0	-	overlay-bloom.vert.cg	overlay-bloom.frag.cg
 program	SUPERHOT/Overlay/Blur	0	-	overlay-blur.vert.cg	overlay-blur.frag.cg
