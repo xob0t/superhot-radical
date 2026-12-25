@@ -40,7 +40,8 @@ half4 main(float2 uv0 : TEXCOORD0,
         half3 c3 = s3.rgb * s3.a;
         half3 avg = (c0 + c1 + c2 + c3) * half(0.25);
         half3 peak = max(max(c0, c1), max(c2, c3));
-        return half4(saturate(lerp(avg, peak, half(0.45)) * half(1.6)), half(1.0));
+        // Alpha = 0.0 signals 3D gameplay mode to vita-bloom-down1.frag.cg (pass 3 has no FP uniforms).
+        return half4(saturate(lerp(avg, peak, half(0.45)) * half(1.6)), half(0.0));
     }
 
     half3 avg = (s0.rgb + s1.rgb + s2.rgb + s3.rgb) * half(0.25);
@@ -54,13 +55,17 @@ half4 main(float2 uv0 : TEXCOORD0,
     half hdr_boost = half(0.24) + half(0.76) * saturate((luma - half(0.65)) * half(3.5));
     half3 c = max(m - thr, half3(0.0, 0.0, 0.0)) * (half3(0.48, 0.90, 1.00) * ((half)_TintColor.g * hdr_boost));
 
-    // Emulate PC TerminalRedBloom (r > 0.08 && g < 0.05) smoothly per tap so BlitSHGUI's
-    // desaturated red highlight bar (~0.30, 0.00, 0.10) blooms with a vivid ruby-crimson glow.
-    half r0 = saturate((s0.r - max(s0.g, s0.b) - half(0.04)) * half(6.0));
-    half r1 = saturate((s1.r - max(s1.g, s1.b) - half(0.04)) * half(6.0));
-    half r2 = saturate((s2.r - max(s2.g, s2.b) - half(0.04)) * half(6.0));
-    half r3 = saturate((s3.r - max(s3.g, s3.b) - half(0.04)) * half(6.0));
-    half red_hit = saturate((r0 + r1 + r2 + r3) * half(0.50));
-    c += half3(0.42, 0.05, 0.10) * (red_hit * (half)_TintColor.r);
+    // Emulate PC TerminalRedBloom (r > 0.08 && g < 0.05) with peak-preserving crimson extraction
+    // (matching white text's lerp(avg, peak, 0.85)) so thin 1px red ASCII letters and borders
+    // keep vivid ruby-crimson energy while white/grey pixels (r - max(g, b) <= 0) get 0.0.
+    half r0 = saturate((s0.r - max(s0.g, s0.b) - half(0.012)) * half(18.0));
+    half r1 = saturate((s1.r - max(s1.g, s1.b) - half(0.012)) * half(18.0));
+    half r2 = saturate((s2.r - max(s2.g, s2.b) - half(0.012)) * half(18.0));
+    half r3 = saturate((s3.r - max(s3.g, s3.b) - half(0.012)) * half(18.0));
+    half r_avg = (r0 + r1 + r2 + r3) * half(0.25);
+    half r_max = max(max(r0, r1), max(r2, r3));
+    half red_hit = lerp(r_avg, r_max, half(0.85));
+    c += half3(0.48, 0.008, 0.015) * (red_hit * (half)_TintColor.r);
+    // Alpha = 1.0 signals menu/ASCII mode to vita-bloom-down1.frag.cg.
     return half4(saturate(c), half(1.0));
 }

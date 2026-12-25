@@ -128,6 +128,28 @@ class VitaSuppressRestoreContractTests(unittest.TestCase):
         ascii_fn = _extract_method(compat_src, "internal static bool IsAsciiOverlayActive()")
         self.assertIn("CyberspaceFlowControl.IsInAsciiOverlay", ascii_fn)
         self.assertIn("s_LastAsciiOverlay", ascii_fn)
+        self.assertIn("s_TerminalBloomActiveCount > 0 && s_DirectBBHasAnyUI", ascii_fn)
+
+        menu_fn = _extract_method(compat_src, "public static bool IsMenuSceneName(string sceneName)")
+        self.assertIn('"SHMenu"', menu_fn)
+        self.assertIn('"_SEGWAYSTUB"', menu_fn)
+        self.assertIn('"PCFirst"', menu_fn)
+
+        cam_fx_fn = _extract_method(compat_src, "public static void OnCameraEffectSetActive(MonoBehaviour component, bool active)")
+        self.assertIn('"TerminalRedBloom"', cam_fx_fn)
+        self.assertIn('"TerminalBloom"', cam_fx_fn)
+        self.assertIn("s_TerminalBloomActiveCount", cam_fx_fn)
+
+        unload_fn = _extract_method(compat_src, "internal static void OnSceneUnloaded(Scene unloadedScene)")
+        self.assertIn("s_HotswitchBloomActiveCount = 0;", unload_fn)
+        self.assertIn("s_TerminalBloomActiveCount = 0;", unload_fn)
+
+        refresh_fn = _extract_method(compat_src, "static void RefreshSceneUICacheIfNeeded(int handle)")
+        self.assertIn("s_HotswitchBloomActiveCount = 0;", refresh_fn)
+        self.assertIn("s_TerminalBloomActiveCount = 0;", refresh_fn)
+
+        ready_fn = _extract_method(compat_src, "internal static bool IsDirectBBOverlayReadyForScene(")
+        self.assertIn("if (IsAsciiOverlayActive())", ready_fn)
 
         black_fn = _extract_method(compat_src, "internal static bool IsBlacknessCameraEnabled()")
         self.assertIn("BlacknessCamera", black_fn)
