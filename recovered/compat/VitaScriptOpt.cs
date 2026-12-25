@@ -2591,17 +2591,21 @@ namespace SHCompat
 
         static bool IsRagdollSettled(Rigidbody[] bodies)
         {
-            if (bodies == null)
-                return true;
+            if (bodies == null || bodies.Length == 0)
+                return false;
+            bool hasDynamic = false;
             for (int i = 0; i < bodies.Length; i++)
             {
                 Rigidbody rb = bodies[i];
-                if (rb == null || rb.isKinematic || rb.IsSleeping())
+                if (rb == null || rb.isKinematic)
+                    continue;
+                hasDynamic = true;
+                if (rb.IsSleeping())
                     continue;
                 if (rb.velocity.sqrMagnitude >= 0.09f)
                     return false;
             }
-            return true;
+            return hasDynamic;
         }
 
         static void PruneRagdollQueue(float now)

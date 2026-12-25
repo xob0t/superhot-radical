@@ -989,6 +989,10 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertNotIn("uAge", prune_debris_code)
 
         is_rag_settled = opt_src.split("static bool IsRagdollSettled(", 1)[1].split("\n        static void PruneRagdollQueue(", 1)[0]
+        self.assertIn("if (bodies == null || bodies.Length == 0)", is_rag_settled)
+        self.assertIn("bool hasDynamic = false;", is_rag_settled)
+        self.assertIn("hasDynamic = true;", is_rag_settled)
+        self.assertIn("return hasDynamic;", is_rag_settled)
         self.assertIn("rb.IsSleeping()", is_rag_settled)
         self.assertIn("rb.velocity.sqrMagnitude >= 0.09f", is_rag_settled)
 
