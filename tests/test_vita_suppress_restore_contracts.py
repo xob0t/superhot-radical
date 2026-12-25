@@ -124,11 +124,20 @@ class VitaSuppressRestoreContractTests(unittest.TestCase):
 
     def test_menu_and_ascii_overlay_enable_vita_bloom_menu_mode_and_respect_blackness_camera(self):
         compat_src = POSTFX_COMPAT.read_text(encoding="utf-8")
+        pass_src = POSTFX_PASS.read_text(encoding="utf-8")
 
         ascii_fn = _extract_method(compat_src, "internal static bool IsAsciiOverlayActive()")
         self.assertIn("CyberspaceFlowControl.IsInAsciiOverlay", ascii_fn)
         self.assertIn("s_LastAsciiOverlay", ascii_fn)
-        self.assertIn("s_TerminalBloomActiveCount > 0 && s_DirectBBHasAnyUI", ascii_fn)
+        self.assertIn("IsTerminalBloomActive() && s_DirectBBHasAnyUI && IsOpaqueTerminalBackground()", ascii_fn)
+        self.assertNotIn("s_TerminalBloomActiveCount", compat_src)
+        self.assertNotIn("s_HotswitchBloomActiveCount", compat_src)
+
+        opaque_fn = _extract_method(compat_src, "internal static bool IsOpaqueTerminalBackground()")
+        self.assertIn("s_PrimaryPreGuiFadeBehaviour != null", opaque_fn)
+        self.assertIn("s_PreGuiFadePower >= 0.95f", opaque_fn)
+        self.assertIn("gui.Background.isActiveAndEnabled", opaque_fn)
+        self.assertIn("gui.Background.color.a >= 0.95f", opaque_fn)
 
         menu_fn = _extract_method(compat_src, "public static bool IsMenuSceneName(string sceneName)")
         self.assertIn('"SHMenu"', menu_fn)
@@ -138,15 +147,24 @@ class VitaSuppressRestoreContractTests(unittest.TestCase):
         cam_fx_fn = _extract_method(compat_src, "public static void OnCameraEffectSetActive(MonoBehaviour component, bool active)")
         self.assertIn('"TerminalRedBloom"', cam_fx_fn)
         self.assertIn('"TerminalBloom"', cam_fx_fn)
-        self.assertIn("s_TerminalBloomActiveCount", cam_fx_fn)
+        self.assertIn("SetTrackedBloomActive(s_ActiveTerminalBlooms", cam_fx_fn)
+        self.assertIn("SetTrackedBloomActive(s_ActiveHotswitchBlooms", cam_fx_fn)
+
+        reset_fn = _extract_method(compat_src, "public static void OnCameraEffectsResetAll()")
+        self.assertIn("s_ActiveHotswitchBlooms.Clear();", reset_fn)
+        self.assertIn("s_ActiveTerminalBlooms.Clear();", reset_fn)
+
+        pass_bloom_fn = _extract_method(pass_src, "static int PatchCameraEffectsBloomTracking(")
+        self.assertIn('"ResetAll"', pass_bloom_fn)
+        self.assertIn('"OnCameraEffectsResetAll"', pass_bloom_fn)
 
         unload_fn = _extract_method(compat_src, "internal static void OnSceneUnloaded(Scene unloadedScene)")
-        self.assertIn("s_HotswitchBloomActiveCount = 0;", unload_fn)
-        self.assertIn("s_TerminalBloomActiveCount = 0;", unload_fn)
+        self.assertIn("s_ActiveHotswitchBlooms.Clear();", unload_fn)
+        self.assertIn("s_ActiveTerminalBlooms.Clear();", unload_fn)
 
         refresh_fn = _extract_method(compat_src, "static void RefreshSceneUICacheIfNeeded(int handle)")
-        self.assertIn("s_HotswitchBloomActiveCount = 0;", refresh_fn)
-        self.assertIn("s_TerminalBloomActiveCount = 0;", refresh_fn)
+        self.assertIn("s_ActiveHotswitchBlooms.Clear();", refresh_fn)
+        self.assertIn("s_ActiveTerminalBlooms.Clear();", refresh_fn)
 
         ready_fn = _extract_method(compat_src, "internal static bool IsDirectBBOverlayReadyForScene(")
         self.assertIn("if (IsAsciiOverlayActive())", ready_fn)
@@ -172,6 +190,41 @@ class VitaSuppressRestoreContractTests(unittest.TestCase):
         self.assertIn("Graphics.Blit(source, destination, m_CompositeMat, 9);", kawase_fn)
         self.assertIn("Graphics.Blit(source, destination, m_CompositeMat, 12);", kawase_fn)
         self.assertIn("m_BloomS", kawase_fn)
+
+    def test_vita_pixel_light_budget_and_blood_splat_caps(self):
+        postfx_src = POSTFX_COMPAT.read_text(encoding="utf-8")
+        opt_src = SCRIPTOPT_COMPAT.read_text(encoding="utf-8")
+
+        self.assertIn("static int s_MaxPixelLights = 1;", postfx_src)
+        shadow_cfg = _extract_method(postfx_src, "static void EnsureShadowConfigParsed()")
+        self.assertIn('"SUPERHOT_VITA_MAX_PIXEL_LIGHTS"', shadow_cfg)
+        self.assertIn('"SUPERHOT_VITA_PIXEL_LIGHTS"', shadow_cfg)
+
+        self.assertIn("static int s_MaxBurstParticles = 24;", opt_src)
+        self.assertIn("static int s_MaxActiveBloodSplats = 4;", opt_src)
+
+        cap_fn = _extract_method(opt_src, "public static void CapVitaBurstParticles(GameObject go)")
+        self.assertIn("DisableBurstPointLights(go);", cap_fn)
+        self.assertIn("IsBloodSplatObject(go)", cap_fn)
+        self.assertIn("TrackAndCapActiveBloodSplat(go);", cap_fn)
+        self.assertIn("s_ActiveBloodSplats.Clear();", cap_fn)
+
+        lights_fn = _extract_method(opt_src, "static void DisableBurstPointLights(GameObject go)")
+        self.assertIn("LightType.Point", lights_fn)
+        self.assertIn("l.enabled = false;", lights_fn)
+        self.assertIn("SimpleXulmAnimateLight", lights_fn)
+        self.assertIn("pc.OnLightAnimEnd();", lights_fn)
+
+        splat_fn = _extract_method(opt_src, "static void TrackAndCapActiveBloodSplat(GameObject go)")
+        self.assertIn("while (s_ActiveBloodSplats.Count >= cap)", splat_fn)
+        self.assertIn("ps.Stop(true);", splat_fn)
+        self.assertIn("ps.Clear(true);", splat_fn)
+        self.assertIn("pooler.PoolObject(oldest);", splat_fn)
+
+        unload_fn = _extract_method(opt_src, "static void OnSceneUnloaded(Scene unloadedScene)")
+        self.assertIn("s_ActiveBloodSplats.Clear();", unload_fn)
+        clear_fn = _extract_method(opt_src, "static void ClearInstanceIdScopedCaches()")
+        self.assertIn("s_ActiveBloodSplats.Clear();", clear_fn)
 
     def test_vita_static_batch_excludes_tunnel_and_dynamic_cutscene_scripts(self):
         src = STATIC_BATCH_COMPAT.read_text(encoding="utf-8")

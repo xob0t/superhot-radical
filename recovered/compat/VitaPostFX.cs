@@ -37,7 +37,8 @@
 //   - Tunes QualitySettings shadow budget on Vita (defaults: shadows disabled since rooms use baked
 //     lightmaps; set SUPERHOT_VITA_SHADOWS=1 to re-enable with 1 cascade / Medium resolution;
 //     overrides: SUPERHOT_VITA_SHADOWS, SUPERHOT_VITA_SHADOW_CASCADES,
-//     SUPERHOT_VITA_SHADOW_RESOLUTION, SUPERHOT_VITA_SHADOW_DISTANCE, SUPERHOT_VITA_PIXEL_LIGHTS).
+//     SUPERHOT_VITA_SHADOW_RESOLUTION, SUPERHOT_VITA_SHADOW_DISTANCE,
+//     SUPERHOT_VITA_MAX_PIXEL_LIGHTS / SUPERHOT_VITA_PIXEL_LIGHTS).
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -114,8 +115,8 @@ namespace SHCompat
         static bool s_BloomFusedOverlayActive;
         static bool s_DirectBBLogged;
         static bool s_BloomLogged;
-        static int s_HotswitchBloomActiveCount;
-        static int s_TerminalBloomActiveCount;
+        static readonly List<MonoBehaviour> s_ActiveHotswitchBlooms = new List<MonoBehaviour>(2);
+        static readonly List<MonoBehaviour> s_ActiveTerminalBlooms = new List<MonoBehaviour>(2);
         static Camera s_DirectBBCamera;
         static VitaDirectOverlay s_DirectBBOverlay;
         static bool s_DirectBBHasAnyUI;
@@ -163,7 +164,7 @@ namespace SHCompat
         static int s_ShadowCascades = 1;
         static ShadowResolution s_ShadowResolution = ShadowResolution.Medium;
         static float s_MaxShadowDistance = -1f;
-        static int s_MaxPixelLights = -1;
+        static int s_MaxPixelLights = 1;
         static bool s_ShadowConfigLogged;
 
         // On-demand ScreenCaptureToMonitorTexture ("MonitorCapture") state, scoped per scene.
@@ -334,15 +335,54 @@ namespace SHCompat
             return s_DirectBBActive || s_BloomFusedOverlayActive;
         }
 
+        static void SetTrackedBloomActive(List<MonoBehaviour> list, MonoBehaviour component, bool active)
+        {
+            if (component == null)
+                return;
+            bool found = false;
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                MonoBehaviour item = list[i];
+                if (item == null)
+                {
+                    list.RemoveAt(i);
+                    continue;
+                }
+                if (item == component)
+                {
+                    found = true;
+                    if (!active)
+                        list.RemoveAt(i);
+                }
+            }
+            if (active && !found)
+                list.Add(component);
+        }
+
+        static bool HasLiveTrackedBloom(List<MonoBehaviour> list)
+        {
+            bool anyLive = false;
+            for (int i = list.Count - 1; i >= 0; i--)
+            {
+                MonoBehaviour item = list[i];
+                if (item == null)
+                {
+                    list.RemoveAt(i);
+                    continue;
+                }
+                if (item.gameObject != null && item.gameObject.activeInHierarchy)
+                    anyLive = true;
+            }
+            return anyLive;
+        }
+
         public static void OnCameraEffectSetActive(MonoBehaviour component, bool active)
         {
             if (!Enabled() || component == null)
                 return;
             if (component is BloomHotswitch)
             {
-                s_HotswitchBloomActiveCount = active
-                    ? (s_HotswitchBloomActiveCount + 1)
-                    : Math.Max(0, s_HotswitchBloomActiveCount - 1);
+                SetTrackedBloomActive(s_ActiveHotswitchBlooms, component, active);
                 return;
             }
             Bloom bl = component as Bloom;
@@ -352,21 +392,25 @@ namespace SHCompat
                 if (bn.IndexOf("TerminalRedBloom", StringComparison.OrdinalIgnoreCase) >= 0 ||
                     bn.IndexOf("TerminalBloom", StringComparison.OrdinalIgnoreCase) >= 0)
                 {
-                    s_TerminalBloomActiveCount = active
-                        ? (s_TerminalBloomActiveCount + 1)
-                        : Math.Max(0, s_TerminalBloomActiveCount - 1);
+                    SetTrackedBloomActive(s_ActiveTerminalBlooms, bl, active);
                 }
             }
         }
 
+        public static void OnCameraEffectsResetAll()
+        {
+            s_ActiveHotswitchBlooms.Clear();
+            s_ActiveTerminalBlooms.Clear();
+        }
+
         internal static bool IsHotswitchBloomActive()
         {
-            return s_HotswitchBloomActiveCount > 0;
+            return HasLiveTrackedBloom(s_ActiveHotswitchBlooms);
         }
 
         internal static bool IsTerminalBloomActive()
         {
-            return s_TerminalBloomActiveCount > 0;
+            return HasLiveTrackedBloom(s_ActiveTerminalBlooms);
         }
 
         // --- Reversed-Z + DirectBB-aware _CustomProjectionMatrix (player hands & held weapons) ---
@@ -641,8 +685,8 @@ namespace SHCompat
             s_LastClearedSHGUI = null;
             s_DirectBBCamera = null;
             s_DirectBBOverlay = null;
-            s_HotswitchBloomActiveCount = 0;
-            s_TerminalBloomActiveCount = 0;
+            s_ActiveHotswitchBlooms.Clear();
+            s_ActiveTerminalBlooms.Clear();
             s_PrimaryVignetteBehaviour = null;
             s_PrimarySubtitleBehaviour = null;
             s_PrimaryGradCCBehaviour = null;
@@ -2521,11 +2565,33 @@ namespace SHCompat
             return s_CachedSceneIsMenu;
         }
 
+        internal static bool IsOpaqueTerminalBackground()
+        {
+            // 1. PreGuiFade (NaiwnyFadePrzedGui) is opaque black, blacking out the 3D scene
+            //    (e.g. SegwayIn during scene19 "YOU DON'T BELONG HERE", scene16 "THE TUTORIAL",
+            //    scene23 "WE WARNED YOU", LaunchApp, TextSegwayInternal, CyberIntro).
+            if (s_PrimaryPreGuiFadeBehaviour != null &&
+                s_PreGuiFadePower >= 0.95f &&
+                s_PreGuiFadeColor.r <= 0.05f &&
+                s_PreGuiFadeColor.g <= 0.05f &&
+                s_PreGuiFadeColor.b <= 0.05f)
+                return true;
+
+            // 2. SHGUI.Background Image is active, enabled, and opaque.
+            SHGUI gui = SHGUI.current;
+            if (gui != null && gui.Background != null &&
+                gui.Background.isActiveAndEnabled &&
+                gui.Background.color.a >= 0.95f)
+                return true;
+
+            return false;
+        }
+
         internal static bool IsAsciiOverlayActive()
         {
             return CyberspaceFlowControl.IsInAsciiOverlay ||
                    s_LastAsciiOverlay ||
-                   (s_TerminalBloomActiveCount > 0 && s_DirectBBHasAnyUI);
+                   (IsTerminalBloomActive() && s_DirectBBHasAnyUI && IsOpaqueTerminalBackground());
         }
 
         internal static bool IsBlacknessCameraEnabled()
@@ -2996,8 +3062,8 @@ namespace SHCompat
             s_DirectBBActive = false;
             s_BloomActive = false;
             s_BloomFusedOverlayActive = false;
-            s_HotswitchBloomActiveCount = 0;
-            s_TerminalBloomActiveCount = 0;
+            s_ActiveHotswitchBlooms.Clear();
+            s_ActiveTerminalBlooms.Clear();
             s_DirectBBCamera = null;
             s_DirectBBOverlay = null;
             s_DirectBBHasAnyUI = false;
@@ -3274,7 +3340,15 @@ namespace SHCompat
             }
 
             s_MaxShadowDistance = VitaEnv.GetFloat("SUPERHOT_VITA_SHADOW_DISTANCE", s_MaxShadowDistance, 0f, float.MaxValue);
-            s_MaxPixelLights = VitaEnv.GetIntIfAtLeast("SUPERHOT_VITA_PIXEL_LIGHTS", s_MaxPixelLights, 0);
+            int maxLights;
+            if (VitaEnv.TryGetInt("SUPERHOT_VITA_MAX_PIXEL_LIGHTS", out maxLights) ||
+                VitaEnv.TryGetInt("SUPERHOT_VITA_PIXEL_LIGHTS", out maxLights))
+            {
+                if (maxLights >= 0)
+                    s_MaxPixelLights = maxLights;
+                else if (maxLights == -1)
+                    s_MaxPixelLights = -1;
+            }
         }
 
         public static bool ShadowsEnabled()
@@ -4765,7 +4839,7 @@ namespace SHCompat
                 intensity += m_PunchBloom.bloomIntensity * 0.75f;
             if (m_HotswitchBloom != null && VitaPostFX.IsHotswitchBloomActive())
                 intensity += m_HotswitchBloom.bloomIntensity * Mathf.Clamp01(m_HotswitchBloom.power) * 0.65f;
-            if (VitaPostFX.HasAnyUIForDirectBB())
+            if (VitaPostFX.HasAnyUIForDirectBB() && VitaPostFX.IsTerminalBloomActive())
             {
                 if (m_TerminalBloom != null && m_TerminalBloom.bloomIntensity > 0.001f)
                     intensity += m_TerminalBloom.bloomIntensity * 0.50f;

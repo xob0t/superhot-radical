@@ -74,6 +74,9 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("BloomEnabled", compat_src)
         self.assertIn("IsBloomActive", compat_src)
         self.assertIn("OnCameraEffectSetActive", compat_src)
+        self.assertIn("OnCameraEffectsResetAll", compat_src)
+        self.assertIn("IsOpaqueTerminalBackground", compat_src)
+        self.assertIn("s_MaxPixelLights = 1;", compat_src)
         self.assertIn("ForceClearKaszeta", compat_src)
         self.assertIn("CheckStuckKaszetaFailsafe", compat_src)
         self.assertIn("cleared stuck CRT kaszeta bezel in", compat_src)
@@ -157,6 +160,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("OnAsciiMaterialInit", pass_src)
         self.assertIn("PatchCameraEffectsBloomTracking", pass_src)
         self.assertIn("OnCameraEffectSetActive", pass_src)
+        self.assertIn("OnCameraEffectsResetAll", pass_src)
         self.assertIn("PatchStandarizedFadeInKaszeta", pass_src)
         self.assertIn("<StandarizedFadeIn>b__37_1", pass_src)
         self.assertIn("ForceClearKaszeta", pass_src)
@@ -239,7 +243,10 @@ class VitaPackAndPassTests(unittest.TestCase):
             "zMin = -0.32f",
             "zMax = 1.48f",
             "0.013f",
-            "s_MaxBurstParticles = 48;",
+            "s_MaxBurstParticles = 24;",
+            "s_MaxActiveBloodSplats = 4;",
+            "DisableBurstPointLights",
+            "TrackAndCapActiveBloodSplat",
             "SUPERHOT_VITA_CONTACT_SHADOWS",
             "SUPERHOT_VITA_ANIM_CULL",
             "SUPERHOT_VITA_ANIM_LOD",
