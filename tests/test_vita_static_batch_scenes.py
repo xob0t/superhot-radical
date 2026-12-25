@@ -31,17 +31,11 @@ except ImportError:
 # - HideInDisconnect: explicitly preserved on the combined batch GameObject.
 # - ObjectRotator / ObjectSinner: explicitly classified by VitaStaticBatch
 #   (HideInDisconnectRotator, RotatorSwarm, MicroSinner, SinnerUnderRotator, SinnerSwarm).
-# - DestroyRenderer, PejAiSpawnerPoint, RandomStartPoints, PejAiSpawner, EndlessWaveManager:
-#   editor-only spawn-marker gizmos whose Renderers/GameObjects are destroyed or disabled
-#   in Awake()/Start() before VitaStaticBatch runs in LateUpdate().
+# - EndlessWaveManager: wave spawner controller on root container GOs in endless scenes.
 VERIFIED_BENIGN_BATCH_SCRIPTS = frozenset({
     "HideInDisconnect",
     "ObjectRotator",
     "ObjectSinner",
-    "DestroyRenderer",
-    "PejAiSpawnerPoint",
-    "RandomStartPoints",
-    "PejAiSpawner",
     "EndlessWaveManager",
 })
 
@@ -51,6 +45,17 @@ REQUIRED_DYNAMIC_EXCLUSIONS = (
     "SpawnerDoorController",
     "SculptureDisappearEffect",
     "SetObjectPosition",
+    "DeactivateInGame",
+    "DeactivateInEditor",
+    "ActiveInDebugOnly",
+    "DestroyRenderer",
+    "PejAiSpawnerPoint",
+    "RandomStartPoints",
+    "PejAiSpawner",
+    "EmissionOverrider",
+    "FogOverrider",
+    "PlatformEnableDisable",
+    "Wire",
 )
 
 COLLIDER_TYPES = frozenset({
@@ -228,6 +233,7 @@ def simulate_vita_static_batch_scenes(data: Path, cfg: dict) -> dict:
     scenes = [Path(s).stem for s in bs["scenes"]]
 
     batched_scenes: dict[str, int] = {}
+    batched_mr_pids: dict[str, set[int]] = {}
     script_hits: dict[str, Counter] = defaultdict(Counter)
 
     for idx, sname in enumerate(scenes):
@@ -427,6 +433,7 @@ def simulate_vita_static_batch_scenes(data: Path, cfg: dict) -> dict:
 
         scene_label = f"{lvl}:{sname}"
         batched_scenes[scene_label] = len(alive)
+        batched_mr_pids[lvl] = set(alive)
         for c in candidates:
             if c[0] in alive:
                 for mb in c[6]:
@@ -435,6 +442,7 @@ def simulate_vita_static_batch_scenes(data: Path, cfg: dict) -> dict:
     return {
         "scene_count": len(scenes),
         "batched_scenes": batched_scenes,
+        "batched_mr_pids": batched_mr_pids,
         "script_hits": script_hits,
     }
 
@@ -442,7 +450,7 @@ def simulate_vita_static_batch_scenes(data: Path, cfg: dict) -> dict:
 class VitaStaticBatchSceneAuditTests(unittest.TestCase):
     def test_parsed_exclusions_include_dynamic_cutscene_and_tunnel_scripts(self):
         cfg = parse_vita_static_batch_config()
-        self.assertGreaterEqual(len(cfg["excluded"]), 53)
+        self.assertGreaterEqual(len(cfg["excluded"]), 64)
         self.assertEqual(cfg["min_renderers"], 16)
         self.assertEqual(cfg["max_chunk_vertices"], 60000)
         for script_name in REQUIRED_DYNAMIC_EXCLUSIONS:
@@ -451,6 +459,36 @@ class VitaStaticBatchSceneAuditTests(unittest.TestCase):
                 cfg["excluded"],
                 f"VitaStaticBatch.s_ExcludedTypeNames must exclude {script_name}",
             )
+
+    def test_build_time_and_runtime_exclusion_lists_stay_in_sync(self):
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "superhot_consolidate_sync_check",
+            REPO / "tools" / "consolidate_vita_static_batches.py",
+        )
+        consol = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(consol)
+
+        cfg = parse_vita_static_batch_config()
+        runtime_excluded = cfg["excluded"]
+        build_excluded = consol.EXCLUDED_COMPONENTS
+
+        # Build-time consolidator must be a strict superset of runtime exclusions,
+        # differing ONLY by HideInDisconnect (which VitaStaticBatch handles via
+        # dedicated HideInDisconnect runtime batches).
+        self.assertEqual(
+            runtime_excluded - build_excluded,
+            set(),
+            f"Runtime VitaStaticBatch exclusions missing from consolidate_vita_static_batches.py: "
+            f"{sorted(runtime_excluded - build_excluded)}",
+        )
+        self.assertEqual(
+            build_excluded - runtime_excluded,
+            {"HideInDisconnect"},
+            f"Build-time exclusions missing from VitaStaticBatch.cs (only HideInDisconnect may differ): "
+            f"{sorted(build_excluded - runtime_excluded)}",
+        )
 
     def test_all_39_scenes_batch_only_verified_benign_scripts(self):
         if UnityPy is None:
@@ -466,6 +504,13 @@ class VitaStaticBatchSceneAuditTests(unittest.TestCase):
         self.assertGreaterEqual(len(result["batched_scenes"]), 10)
         # TrainFight's 22 moving TunnelPart props must not be absorbed into static batches.
         self.assertNotIn("level29:TrainFight", result["batched_scenes"])
+        # level30 PiramidaFogOverrider readable Wire 1* MRs must stay excluded from runtime batching.
+        level30_batched = result["batched_mr_pids"].get("level30", set())
+        self.assertTrue(
+            {3798, 4618, 4680, 4697}.isdisjoint(level30_batched),
+            f"level30 PiramidaFogOverrider wires were batched at runtime: "
+            f"{sorted({3798, 4618, 4680, 4697} & level30_batched)}",
+        )
 
         unexpected = {
             script: dict(scenes)

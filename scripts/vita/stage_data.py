@@ -51,6 +51,7 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tools"))
+import consolidate_vita_static_batches  # noqa: E402
 import port  # noqa: E402
 import stream_audio  # noqa: E402
 
@@ -492,11 +493,22 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
             sys.exit(f"staging.json decimated entry {name} has invalid base {base!r}: run decimate_vita_meshes.py")
 
     # Apply static-batch consolidated level overlays (on original, compacted, or decimated bases).
+    consolidated_entries = staging.get("consolidated", ())
+    if consolidated_entries:
+        want_rules_sha = consolidate_vita_static_batches.CONSOLIDATION_RULES_DIGEST
+        con_meta = staging.get("static_batch_consolidate")
+        if not isinstance(con_meta, dict) or con_meta.get("rules_sha256") != want_rules_sha:
+            sys.exit(
+                "staging.json consolidated levels are stale or missing static_batch_consolidate.rules_sha256: "
+                "run tools/consolidate_vita_static_batches.py"
+            )
     consolidated_seen = set()
-    for entry in staging.get("consolidated", ()):
+    for entry in consolidated_entries:
         name = entry.get("name")
         if not _plain_name(name):
             sys.exit(f"staging.json consolidated has an invalid file name: {name!r}")
+        if entry.get("rules_sha256") != consolidate_vita_static_batches.CONSOLIDATION_RULES_DIGEST:
+            sys.exit(f"{name}: consolidated entry rules_sha256 is stale: run tools/consolidate_vita_static_batches.py")
         key = name.lower()
         if key in consolidated_seen:
             sys.exit(f"{name}: listed more than once in staging.json consolidated: run consolidate_vita_static_batches.py")
@@ -933,6 +945,11 @@ def main(argv=None):
                 notes.append(
                     f"decimated {info['decimated_files']} mesh file(s) "
                     f"({info['decimated_tris_before']:,} -> {info['decimated_tris_after']:,} tris)"
+                )
+            if info["consolidated_files"]:
+                notes.append(
+                    f"consolidated {info['consolidated_files']} level(s) "
+                    f"(-{info['consolidated_draws_saved']:,} draws)"
                 )
             notes.append(f"added {info['pack']/2**20:.1f} MiB pack ({info['textures']} textures)")
             print(f"slim data: {info['before']/2**20:.1f} -> {info['after']/2**20:.1f} MiB "

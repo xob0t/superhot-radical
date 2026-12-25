@@ -65,13 +65,18 @@ sys.path.insert(0, str(HERE))
 import port  # noqa: E402
 
 ALIGN_FLAG = 0x4000
+CONSOLIDATION_VERSION = 2
 
 # Components on a GameObject or ANY Transform ancestor that disqualify a
 # static-batched MeshRenderer from consolidation. Note: `Animator` is checked
 # specially and only disqualifies when `m_Controller` is non-null (FBX imports
 # attach controller-less Animators to static props in DesperadosBar, etc.).
+# Keep in sync with `recovered/compat/VitaStaticBatch.cs` (`s_ExcludedTypeNames`),
+# which mirrors every runtime-relevant exclusion except `HideInDisconnect`
+# (handled via dedicated HideInDisconnect batches at runtime).
 EXCLUDED_COMPONENTS = frozenset({
     "Rigidbody",
+    "Camera",
     "Animation",
     "CharacterController",
     "ConfigurableJoint",
@@ -119,6 +124,33 @@ EXCLUDED_COMPONENTS = frozenset({
     "HideInDisconnect",
     "HideInPhotoMode",
     "GlassBreaker",
+    "TunnelPart",
+    "TunnelCreator",
+    "SpawnerDoorController",
+    "SculptureDisappearEffect",
+    "SetObjectPosition",
+    "DeactivateInGame",
+    "DeactivateInEditor",
+    "ActiveInDebugOnly",
+    "DestroyRenderer",
+    "PejAiSpawnerPoint",
+    "RandomStartPoints",
+    "PejAiSpawner",
+    "EmissionOverrider",
+    "FogOverrider",
+    "PlatformEnableDisable",
+    "Wire",
+})
+
+# Cross-object visibility-toggle MonoBehaviours that toggle a remote serialized
+# target GameObject (and its entire subtree) via SetActive() at runtime without
+# living in that target's ancestor chain. Any local GameObject/Transform PPtr in
+# their serialized fields disqualifies that target GameObject and all of its
+# descendants from consolidation.
+CROSS_OBJECT_VISIBILITY_SCRIPTS = frozenset({
+    "DeactivateTargetOnPlayerEnter",
+    "SwitchActivityTrigger",
+    "acrivateOnTrigger",
 })
 
 # Only consolidate opaque world shaders (exact prefix/name whitelist + strict
@@ -165,6 +197,51 @@ def is_opaque_world_shader(shader_name: str) -> bool:
         if bad in shader_name:
             return False
     return any(shader_name.startswith(pref) for pref in ALLOWED_OPAQUE_SHADER_PREFIXES)
+
+
+def consolidation_rules_digest() -> str:
+    """Stable SHA-256 of exclusion & shader rules so stale consolidated outputs invalidate."""
+    payload = {
+        "version": CONSOLIDATION_VERSION,
+        "excluded_components": sorted(EXCLUDED_COMPONENTS),
+        "cross_object_visibility_scripts": sorted(CROSS_OBJECT_VISIBILITY_SCRIPTS),
+        "allowed_opaque_shader_prefixes": list(ALLOWED_OPAQUE_SHADER_PREFIXES),
+        "forbidden_shader_substrings": list(FORBIDDEN_SHADER_SUBSTRINGS),
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+CONSOLIDATION_RULES_DIGEST = consolidation_rules_digest()
+
+
+def extract_local_target_go_ids(raw: bytes, go_ids: set[int], tf_to_go: dict[int, int]) -> set[int]:
+    """Scan a serialized MonoBehaviour payload for local GameObject/Transform PPtr targets.
+
+    Unity's little-endian MonoBehaviour header is:
+      0..11:  PPtr<GameObject> m_GameObject (i32 fileID, i64 pathID)
+      12..15: u8 m_Enabled + 3-byte alignment padding
+      16..27: PPtr<MonoScript> m_Script (i32 fileID, i64 pathID)
+      28..31: i32 m_Name length, followed by m_Name bytes aligned to 4 bytes
+      body..: script-specific serialized fields (all PPtrs are 4-byte aligned).
+    """
+    if len(raw) < 32:
+        return set()
+    name_len = struct.unpack_from("<i", raw, 28)[0]
+    if name_len < 0:
+        return set()
+    body_off = 32 + _align4(name_len)
+    if body_off > len(raw) - 12:
+        return set()
+    targets: set[int] = set()
+    for off in range(body_off, len(raw) - 11, 4):
+        fid, pid = struct.unpack_from("<iq", raw, off)
+        if fid == 0 and pid != 0:
+            if pid in go_ids:
+                targets.add(pid)
+            elif pid in tf_to_go:
+                targets.add(tf_to_go[pid])
+    return targets
 
 
 def _align4(pos: int) -> int:
@@ -374,19 +451,12 @@ def union_aabb(aabbs: list[tuple[float, float, float, float, float, float]]) -> 
     )
 
 
-def consolidate_level_bytes(
+def plan_level_consolidation(
     src_bytes: bytes,
     data_dir: Path,
     level_name: str,
-    *,
-    min_saved_draws: int = 1,
-) -> tuple[bytes, dict]:
-    """Consolidate Unity static-batched Combined Meshes in-place within one level file.
-
-    Returns `(patched_bytes, summary)`. If fewer than `min_saved_draws` draws
-    would be saved, returns `(src_bytes, summary)` unchanged.
-    """
-    import numpy as np
+) -> dict:
+    """Analyze one level file and return its static-batch consolidation plan."""
     import UnityPy
 
     env = UnityPy.load(io.BytesIO(src_bytes))
@@ -418,6 +488,7 @@ def consolidate_level_bytes(
     meshes = {}  # mesh_pid -> (obj_reader, parsed_dict)
     collider_meshes = set()
     comps_by_go = collections.defaultdict(set)
+    cross_obj_mbs: list[tuple[str, bytes]] = []
     scripts_cache = {}
     mat_shader_cache = {}
 
@@ -461,12 +532,27 @@ def consolidate_level_bytes(
                 cname = scripts_cache[skey]
                 if cname in EXCLUDED_COMPONENTS:
                     comps_by_go[go_id].add(cname)
+                if cname in CROSS_OBJECT_VISIBILITY_SCRIPTS:
+                    cross_obj_mbs.append((cname, r.get_raw_data()))
 
     parent_go = {}
+    tf_to_go = {}
     for tid, t in tfs.items():
+        gpid = t["m_GameObject"]["m_PathID"]
+        tf_to_go[tid] = gpid
         fp = (t.get("m_Father") or {}).get("m_PathID", 0)
         if fp and fp in tfs:
-            parent_go[t["m_GameObject"]["m_PathID"]] = tfs[fp]["m_GameObject"]["m_PathID"]
+            parent_go[gpid] = tfs[fp]["m_GameObject"]["m_PathID"]
+
+    # Exclude GameObjects (and their descendants via has_excluded_in_chain) targeted
+    # by cross-object visibility-toggle scripts (e.g. DeactivateTargetOnPlayerEnter).
+    cross_object_targets: dict[int, set[str]] = collections.defaultdict(set)
+    if cross_obj_mbs:
+        go_id_set = set(objs.keys())
+        for cname, raw in cross_obj_mbs:
+            for target_go_id in extract_local_target_go_ids(raw, go_id_set, tf_to_go):
+                comps_by_go[target_go_id].add(f"TargetOf:{cname}")
+                cross_object_targets[target_go_id].add(cname)
 
     def is_active_in_hierarchy(go_id: int) -> bool:
         cur = go_id
@@ -582,19 +668,7 @@ def consolidate_level_bytes(
 
     # Keep only groups with >= 2 submeshes; pick 1 keeper slot per group.
     merge_groups = {gk: items for gk, items in groups.items() if len(items) >= 2}
-    if not merge_groups:
-        return src_bytes, {
-            "level": level_name,
-            "meshes_patched": 0,
-            "renderers_disabled": 0,
-            "submeshes_before": 0,
-            "submeshes_after": 0,
-            "draws_saved": 0,
-        }
 
-    # Sort deterministic order: process single-submesh groups first so keeper
-    # choices are deterministic and prefer reusing already-chosen multi-submesh
-    # keepers when a group has no single-submesh MRs.
     keeper_mrs = set()
     keeper_slot_for_group = {}  # gkey -> (rep_mr_pid, rep_slot, rep_sub_idx)
     absorbed_subs_by_mesh = collections.defaultdict(set)  # mesh_pid -> set[sub_idx]
@@ -645,6 +719,56 @@ def consolidate_level_bytes(
                 break
         if all_absorbed:
             mrs_to_disable.append(mr_pid)
+
+    return {
+        "objs": objs,
+        "parent_go": parent_go,
+        "mrs": mrs,
+        "meshes": meshes,
+        "comps_by_go": comps_by_go,
+        "cross_object_targets": cross_object_targets,
+        "merge_groups": merge_groups,
+        "keeper_mrs": keeper_mrs,
+        "keeper_slot_for_group": keeper_slot_for_group,
+        "absorbed_subs_by_mesh": absorbed_subs_by_mesh,
+        "keeper_subs_by_mesh": keeper_subs_by_mesh,
+        "touched_mrs": touched_mrs,
+        "mrs_to_disable": mrs_to_disable,
+    }
+
+
+def consolidate_level_bytes(
+    src_bytes: bytes,
+    data_dir: Path,
+    level_name: str,
+    *,
+    min_saved_draws: int = 1,
+) -> tuple[bytes, dict]:
+    """Consolidate Unity static-batched Combined Meshes in-place within one level file.
+
+    Returns `(patched_bytes, summary)`. If fewer than `min_saved_draws` draws
+    would be saved, returns `(src_bytes, summary)` unchanged.
+    """
+    import numpy as np
+    import UnityPy
+
+    plan = plan_level_consolidation(src_bytes, data_dir, level_name)
+    merge_groups = plan["merge_groups"]
+    if not merge_groups:
+        return src_bytes, {
+            "level": level_name,
+            "meshes_patched": 0,
+            "renderers_disabled": 0,
+            "submeshes_before": 0,
+            "submeshes_after": 0,
+            "draws_saved": 0,
+        }
+
+    mrs = plan["mrs"]
+    meshes = plan["meshes"]
+    keeper_subs_by_mesh = plan["keeper_subs_by_mesh"]
+    absorbed_subs_by_mesh = plan["absorbed_subs_by_mesh"]
+    mrs_to_disable = plan["mrs_to_disable"]
 
     submeshes_before = sum(len(items) for items in merge_groups.values())
     submeshes_after = len(merge_groups)
@@ -948,10 +1072,12 @@ def run_consolidation(
         src_bytes = src_path.read_bytes()
         patched, summary = consolidate_level_bytes(src_bytes, data_dir, lv)
         summaries.append(summary)
+        dst = dest_dir / lv
         if summary["draws_saved"] <= 0:
+            if dst.is_file():
+                dst.unlink()
             continue
 
-        dst = dest_dir / lv
         dst.write_bytes(patched)
         if pack_dir is not None:
             rec = staging["files"][key]
@@ -963,6 +1089,7 @@ def run_consolidation(
                 "base_sha256": extra_meta.get("base_sha256", rec["sha256"]),
                 "consolidated_size": len(patched),
                 "consolidated_sha256": hashlib.sha256(patched).hexdigest(),
+                "rules_sha256": CONSOLIDATION_RULES_DIGEST,
                 "meshes_patched": summary["meshes_patched"],
                 "renderers_disabled": summary["renderers_disabled"],
                 "submeshes_before": summary["submeshes_before"],
@@ -975,17 +1102,30 @@ def run_consolidation(
                 entry["audio_overlay_sha256"] = extra_meta["audio_overlay_sha256"]
             consolidated_entries.append(entry)
 
+    tot_saved = sum(s["draws_saved"] for s in summaries)
+    tot_disabled = sum(s["renderers_disabled"] for s in summaries)
+    tot_patched = sum(1 for s in summaries if s["draws_saved"] > 0)
+
     if pack_dir is not None and staging is not None:
+        if not levels:
+            written_names = {e["name"] for e in consolidated_entries}
+            for stale in dest_dir.iterdir():
+                if stale.is_file() and stale.name.startswith("level") and stale.name not in written_names:
+                    stale.unlink()
         staging["consolidated"] = consolidated_entries
+        staging["static_batch_consolidate"] = {
+            "version": CONSOLIDATION_VERSION,
+            "rules_sha256": CONSOLIDATION_RULES_DIGEST,
+            "levels_patched": tot_patched,
+            "renderers_disabled": tot_disabled,
+            "draws_saved": tot_saved,
+        }
         staging_path = pack_dir / "staging.json"
         tmp = staging_path.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(staging, indent=2) + "\n", encoding="utf-8")
         os.replace(tmp, staging_path)
 
     elapsed = time.monotonic() - t0
-    tot_saved = sum(s["draws_saved"] for s in summaries)
-    tot_disabled = sum(s["renderers_disabled"] for s in summaries)
-    tot_patched = sum(1 for s in summaries if s["draws_saved"] > 0)
     print(
         f"consolidate_vita_static_batches: patched {tot_patched}/{len(summaries)} levels, "
         f"disabled {tot_disabled} redundant MeshRenderers, saved {tot_saved} submesh draws in {elapsed:.1f}s"

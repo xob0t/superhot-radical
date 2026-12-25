@@ -101,6 +101,17 @@ namespace SHCompat
             "SpawnerDoorController",
             "SculptureDisappearEffect",
             "SetObjectPosition",
+            "DeactivateInGame",
+            "DeactivateInEditor",
+            "ActiveInDebugOnly",
+            "DestroyRenderer",
+            "PejAiSpawnerPoint",
+            "RandomStartPoints",
+            "PejAiSpawner",
+            "EmissionOverrider",
+            "FogOverrider",
+            "PlatformEnableDisable",
+            "Wire",
         };
 
         static readonly string[] s_AllowedOpaqueShaderPrefixes =
@@ -696,6 +707,7 @@ namespace SHCompat
             var meshNormCache = new Dictionary<int, Vector3[]>();
             var meshUvCache = new Dictionary<int, Vector2[]>();
             var meshUv2Cache = new Dictionary<int, Vector2[]>();
+            var meshColor32Cache = new Dictionary<int, Color32[]>();
             int[] vertRemap = null;
             int[] vertOrder = null;
 
@@ -726,6 +738,7 @@ namespace SHCompat
                     var outNorms = new List<Vector3>();
                     var outUvs = new List<Vector2>();
                     var outUv2s = new List<Vector2>();
+                    List<Color32> outColors32 = null;
                     var outTris = new List<int>();
                     bool anyNorms = false;
                     bool anyUvs = false;
@@ -745,6 +758,7 @@ namespace SHCompat
                             meshNormCache[mid] = m.normals;
                             meshUvCache[mid] = m.uv;
                             meshUv2Cache[mid] = m.uv2;
+                            meshColor32Cache[mid] = m.colors32;
                         }
                         if (srcV == null || srcV.Length == 0)
                         {
@@ -793,6 +807,7 @@ namespace SHCompat
                         Vector3[] srcN = meshNormCache[mid];
                         Vector2[] srcUv = meshUvCache[mid];
                         Vector2[] srcUv2 = meshUv2Cache[mid];
+                        Color32[] srcCol = meshColor32Cache[mid];
 
                         Matrix4x4 l2w = hasAttachParent ? (parentW2L * item.LocalToWorld) : item.LocalToWorld;
                         Matrix4x4 normMat = l2w.inverse.transpose;
@@ -806,9 +821,17 @@ namespace SHCompat
                         bool hasN = srcN != null && srcN.Length == nv;
                         bool hasUv = srcUv != null && srcUv.Length == nv;
                         bool hasUv2 = srcUv2 != null && srcUv2.Length == nv;
+                        bool hasCol = srcCol != null && srcCol.Length == nv;
                         if (hasN) anyNorms = true;
                         if (hasUv) anyUvs = true;
                         if (hasUv2 || key.LightmapIndex >= 0) anyUv2s = true;
+                        if (hasCol && outColors32 == null)
+                        {
+                            outColors32 = new List<Color32>(baseVert + usedVerts);
+                            Color32 white = new Color32(255, 255, 255, 255);
+                            for (int p = 0; p < baseVert; p++)
+                                outColors32.Add(white);
+                        }
 
                         Vector4 st = item.LightmapST;
                         if (compactVerts)
@@ -839,6 +862,8 @@ namespace SHCompat
                                     outUv2s.Add(new Vector2(srcUv[v].x * st.x + st.z, srcUv[v].y * st.y + st.w));
                                 else
                                     outUv2s.Add(Vector2.zero);
+                                if (outColors32 != null)
+                                    outColors32.Add(hasCol ? srcCol[v] : new Color32(255, 255, 255, 255));
                             }
 
                             for (int t = 0; t + 2 < nt; t += 3)
@@ -886,6 +911,8 @@ namespace SHCompat
                                     outUv2s.Add(new Vector2(srcUv[v].x * st.x + st.z, srcUv[v].y * st.y + st.w));
                                 else
                                     outUv2s.Add(Vector2.zero);
+                                if (outColors32 != null)
+                                    outColors32.Add(hasCol ? srcCol[v] : new Color32(255, 255, 255, 255));
                             }
 
                             for (int t = 0; t + 2 < nt; t += 3)
@@ -927,6 +954,8 @@ namespace SHCompat
                         combined.uv = outUvs.ToArray();
                     if (anyUv2s)
                         combined.uv2 = outUv2s.ToArray();
+                    if (outColors32 != null)
+                        combined.colors32 = outColors32.ToArray();
                     combined.triangles = outTris.ToArray();
                     combined.RecalculateBounds();
                     combined.UploadMeshData(true);
