@@ -127,6 +127,7 @@ static class VitaScriptOpt
             sites += PatchWave6CombatSpikes(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchWave7AudioAndShatter(module, coreRef, scriptOptType, VitaIl.CompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
             sites += PatchWave8WeaponFold(module, coreRef, scriptOptType, changed, log, errors);
+            sites += PatchWave9CallbackStorms(module, coreRef, scriptOptType, changed, log, errors);
             sites += PatchGameplayNreGuards(module, coreRef, scriptOptType, changed, log, errors);
             sites += StripEmptyPhysicsCallbacks(module, log);
         }
@@ -3378,28 +3379,49 @@ static class VitaScriptOpt
             log.Add("VitaScriptOpt: added Vita offscreen/distance cull to PejAiLookAtController.UpdateIK()");
         }
 
-        // 14f. SHReplays.SHTimeline.RecordFrame(PiotrThis): fast single-read transform recording path.
+        // 14f. SHReplays.SHTimeline.RecordFrame(PiotrThis) & RecordLastFrame(PiotrThis):
+        //      fast single-read transform recording path + stale prevTime monotonic guard.
         TypeDefinition shTimeline = module.GetType("SHReplays.SHTimeline");
         MethodDefinition tlRecord = VitaIl.Method(shTimeline, "RecordFrame", 1);
+        MethodDefinition tlRecordLast = VitaIl.Method(shTimeline, "RecordLastFrame", 1);
         FieldDefinition fPrevTime = VitaIl.Field(shTimeline, "prevTime");
-        if (tlRecord == null || fPrevTime == null)
+        if (tlRecord == null || tlRecordLast == null || fPrevTime == null)
         {
-            errors.Add("VitaScriptOpt: missing SHReplays.SHTimeline.RecordFrame(PiotrThis) or prevTime");
+            errors.Add("VitaScriptOpt: missing SHReplays.SHTimeline.RecordFrame/RecordLastFrame(PiotrThis) or prevTime");
         }
-        else if (!VitaIl.HasCallTo(tlRecord, ScriptOptCompatType, "TryFastRecordTransformTimeline"))
+        else
         {
-            var fastRecRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "TryFastRecordTransformTimeline", shTimeline, tlRecord.Parameters[0].ParameterType, new ByReferenceType(module.TypeSystem.Single));
+            var clampPrevRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "ClampStaleTimelinePrevTime", shTimeline, new ByReferenceType(module.TypeSystem.Single));
+            if (!VitaIl.HasCallTo(tlRecord, ScriptOptCompatType, "TryFastRecordTransformTimeline"))
+            {
+                var fastRecRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "TryFastRecordTransformTimeline", shTimeline, tlRecord.Parameters[0].ParameterType, new ByReferenceType(module.TypeSystem.Single));
 
-            Repairs.Cleanup.LongBranches(tlRecord.Body);
-            ILProcessor il = tlRecord.Body.GetILProcessor();
-            Instruction first = tlRecord.Body.Instructions[0];
-            VitaIl.EmitBefore(il, first,
-                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_0),
-                il.Create(OpCodes.Ldflda, fPrevTime), il.Create(OpCodes.Call, fastRecRef),
-                il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
-            changed.Add(tlRecord);
-            sites++;
-            log.Add("VitaScriptOpt: added single-read transform fast path to SHReplays.SHTimeline.RecordFrame()");
+                Repairs.Cleanup.LongBranches(tlRecord.Body);
+                ILProcessor il = tlRecord.Body.GetILProcessor();
+                Instruction first = tlRecord.Body.Instructions[0];
+                Instruction fallback = il.Create(OpCodes.Ldarg_0);
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldflda, fPrevTime), il.Create(OpCodes.Call, fastRecRef),
+                    il.Create(OpCodes.Brfalse, fallback), il.Create(OpCodes.Ret),
+                    fallback, il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fPrevTime),
+                    il.Create(OpCodes.Call, clampPrevRef));
+                changed.Add(tlRecord);
+                sites++;
+                log.Add("VitaScriptOpt: added single-read transform fast path to SHReplays.SHTimeline.RecordFrame()");
+            }
+            if (!VitaIl.HasCallTo(tlRecordLast, ScriptOptCompatType, "ClampStaleTimelinePrevTime"))
+            {
+                Repairs.Cleanup.LongBranches(tlRecordLast.Body);
+                ILProcessor il = tlRecordLast.Body.GetILProcessor();
+                Instruction first = tlRecordLast.Body.Instructions[0];
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fPrevTime),
+                    il.Create(OpCodes.Call, clampPrevRef));
+                changed.Add(tlRecordLast);
+                sites++;
+                log.Add("VitaScriptOpt: added stale prevTime monotonic guard to SHReplays.SHTimeline.RecordLastFrame()");
+            }
         }
 
         return sites;
@@ -6915,6 +6937,730 @@ static class VitaScriptOpt
                 changed.Add(rwInit);
                 sites++;
                 log.Add("VitaScriptOpt: wired Vita weapon submesh-1 fold in RendererWrapper.Init()");
+            }
+        }
+
+        return sites;
+    }
+
+    // =========================================================================
+    // 19. Wave 9: Eliminate No-Op MonoBehaviour Callback Dispatch Storms
+    //     - RendererWrapper.OnWillRenderObject -> dirty-only Camera.onPreRender flush
+    //     - BodyPartMeshCutter.Update -> active-only breakJoints queue
+    //     - BreakGlass.FixedUpdate -> pending-collision queue
+    //     - PejAiBody.FixedUpdate -> pending-kill queue
+    //     - GrowToTargetScale.Update -> active-only running queue
+    //     - GunPickup.FixedUpdate (incl. ThrowableItem) -> sleeping/kinematic early-out
+    //       + stationary PiotrThis wake hooks on OnCollisionEnter/Pickup/Shatter/DetachFromEnemy
+    //     - RootMotion.FinalIK.SolverManager -> strip empty Update/FixedUpdate + disable idle manual IK in Start
+    // =========================================================================
+
+    static bool IsEmptyRetBody(MethodDefinition md)
+    {
+        if (md == null || !md.HasBody || md.Body.ExceptionHandlers.Count != 0)
+            return false;
+        foreach (Instruction ins in md.Body.Instructions)
+        {
+            if (ins.OpCode == OpCodes.Nop || ins.OpCode == OpCodes.Ret)
+                continue;
+            return false;
+        }
+        return true;
+    }
+
+    static int PatchWave9CallbackStorms(
+        ModuleDefinition module,
+        AssemblyNameReference coreRef,
+        TypeReference scriptOptType,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        int sites = 0;
+
+        var objType = new TypeReference("UnityEngine", "Object", module, coreRef);
+        var behaviourType = new TypeReference("UnityEngine", "Behaviour", module, coreRef);
+        var opEqRef = VitaIl.StaticRef(objType, module.TypeSystem.Boolean, "op_Equality", objType, objType);
+        var opNeqRef = VitaIl.StaticRef(objType, module.TypeSystem.Boolean, "op_Inequality", objType, objType);
+        var getActiveEnabledRef = VitaIl.InstRef(behaviourType, module.TypeSystem.Boolean, "get_isActiveAndEnabled");
+
+        TypeDefinition shReplaysType = module.GetType("SHReplays.SHReplays");
+        MethodDefinition replaysUpdate = VitaIl.Method(shReplaysType, "Update", 0);
+        MethodDefinition replaysFixed = VitaIl.Method(shReplaysType, "FixedUpdate", 0);
+        if (shReplaysType == null || replaysUpdate == null || replaysFixed == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 9 missing SHReplays.SHReplays Update/FixedUpdate");
+            return 0;
+        }
+
+        // 19a. RendererWrapper.OnWillRenderObject -> dirty-only Camera.onPreRender flush.
+        TypeDefinition rwType = module.GetType("RendererWrapper");
+        MethodDefinition rwSetReq = VitaIl.Method(rwType, "set_RequiresUpdate", 1);
+        MethodDefinition rwGetReq = VitaIl.Method(rwType, "get_RequiresUpdate", 0);
+        MethodDefinition rwFlush = VitaIl.Method(rwType, "Flush", 0);
+        MethodDefinition rwWillRender = VitaIl.Method(rwType, "OnWillRenderObject", 0);
+        FieldDefinition fRwMats = VitaIl.Field(rwType, "materials");
+        FieldDefinition fRwSharedMats = VitaIl.Field(rwType, "sharedMaterials");
+        FieldDefinition fRwRenderer = VitaIl.Field(rwType, "Renderer");
+        if (rwType == null || rwSetReq == null || rwGetReq == null || rwFlush == null ||
+            fRwMats == null || fRwSharedMats == null || fRwRenderer == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 9 missing RendererWrapper members");
+        }
+        else if (rwWillRender != null && !VitaIl.HasCallTo(rwSetReq, ScriptOptCompatType, "RegisterDirtyRendererWrapper"))
+        {
+            TypeReference actionType = module.GetTypeReferences().FirstOrDefault(t => t.FullName == "System.Action");
+            if (actionType == null)
+                actionType = new TypeReference("System", "Action", module, module.TypeSystem.CoreLibrary);
+            var actionCtor = VitaIl.InstRef(actionType, module.TypeSystem.Void, ".ctor", module.TypeSystem.Object, module.TypeSystem.IntPtr);
+
+            var flushDelField = new FieldDefinition(
+                "__vitaFlushDel",
+                FieldAttributes.Private | FieldAttributes.Static,
+                actionType);
+            rwType.Fields.Add(flushDelField);
+
+            var popRwRef = VitaIl.StaticRef(scriptOptType, rwType, "PopDirtyRendererWrapper");
+            var regRwRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterDirtyRendererWrapper", rwType, actionType);
+
+            // public static void RendererWrapper.__VitaFlushDirty()
+            var flushDirty = new MethodDefinition(
+                "__VitaFlushDirty",
+                MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            var vRw = new VariableDefinition(rwType);
+            flushDirty.Body.Variables.Add(vRw);
+            flushDirty.Body.InitLocals = true;
+            {
+                ILProcessor il = flushDirty.Body.GetILProcessor();
+                Instruction loopStart = il.Create(OpCodes.Call, popRwRef);
+                Instruction done = il.Create(OpCodes.Ret);
+
+                il.Append(loopStart);
+                il.Emit(OpCodes.Stloc, vRw);
+                il.Emit(OpCodes.Ldloc, vRw);
+                il.Emit(OpCodes.Brfalse, done);
+                // Guard Unity destroyed object as well as active/enabled + RequiresUpdate + initialized fields.
+                il.Emit(OpCodes.Ldloc, vRw);
+                il.Emit(OpCodes.Ldnull);
+                il.Emit(OpCodes.Call, opNeqRef);
+                il.Emit(OpCodes.Brfalse, loopStart);
+                il.Emit(OpCodes.Ldloc, vRw);
+                il.Emit(OpCodes.Call, getActiveEnabledRef);
+                il.Emit(OpCodes.Brfalse, loopStart);
+                il.Emit(OpCodes.Ldloc, vRw);
+                il.Emit(OpCodes.Call, rwGetReq);
+                il.Emit(OpCodes.Brfalse, loopStart);
+                il.Emit(OpCodes.Ldloc, vRw);
+                il.Emit(OpCodes.Ldfld, fRwMats);
+                il.Emit(OpCodes.Brfalse, loopStart);
+                il.Emit(OpCodes.Ldloc, vRw);
+                il.Emit(OpCodes.Ldfld, fRwSharedMats);
+                il.Emit(OpCodes.Brfalse, loopStart);
+                il.Emit(OpCodes.Ldloc, vRw);
+                il.Emit(OpCodes.Ldfld, fRwRenderer);
+                il.Emit(OpCodes.Ldnull);
+                il.Emit(OpCodes.Call, opNeqRef);
+                il.Emit(OpCodes.Brfalse, loopStart);
+                il.Emit(OpCodes.Ldloc, vRw);
+                il.Emit(OpCodes.Call, rwFlush);
+                il.Emit(OpCodes.Ldloc, vRw);
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Call, rwSetReq);
+                il.Emit(OpCodes.Br, loopStart);
+                il.Append(done);
+            }
+            rwType.Methods.Add(flushDirty);
+            changed.Add(flushDirty);
+
+            // Hook RendererWrapper.set_RequiresUpdate(bool value): enqueue when value == true.
+            Repairs.Cleanup.LongBranches(rwSetReq.Body);
+            ILProcessor sil = rwSetReq.Body.GetILProcessor();
+            Instruction retIns = rwSetReq.Body.Instructions[rwSetReq.Body.Instructions.Count - 1];
+            Instruction hasDel = sil.Create(OpCodes.Ldarg_0);
+            VitaIl.EmitBefore(sil, retIns,
+                sil.Create(OpCodes.Ldarg_1),
+                sil.Create(OpCodes.Brfalse, retIns),
+                sil.Create(OpCodes.Ldsfld, flushDelField),
+                sil.Create(OpCodes.Brtrue, hasDel),
+                sil.Create(OpCodes.Ldnull),
+                sil.Create(OpCodes.Ldftn, flushDirty),
+                sil.Create(OpCodes.Newobj, actionCtor),
+                sil.Create(OpCodes.Stsfld, flushDelField),
+                hasDel,
+                sil.Create(OpCodes.Ldsfld, flushDelField),
+                sil.Create(OpCodes.Call, regRwRef));
+            changed.Add(rwSetReq);
+
+            rwWillRender.Name = "__VitaRemovedOnWillRenderObject";
+            changed.Add(rwWillRender);
+            sites += 3;
+            log.Add("VitaScriptOpt: centralized RendererWrapper.OnWillRenderObject() into dirty-only Camera.onPreRender flush");
+        }
+
+        // 19b. BodyPartMeshCutter.Update() -> active-only breakJoints queue.
+        TypeDefinition bpmcType = module.GetType("BodyPartMeshCutter");
+        MethodDefinition bpmcUpdate = VitaIl.Method(bpmcType, "Update", 0);
+        MethodDefinition bpmcRemove = bpmcType != null
+            ? bpmcType.Methods.SingleOrDefault(m => m.Name == "RemoveBodyPart" && m.HasBody && m.Parameters.Count == 5)
+            : null;
+        FieldDefinition fBreakJoints = VitaIl.Field(bpmcType, "breakJoints");
+        if (bpmcType == null || bpmcRemove == null || fBreakJoints == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 9 missing BodyPartMeshCutter members");
+        }
+        else if (bpmcUpdate != null && !VitaIl.HasCallTo(bpmcRemove, ScriptOptCompatType, "RegisterActiveBodyPartMeshCutter"))
+        {
+            Instruction stBreak = null;
+            foreach (Instruction ins in bpmcRemove.Body.Instructions)
+            {
+                var fr = ins.Operand as FieldReference;
+                if (ins.OpCode == OpCodes.Stfld && fr != null && fr.Name == "breakJoints")
+                {
+                    stBreak = ins;
+                    break;
+                }
+            }
+            if (stBreak == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 9 breakJoints store not found in BodyPartMeshCutter.RemoveBodyPart()");
+            }
+            else
+            {
+                var regRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterActiveBodyPartMeshCutter", bpmcType);
+                var countRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Int32, "GetActiveBodyPartMeshCutterCount");
+                var getAtRef = VitaIl.StaticRef(scriptOptType, bpmcType, "GetActiveBodyPartMeshCutterAt", module.TypeSystem.Int32);
+                var remAtRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RemoveActiveBodyPartMeshCutterAt", module.TypeSystem.Int32);
+
+                Repairs.Cleanup.LongBranches(bpmcRemove.Body);
+                ILProcessor ril = bpmcRemove.Body.GetILProcessor();
+                VitaIl.EmitBefore(ril, stBreak.Next, ril.Create(OpCodes.Ldarg_0), ril.Create(OpCodes.Call, regRef));
+                changed.Add(bpmcRemove);
+
+                bpmcUpdate.Name = "__VitaTickBreakJoints";
+                changed.Add(bpmcUpdate);
+
+                // public static void BodyPartMeshCutter.__VitaTickAll()
+                var tickAll = new MethodDefinition(
+                    "__VitaTickAll",
+                    MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+                    module.TypeSystem.Void);
+                var vIdx = new VariableDefinition(module.TypeSystem.Int32);
+                var vCur = new VariableDefinition(bpmcType);
+                tickAll.Body.Variables.Add(vIdx);
+                tickAll.Body.Variables.Add(vCur);
+                tickAll.Body.InitLocals = true;
+                {
+                    ILProcessor til = tickAll.Body.GetILProcessor();
+                    Instruction loopCond = til.Create(OpCodes.Ldloc, vIdx);
+                    Instruction removeAndNext = til.Create(OpCodes.Ldloc, vIdx);
+                    Instruction nextIter = til.Create(OpCodes.Ldloc, vIdx);
+                    Instruction done = til.Create(OpCodes.Ret);
+
+                    til.Emit(OpCodes.Call, countRef);
+                    til.Emit(OpCodes.Ldc_I4_1);
+                    til.Emit(OpCodes.Sub);
+                    til.Emit(OpCodes.Stloc, vIdx);
+
+                    til.Append(loopCond);
+                    til.Emit(OpCodes.Ldc_I4_0);
+                    til.Emit(OpCodes.Blt, done);
+
+                    til.Emit(OpCodes.Ldloc, vIdx);
+                    til.Emit(OpCodes.Call, getAtRef);
+                    til.Emit(OpCodes.Stloc, vCur);
+
+                    til.Emit(OpCodes.Ldloc, vCur);
+                    til.Emit(OpCodes.Ldnull);
+                    til.Emit(OpCodes.Call, opEqRef);
+                    til.Emit(OpCodes.Brtrue, removeAndNext);
+
+                    til.Emit(OpCodes.Ldloc, vCur);
+                    til.Emit(OpCodes.Ldfld, fBreakJoints);
+                    til.Emit(OpCodes.Brfalse, removeAndNext);
+
+                    til.Emit(OpCodes.Ldloc, vCur);
+                    til.Emit(OpCodes.Call, getActiveEnabledRef);
+                    til.Emit(OpCodes.Brfalse, nextIter);
+
+                    til.Emit(OpCodes.Ldloc, vCur);
+                    til.Emit(OpCodes.Call, bpmcUpdate);
+
+                    til.Emit(OpCodes.Ldloc, vCur);
+                    til.Emit(OpCodes.Ldfld, fBreakJoints);
+                    til.Emit(OpCodes.Brtrue, nextIter);
+
+                    til.Append(removeAndNext);
+                    til.Emit(OpCodes.Call, remAtRef);
+
+                    til.Append(nextIter);
+                    til.Emit(OpCodes.Ldc_I4_1);
+                    til.Emit(OpCodes.Sub);
+                    til.Emit(OpCodes.Stloc, vIdx);
+                    til.Emit(OpCodes.Br, loopCond);
+
+                    til.Append(done);
+                }
+                bpmcType.Methods.Add(tickAll);
+                changed.Add(tickAll);
+
+                Repairs.Cleanup.LongBranches(replaysUpdate.Body);
+                ILProcessor uil = replaysUpdate.Body.GetILProcessor();
+                uil.InsertBefore(replaysUpdate.Body.Instructions[0], uil.Create(OpCodes.Call, tickAll));
+                if (!changed.Contains(replaysUpdate))
+                    changed.Add(replaysUpdate);
+
+                sites += 3;
+                log.Add("VitaScriptOpt: centralized BodyPartMeshCutter.Update() into active-only breakJoints queue");
+            }
+        }
+
+        // 19c1. BreakGlass.FixedUpdate() -> pending-collision queue driven by GlassBreaker.OnCollisionEnter().
+        TypeDefinition bgType = module.GetType("BreakGlass");
+        TypeDefinition gbType = module.GetType("GlassBreaker");
+        MethodDefinition bgFixed = VitaIl.Method(bgType, "FixedUpdate", 0);
+        MethodDefinition gbOnCol = VitaIl.Method(gbType, "OnCollisionEnter", 1);
+        if (bgType == null || gbType == null || gbOnCol == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 9 missing BreakGlass or GlassBreaker.OnCollisionEnter");
+        }
+        else if (bgFixed != null && !VitaIl.HasCallTo(gbOnCol, ScriptOptCompatType, "RegisterPendingBreakGlass"))
+        {
+            Instruction stBgCol = null;
+            foreach (Instruction ins in gbOnCol.Body.Instructions)
+            {
+                var fr = ins.Operand as FieldReference;
+                if (ins.OpCode == OpCodes.Stfld && fr != null && fr.Name == "collisionToHandleOnFixedUpdate")
+                {
+                    stBgCol = ins;
+                    break;
+                }
+            }
+            if (stBgCol == null || stBgCol.Previous == null || stBgCol.Previous.Previous == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 9 collisionToHandleOnFixedUpdate store not found in GlassBreaker.OnCollisionEnter()");
+            }
+            else
+            {
+                Instruction ldBg = stBgCol.Previous.Previous;
+                var regBgRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterPendingBreakGlass", bgType);
+                var popBgRef = VitaIl.StaticRef(scriptOptType, bgType, "PopPendingBreakGlass");
+
+                Repairs.Cleanup.LongBranches(gbOnCol.Body);
+                ILProcessor gil = gbOnCol.Body.GetILProcessor();
+                Instruction cloneLdBg = ldBg.Operand != null
+                    ? gil.Create(ldBg.OpCode, (VariableDefinition)ldBg.Operand)
+                    : gil.Create(ldBg.OpCode);
+                VitaIl.EmitBefore(gil, stBgCol.Next, cloneLdBg, gil.Create(OpCodes.Call, regBgRef));
+                changed.Add(gbOnCol);
+
+                bgFixed.Name = "__VitaRemovedFixedUpdate";
+                changed.Add(bgFixed);
+
+                var flushBg = new MethodDefinition(
+                    "__VitaFlushPendingCollisions",
+                    MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+                    module.TypeSystem.Void);
+                var vBg = new VariableDefinition(bgType);
+                flushBg.Body.Variables.Add(vBg);
+                flushBg.Body.InitLocals = true;
+                {
+                    ILProcessor fil = flushBg.Body.GetILProcessor();
+                    Instruction loopStart = fil.Create(OpCodes.Call, popBgRef);
+                    Instruction done = fil.Create(OpCodes.Ret);
+
+                    fil.Append(loopStart);
+                    fil.Emit(OpCodes.Stloc, vBg);
+                    fil.Emit(OpCodes.Ldloc, vBg);
+                    fil.Emit(OpCodes.Brfalse, done);
+                    fil.Emit(OpCodes.Ldloc, vBg);
+                    fil.Emit(OpCodes.Ldnull);
+                    fil.Emit(OpCodes.Call, opNeqRef);
+                    fil.Emit(OpCodes.Brfalse, loopStart);
+                    fil.Emit(OpCodes.Ldloc, vBg);
+                    fil.Emit(OpCodes.Call, getActiveEnabledRef);
+                    fil.Emit(OpCodes.Brfalse, loopStart);
+                    fil.Emit(OpCodes.Ldloc, vBg);
+                    fil.Emit(OpCodes.Call, bgFixed);
+                    fil.Emit(OpCodes.Br, loopStart);
+                    fil.Append(done);
+                }
+                bgType.Methods.Add(flushBg);
+                changed.Add(flushBg);
+
+                Repairs.Cleanup.LongBranches(replaysFixed.Body);
+                ILProcessor rfIl = replaysFixed.Body.GetILProcessor();
+                rfIl.InsertBefore(replaysFixed.Body.Instructions[0], rfIl.Create(OpCodes.Call, flushBg));
+                if (!changed.Contains(replaysFixed))
+                    changed.Add(replaysFixed);
+
+                sites += 3;
+                log.Add("VitaScriptOpt: centralized BreakGlass.FixedUpdate() into SHReplays.SHReplays.FixedUpdate()");
+            }
+        }
+
+        // 19c2. PejAiBody.FixedUpdate() -> pending-kill queue driven by PejAiBody.KillOnNextFixedUpdate().
+        TypeDefinition aiBodyType = module.GetType("PejAiBody");
+        MethodDefinition bodyFixed = VitaIl.Method(aiBodyType, "FixedUpdate", 0);
+        MethodDefinition bodyKillNext = VitaIl.Method(aiBodyType, "KillOnNextFixedUpdate", 0);
+        if (aiBodyType == null || bodyKillNext == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 9 missing PejAiBody.KillOnNextFixedUpdate()");
+        }
+        else if (bodyFixed != null && !VitaIl.HasCallTo(bodyKillNext, ScriptOptCompatType, "RegisterPendingKillBody"))
+        {
+            var regBodyRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterPendingKillBody", aiBodyType);
+            var popBodyRef = VitaIl.StaticRef(scriptOptType, aiBodyType, "PopPendingKillBody");
+
+            Repairs.Cleanup.LongBranches(bodyKillNext.Body);
+            ILProcessor kil = bodyKillNext.Body.GetILProcessor();
+            Instruction kRet = bodyKillNext.Body.Instructions[bodyKillNext.Body.Instructions.Count - 1];
+            VitaIl.EmitBefore(kil, kRet, kil.Create(OpCodes.Ldarg_0), kil.Create(OpCodes.Call, regBodyRef));
+            changed.Add(bodyKillNext);
+
+            bodyFixed.Name = "__VitaRemovedFixedUpdate";
+            changed.Add(bodyFixed);
+
+            var flushKills = new MethodDefinition(
+                "__VitaFlushPendingKills",
+                MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            var vBody = new VariableDefinition(aiBodyType);
+            flushKills.Body.Variables.Add(vBody);
+            flushKills.Body.InitLocals = true;
+            {
+                ILProcessor fil = flushKills.Body.GetILProcessor();
+                Instruction loopStart = fil.Create(OpCodes.Call, popBodyRef);
+                Instruction done = fil.Create(OpCodes.Ret);
+
+                fil.Append(loopStart);
+                fil.Emit(OpCodes.Stloc, vBody);
+                fil.Emit(OpCodes.Ldloc, vBody);
+                fil.Emit(OpCodes.Brfalse, done);
+                fil.Emit(OpCodes.Ldloc, vBody);
+                fil.Emit(OpCodes.Ldnull);
+                fil.Emit(OpCodes.Call, opNeqRef);
+                fil.Emit(OpCodes.Brfalse, loopStart);
+                fil.Emit(OpCodes.Ldloc, vBody);
+                fil.Emit(OpCodes.Call, getActiveEnabledRef);
+                fil.Emit(OpCodes.Brfalse, loopStart);
+                fil.Emit(OpCodes.Ldloc, vBody);
+                fil.Emit(OpCodes.Call, bodyFixed);
+                fil.Emit(OpCodes.Br, loopStart);
+                fil.Append(done);
+            }
+            aiBodyType.Methods.Add(flushKills);
+            changed.Add(flushKills);
+
+            Repairs.Cleanup.LongBranches(replaysFixed.Body);
+            ILProcessor rfIl = replaysFixed.Body.GetILProcessor();
+            rfIl.InsertBefore(replaysFixed.Body.Instructions[0], rfIl.Create(OpCodes.Call, flushKills));
+            if (!changed.Contains(replaysFixed))
+                changed.Add(replaysFixed);
+
+            sites += 3;
+            log.Add("VitaScriptOpt: centralized PejAiBody.FixedUpdate() into SHReplays.SHReplays.FixedUpdate()");
+        }
+
+        // 19c3. GrowToTargetScale.Update() -> active-only running queue.
+        TypeDefinition growType = module.GetType("GrowToTargetScale");
+        MethodDefinition growUpdate = VitaIl.Method(growType, "Update", 0);
+        MethodDefinition growRestart = VitaIl.Method(growType, "Restart", 0);
+        FieldDefinition fGrowRunning = VitaIl.Field(growType, "running");
+        if (growType == null || growRestart == null || fGrowRunning == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 9 missing GrowToTargetScale members");
+        }
+        else if (growUpdate != null && !VitaIl.HasCallTo(growRestart, ScriptOptCompatType, "RegisterActiveGrowToTargetScale"))
+        {
+            var regGrowRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RegisterActiveGrowToTargetScale", growType);
+            var cntGrowRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Int32, "GetActiveGrowToTargetScaleCount");
+            var getGrowRef = VitaIl.StaticRef(scriptOptType, growType, "GetActiveGrowToTargetScaleAt", module.TypeSystem.Int32);
+            var remGrowRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "RemoveActiveGrowToTargetScaleAt", module.TypeSystem.Int32);
+
+            // Hook Restart() to enqueue this GrowToTargetScale.
+            Repairs.Cleanup.LongBranches(growRestart.Body);
+            ILProcessor gril = growRestart.Body.GetILProcessor();
+            Instruction grRet = growRestart.Body.Instructions[growRestart.Body.Instructions.Count - 1];
+            VitaIl.EmitBefore(gril, grRet, gril.Create(OpCodes.Ldarg_0), gril.Create(OpCodes.Call, regGrowRef));
+            changed.Add(growRestart);
+
+            // Add OnEnable() so any GrowToTargetScale starting with running==true (default in .ctor) also enqueues.
+            MethodDefinition growEnable = VitaIl.Method(growType, "OnEnable", 0);
+            if (growEnable == null)
+            {
+                growEnable = new MethodDefinition(
+                    "OnEnable",
+                    MethodAttributes.Private | MethodAttributes.HideBySig,
+                    module.TypeSystem.Void);
+                growEnable.Body.InitLocals = false;
+                ILProcessor geil = growEnable.Body.GetILProcessor();
+                Instruction geRet = geil.Create(OpCodes.Ret);
+                geil.Emit(OpCodes.Ldarg_0);
+                geil.Emit(OpCodes.Ldfld, fGrowRunning);
+                geil.Emit(OpCodes.Brfalse, geRet);
+                geil.Emit(OpCodes.Ldarg_0);
+                geil.Emit(OpCodes.Call, regGrowRef);
+                geil.Append(geRet);
+                growType.Methods.Add(growEnable);
+                changed.Add(growEnable);
+            }
+            else if (!VitaIl.HasCallTo(growEnable, ScriptOptCompatType, "RegisterActiveGrowToTargetScale"))
+            {
+                Repairs.Cleanup.LongBranches(growEnable.Body);
+                ILProcessor geil = growEnable.Body.GetILProcessor();
+                Instruction geRet = growEnable.Body.Instructions[growEnable.Body.Instructions.Count - 1];
+                VitaIl.EmitBefore(geil, geRet,
+                    geil.Create(OpCodes.Ldarg_0), geil.Create(OpCodes.Ldfld, fGrowRunning),
+                    geil.Create(OpCodes.Brfalse, geRet),
+                    geil.Create(OpCodes.Ldarg_0), geil.Create(OpCodes.Call, regGrowRef));
+                changed.Add(growEnable);
+            }
+
+            growUpdate.Name = "__VitaTickUpdate";
+            changed.Add(growUpdate);
+
+            var tickGrowAll = new MethodDefinition(
+                "__VitaTickAll",
+                MethodAttributes.Public | MethodAttributes.Static | MethodAttributes.HideBySig,
+                module.TypeSystem.Void);
+            var vIdx = new VariableDefinition(module.TypeSystem.Int32);
+            var vCur = new VariableDefinition(growType);
+            tickGrowAll.Body.Variables.Add(vIdx);
+            tickGrowAll.Body.Variables.Add(vCur);
+            tickGrowAll.Body.InitLocals = true;
+            {
+                ILProcessor til = tickGrowAll.Body.GetILProcessor();
+                Instruction loopCond = til.Create(OpCodes.Ldloc, vIdx);
+                Instruction removeAndNext = til.Create(OpCodes.Ldloc, vIdx);
+                Instruction nextIter = til.Create(OpCodes.Ldloc, vIdx);
+                Instruction done = til.Create(OpCodes.Ret);
+
+                til.Emit(OpCodes.Call, cntGrowRef);
+                til.Emit(OpCodes.Ldc_I4_1);
+                til.Emit(OpCodes.Sub);
+                til.Emit(OpCodes.Stloc, vIdx);
+
+                til.Append(loopCond);
+                til.Emit(OpCodes.Ldc_I4_0);
+                til.Emit(OpCodes.Blt, done);
+
+                til.Emit(OpCodes.Ldloc, vIdx);
+                til.Emit(OpCodes.Call, getGrowRef);
+                til.Emit(OpCodes.Stloc, vCur);
+
+                til.Emit(OpCodes.Ldloc, vCur);
+                til.Emit(OpCodes.Ldnull);
+                til.Emit(OpCodes.Call, opEqRef);
+                til.Emit(OpCodes.Brtrue, removeAndNext);
+
+                til.Emit(OpCodes.Ldloc, vCur);
+                til.Emit(OpCodes.Ldfld, fGrowRunning);
+                til.Emit(OpCodes.Brfalse, removeAndNext);
+
+                til.Emit(OpCodes.Ldloc, vCur);
+                til.Emit(OpCodes.Call, getActiveEnabledRef);
+                til.Emit(OpCodes.Brfalse, nextIter);
+
+                til.Emit(OpCodes.Ldloc, vCur);
+                til.Emit(OpCodes.Call, growUpdate);
+
+                til.Emit(OpCodes.Ldloc, vCur);
+                til.Emit(OpCodes.Ldfld, fGrowRunning);
+                til.Emit(OpCodes.Brtrue, nextIter);
+
+                til.Append(removeAndNext);
+                til.Emit(OpCodes.Call, remGrowRef);
+
+                til.Append(nextIter);
+                til.Emit(OpCodes.Ldc_I4_1);
+                til.Emit(OpCodes.Sub);
+                til.Emit(OpCodes.Stloc, vIdx);
+                til.Emit(OpCodes.Br, loopCond);
+
+                til.Append(done);
+            }
+            growType.Methods.Add(tickGrowAll);
+            changed.Add(tickGrowAll);
+
+            Repairs.Cleanup.LongBranches(replaysUpdate.Body);
+            ILProcessor uil = replaysUpdate.Body.GetILProcessor();
+            uil.InsertBefore(replaysUpdate.Body.Instructions[0], uil.Create(OpCodes.Call, tickGrowAll));
+            if (!changed.Contains(replaysUpdate))
+                changed.Add(replaysUpdate);
+
+            sites += 4;
+            log.Add("VitaScriptOpt: centralized GrowToTargetScale.Update() into active-only running queue");
+        }
+
+        // 19d. GunPickup.FixedUpdate() (also inherited by ThrowableItem):
+        //      - Early-out before Transform.position/rotation reads when body is sleeping or stationary kinematic
+        //        (after handling pending collisions, shatters, revert counters, enemy attachment, and pickup anim).
+        //      - Wake auto-settled stationary PiotrThis recorders on OnCollisionEnter/Pickup/Shatter/DetachFromEnemy.
+        TypeDefinition gpType = module.GetType("GunPickup");
+        AssemblyNameReference physRef = VitaIl.FindAsm(module, "UnityEngine.PhysicsModule");
+        if (gpType == null || physRef == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 9 missing GunPickup or UnityEngine.PhysicsModule");
+        }
+        else
+        {
+            var wakeRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "WakeStationaryPickup", gpType);
+            int wakeHooks = 0;
+            var wakeTargets = new[]
+            {
+                new { Name = "OnCollisionEnter", Params = 1 },
+                new { Name = "Pickup", Params = 0 },
+                new { Name = "Shatter", Params = 1 },
+                new { Name = "DetachFromEnemy", Params = 0 },
+                new { Name = "AttachToEnemy", Params = 1 },
+            };
+            foreach (TypeDefinition candidate in module.Types)
+            {
+                bool isGpOrSub = ReferenceEquals(candidate, gpType);
+                if (!isGpOrSub)
+                {
+                    TypeReference bt = candidate.BaseType;
+                    while (bt != null)
+                    {
+                        if (bt.FullName == gpType.FullName)
+                        {
+                            isGpOrSub = true;
+                            break;
+                        }
+                        TypeDefinition btd = module.GetType(bt.FullName);
+                        bt = btd != null ? btd.BaseType : null;
+                    }
+                }
+                if (!isGpOrSub)
+                    continue;
+                foreach (var target in wakeTargets)
+                {
+                    MethodDefinition md = VitaIl.Method(candidate, target.Name, target.Params);
+                    if (md != null && !VitaIl.HasCallTo(md, ScriptOptCompatType, "WakeStationaryPickup"))
+                    {
+                        Repairs.Cleanup.LongBranches(md.Body);
+                        ILProcessor wil = md.Body.GetILProcessor();
+                        Instruction first = md.Body.Instructions[0];
+                        VitaIl.EmitBefore(wil, first, wil.Create(OpCodes.Ldarg_0), wil.Create(OpCodes.Call, wakeRef));
+                        changed.Add(md);
+                        wakeHooks++;
+                    }
+                }
+            }
+            if (wakeHooks > 0)
+            {
+                sites += wakeHooks;
+                log.Add("VitaScriptOpt: wired WakeStationaryPickup() on " + wakeHooks + " GunPickup/subclass event handlers");
+            }
+
+            MethodDefinition gpFixed = VitaIl.Method(gpType, "FixedUpdate", 0);
+            FieldDefinition fBody = VitaIl.Field(gpType, "body");
+            FieldDefinition fAttach = VitaIl.Field(gpType, "attachToEnemy");
+            FieldDefinition fRevert = VitaIl.Field(gpType, "positionHasBeenRevertedCounter");
+            MethodDefinition mGetPickupAnim = VitaIl.Method(gpType, "get_IsInPickupAnimation", 0);
+            if (gpFixed == null || fBody == null || fAttach == null || fRevert == null || mGetPickupAnim == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 9 missing GunPickup.FixedUpdate fields");
+            }
+            else if (!gpFixed.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "IsSleeping"))
+            {
+                Instruction stShatter = null;
+                foreach (Instruction ins in gpFixed.Body.Instructions)
+                {
+                    var fr = ins.Operand as FieldReference;
+                    if (ins.OpCode == OpCodes.Stfld && fr != null && fr.Name == "shatterOnNextFixedUpdate")
+                    {
+                        stShatter = ins;
+                        break;
+                    }
+                }
+                if (stShatter == null || stShatter.Next == null || stShatter.Next.OpCode != OpCodes.Ldarg_0)
+                {
+                    errors.Add("VitaScriptOpt: Wave 9 unexpected GunPickup.FixedUpdate() layout");
+                }
+                else
+                {
+                    var rbType = new TypeReference("UnityEngine", "Rigidbody", module, physRef);
+                    var isSleepingRef = VitaIl.InstRef(rbType, module.TypeSystem.Boolean, "IsSleeping");
+                    var getKinematicRef = VitaIl.InstRef(rbType, module.TypeSystem.Boolean, "get_isKinematic");
+
+                    Repairs.Cleanup.LongBranches(gpFixed.Body);
+                    ILProcessor gil = gpFixed.Body.GetILProcessor();
+                    // Keep anchor (target of brfalse from shatter check) in-place as Nop so branch targets
+                    // land directly on the sleep/kinematic early-out check.
+                    Instruction anchor = stShatter.Next;
+                    Instruction afterAnchor = anchor.Next;
+                    anchor.OpCode = OpCodes.Nop;
+                    anchor.Operand = null;
+
+                    Instruction continueLabel = gil.Create(OpCodes.Ldarg_0);
+                    Instruction earlyRet = gil.Create(OpCodes.Ret);
+
+                    VitaIl.EmitBefore(gil, afterAnchor,
+                        gil.Create(OpCodes.Ldarg_0), gil.Create(OpCodes.Ldfld, fRevert),
+                        gil.Create(OpCodes.Ldc_I4_0), gil.Create(OpCodes.Bge, continueLabel),
+                        gil.Create(OpCodes.Ldarg_0), gil.Create(OpCodes.Ldfld, fAttach),
+                        gil.Create(OpCodes.Brtrue, continueLabel),
+                        gil.Create(OpCodes.Ldarg_0), gil.Create(OpCodes.Call, mGetPickupAnim),
+                        gil.Create(OpCodes.Brtrue, continueLabel),
+                        gil.Create(OpCodes.Ldarg_0), gil.Create(OpCodes.Ldfld, fBody),
+                        gil.Create(OpCodes.Ldnull), gil.Create(OpCodes.Call, opNeqRef),
+                        gil.Create(OpCodes.Brfalse, continueLabel),
+                        gil.Create(OpCodes.Ldarg_0), gil.Create(OpCodes.Ldfld, fBody),
+                        gil.Create(OpCodes.Callvirt, isSleepingRef),
+                        gil.Create(OpCodes.Brtrue, earlyRet),
+                        gil.Create(OpCodes.Ldarg_0), gil.Create(OpCodes.Ldfld, fBody),
+                        gil.Create(OpCodes.Callvirt, getKinematicRef),
+                        gil.Create(OpCodes.Brfalse, continueLabel),
+                        earlyRet,
+                        continueLabel);
+                    changed.Add(gpFixed);
+                    sites++;
+                    log.Add("VitaScriptOpt: added sleeping/kinematic Rigidbody early-out to GunPickup.FixedUpdate()");
+                }
+            }
+        }
+
+        // 19e. RootMotion.FinalIK.SolverManager:
+        //      - Strip empty no-op Update() and FixedUpdate() (zero subclasses override them).
+        //      - Hook Start() after Initiate() to disable initiated manual-only IK components
+        //        whose solver.DoUpdate == false (eliminates no-op LateUpdate dispatches).
+        TypeDefinition smType = module.GetType("RootMotion.FinalIK.SolverManager");
+        if (smType == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 9 missing RootMotion.FinalIK.SolverManager");
+        }
+        else
+        {
+            int strippedSm = 0;
+            foreach (string cbName in new[] { "Update", "FixedUpdate" })
+            {
+                MethodDefinition cb = VitaIl.Method(smType, cbName, 0);
+                if (cb != null && !cb.IsVirtual && !cb.IsStatic && IsEmptyRetBody(cb))
+                {
+                    cb.Name = "__VitaRemoved" + cbName;
+                    changed.Add(cb);
+                    strippedSm++;
+                }
+            }
+            if (strippedSm > 0)
+            {
+                sites += strippedSm;
+                log.Add("VitaScriptOpt: stripped " + strippedSm + " empty no-op callbacks from RootMotion.FinalIK.SolverManager");
+            }
+
+            MethodDefinition smStart = VitaIl.Method(smType, "Start", 0);
+            if (smStart != null && !VitaIl.HasCallTo(smStart, ScriptOptCompatType, "DisableIdleManualIK"))
+            {
+                var disableIkRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "DisableIdleManualIK", smType);
+                Repairs.Cleanup.LongBranches(smStart.Body);
+                ILProcessor sil = smStart.Body.GetILProcessor();
+                Instruction retIns = smStart.Body.Instructions[smStart.Body.Instructions.Count - 1];
+                VitaIl.EmitBefore(sil, retIns, sil.Create(OpCodes.Ldarg_0), sil.Create(OpCodes.Call, disableIkRef));
+                changed.Add(smStart);
+                sites++;
+                log.Add("VitaScriptOpt: disabled initiated manual-only FinalIK components in SolverManager.Start()");
             }
         }
 

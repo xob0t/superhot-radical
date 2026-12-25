@@ -97,7 +97,10 @@ def parse_log_evidence(log_text: str) -> dict:
     for m in re.finditer(r"LoadScene\((\d+) '([^']+)', mode=Single\).*?\[frame (\d+)\]", log_text):
         scene_loads.append((int(m.group(3)), int(m.group(1)), m.group(2)))
 
-    contact_shadows = len(re.findall(r"new GameObject\('VitaContactShadow'\)", log_text))
+    contact_shadows = max(
+        len(re.findall(r"new GameObject\('VitaContactShadow'\)", log_text)),
+        len(re.findall(r"VitaContactShadow attached", log_text)),
+    )
 
     # Count weapon fires from either Play 'clip' or AudioCachedInstance spawn (avoiding double count per clip).
     pistol_plays = len(re.findall(r"Play 'wpn_pistol_fire'", log_text))
