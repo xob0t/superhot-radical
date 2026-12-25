@@ -6684,7 +6684,8 @@ static class VitaScriptOpt
         if (fadeSites > 0)
             log.Add("VitaScriptOpt: removed Time.deltaTime < 0.1f startTime skip in " + fadeSites + " AudioFade* Update() methods");
 
-        // 18e. Prune excess BreakGlass shards at SetupShatteredInstance() (18 -> 8 largest shards).
+        // 18e. Prune excess BreakGlass shards at SetupShatteredInstance() (18 -> 6 largest shards)
+        //      and pre-warm kept shards' RendererWrappers via VitaShatter.QueueInactiveWrappers().
         TypeDefinition breakGlass = module.GetType("BreakGlass");
         FieldDefinition brokenGlassField = VitaIl.Field(breakGlass, "brokenGlassInstance");
         MethodDefinition setupShattered = VitaIl.Method(breakGlass, "SetupShatteredInstance", 0);
@@ -6695,23 +6696,30 @@ static class VitaScriptOpt
         else if (!VitaIl.HasCallTo(setupShattered, ScriptOptCompatType, "PruneGlassShatterHierarchy"))
         {
             Instruction setScale = null;
+            Instruction deactivateBroken = null;
             foreach (Instruction ins in setupShattered.Body.Instructions)
             {
                 var mr = ins.Operand as MethodReference;
-                if (ins.OpCode == OpCodes.Callvirt && mr != null &&
+                if (setScale == null && ins.OpCode == OpCodes.Callvirt && mr != null &&
                     mr.FullName == "System.Void UnityEngine.Transform::set_localScale(UnityEngine.Vector3)")
                 {
                     setScale = ins;
-                    break;
+                }
+                if (ins.OpCode == OpCodes.Callvirt && mr != null &&
+                    mr.FullName == "System.Void UnityEngine.GameObject::SetActive(System.Boolean)" &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldc_I4_0)
+                {
+                    deactivateBroken = ins;
                 }
             }
-            if (setScale == null || setScale.Next == null)
+            if (setScale == null || setScale.Next == null || deactivateBroken == null || deactivateBroken.Next == null)
             {
                 errors.Add("VitaScriptOpt: Wave 7 unexpected BreakGlass.SetupShatteredInstance() layout");
             }
             else
             {
                 var pruneGlassRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "PruneGlassShatterHierarchy", gameObjectType);
+                var queueWrapRef = VitaIl.StaticRef(shatterCompatType, module.TypeSystem.Void, "QueueInactiveWrappers", gameObjectType);
 
                 Repairs.Cleanup.LongBranches(setupShattered.Body);
                 ILProcessor il = setupShattered.Body.GetILProcessor();
@@ -6719,10 +6727,98 @@ static class VitaScriptOpt
                 VitaIl.EmitBefore(il, afterScale,
                     il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, brokenGlassField),
                     il.Create(OpCodes.Call, pruneGlassRef));
+                Instruction afterDeactivate = deactivateBroken.Next;
+                VitaIl.EmitBefore(il, afterDeactivate,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, brokenGlassField),
+                    il.Create(OpCodes.Call, queueWrapRef));
 
                 changed.Add(setupShattered);
                 sites++;
-                log.Add("VitaScriptOpt: capped BreakGlass shards in SetupShatteredInstance()");
+                log.Add("VitaScriptOpt: capped BreakGlass shards and queued inactive glass RendererWrappers in SetupShatteredInstance()");
+            }
+        }
+
+        // 18e2. In BreakGlass.Break(), trim simultaneous burst shatters before brokenGlassInstance.SetActive(true)
+        //       and set initial shard _HDRPhase through pre-warmed RendererWrapper when present.
+        MethodDefinition breakGlassBreak = VitaIl.Method(breakGlass, "Break", 0);
+        if (breakGlassBreak == null || brokenGlassField == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 7 missing BreakGlass.Break()");
+        }
+        else if (!VitaIl.HasCallTo(breakGlassBreak, ScriptOptCompatType, "PrepareGlassBeforeBreak"))
+        {
+            Instruction activateBroken = null;
+            Instruction hdrSetFloat = null;
+            foreach (Instruction ins in breakGlassBreak.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if (activateBroken == null && ins.OpCode == OpCodes.Callvirt && mr != null &&
+                    mr.FullName == "System.Void UnityEngine.GameObject::SetActive(System.Boolean)" &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldc_I4_1 &&
+                    ins.Previous.Previous != null && ins.Previous.Previous.OpCode == OpCodes.Ldfld &&
+                    ins.Previous.Previous.Operand is FieldReference &&
+                    ((FieldReference)ins.Previous.Previous.Operand).Name == "brokenGlassInstance" &&
+                    ins.Previous.Previous.Previous != null && ins.Previous.Previous.Previous.OpCode == OpCodes.Ldarg_0)
+                {
+                    activateBroken = ins.Previous.Previous.Previous;
+                }
+                if (hdrSetFloat == null && ins.OpCode == OpCodes.Callvirt && mr != null &&
+                    mr.DeclaringType.FullName == "UnityEngine.Material" && mr.Name == "SetFloat" &&
+                    ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldc_R4 &&
+                    Math.Abs((float)ins.Previous.Operand - 1f) < 1e-4f)
+                {
+                    hdrSetFloat = ins;
+                }
+            }
+            if (activateBroken == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 7 unexpected BreakGlass.Break() activation layout");
+            }
+            else
+            {
+                var prepBurstRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "PrepareGlassBeforeBreak", gameObjectType);
+                Repairs.Cleanup.LongBranches(breakGlassBreak.Body);
+                ILProcessor il = breakGlassBreak.Body.GetILProcessor();
+                // Insert right after activateBroken (`ldarg.0`, preserving branch targets to IL_0111):
+                // duplicate this, load brokenGlassInstance, call PrepareGlassBeforeBreak.
+                VitaIl.EmitBefore(il, activateBroken.Next,
+                    il.Create(OpCodes.Dup), il.Create(OpCodes.Ldfld, brokenGlassField),
+                    il.Create(OpCodes.Call, prepBurstRef));
+
+                // Optionally rewrite shard.gameObject.GetComponent<Renderer>().material.SetFloat(id, 1f)
+                // to VitaScriptOpt.SetGlassShardInitialHdr(shard) if layout matches cleanly.
+                if (hdrSetFloat != null)
+                {
+                    // Walk back to `callvirt Component::get_gameObject()` after `Transform::GetChild` / `pop`
+                    Instruction getGo = null;
+                    for (Instruction cur = hdrSetFloat.Previous; cur != null; cur = cur.Previous)
+                    {
+                        var mr = cur.Operand as MethodReference;
+                        if (cur.OpCode == OpCodes.Callvirt && mr != null &&
+                            mr.FullName == "UnityEngine.GameObject UnityEngine.Component::get_gameObject()")
+                        {
+                            getGo = cur;
+                            break;
+                        }
+                    }
+                    if (getGo != null)
+                    {
+                        var setHdrRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "SetGlassShardInitialHdr", transformType);
+                        Instruction cur = getGo;
+                        while (cur != hdrSetFloat)
+                        {
+                            Instruction nxt = cur.Next;
+                            il.Remove(cur);
+                            cur = nxt;
+                        }
+                        hdrSetFloat.OpCode = OpCodes.Call;
+                        hdrSetFloat.Operand = setHdrRef;
+                    }
+                }
+
+                changed.Add(breakGlassBreak);
+                sites++;
+                log.Add("VitaScriptOpt: added simultaneous burst glass shard cap and RendererWrapper _HDRPhase fast path to BreakGlass.Break()");
             }
         }
 

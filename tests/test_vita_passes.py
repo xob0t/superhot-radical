@@ -29,7 +29,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertEqual(vita["env"]["RADICAL_AUDIO_MEMORY_BUFFER_MS"], "750")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_CACHE"], "20")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_SECONDS"], "16.5")
-        self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "28")
+        self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "36")
         self.assertEqual(vita["env"]["RADICAL_RENDER_SCALE"], "1.0")
         self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.002")
 
@@ -266,6 +266,9 @@ class VitaPackAndPassTests(unittest.TestCase):
             "ShouldSkipEnemySfxUpdate",
             "ShouldSkipMonitorScreenUpdate",
             "ShouldUpdateAudioPitches",
+            "PrepareGlassBeforeBreak",
+            "SetGlassShardInitialHdr",
+            "s_MaxGlassShards = 6;",
             "SUPERHOT_VITA_AI_PROBES_PER_FRAME",
             "SUPERHOT_VITA_REPLAY_STRIDE",
             "SUPERHOT_VITA_MAX_BURST_PARTICLES",
@@ -459,10 +462,20 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertNotIn('"FlushPendingPiotrRecords"', patch_piotr)
         self.assertNotIn('"FlushPendingPiotrStarts"', patch_piotr)
 
-        # 2. Replay particles re-enabled and capped to MaxBurstParticles.
+        # 2. Replay particles re-enabled with zero-alloc scratch buffers & capped maxParticles,
+        #    plus fast cached SetMimicObjectActive, out-of-range mimic skip, and inactive bone skip.
         self.assertNotIn("bypassed SHParticleSystemTimeKeyFrame.ApplyKeyFrame()", opt_pass)
         self.assertIn("CapReplayParticleSystem", pb_src)
         self.assertIn("CapReplayParticleSystem", pb_pass)
+        for sym in (
+            "UseScratchReplayParticles",
+            "ResolveSingleFrameParticles",
+            "SetMimicObjectActiveFast",
+            "TryFastUpdateMimicObject",
+            "ShouldUpdateSkinnedBones",
+        ):
+            self.assertIn(sym, pb_src)
+            self.assertIn(sym, pb_pass)
 
         # 3. Debris freeze requires grace time, trims active budgets (12/16/22), and uses two-tier
         #    frozen shard renderer hiding (6 offscreen/far, 8 unconditional) without SetActive(false).
@@ -587,7 +600,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: cached 11 AudioMixer.SetFloat call sites in AudioManager",
             "VitaMusic: limited death music lookup to audio source owners on Vita",
             "VitaSpawn: prewarm up to two inactive enemies for later factory spawns on Vita",
-            "VitaPlayback: stagger all replay mimics, cap replay particle allocs, fast timeline copy, tracked handoff queries, disable Vita Killstagram edit prompt",
+            "VitaPlayback: stagger all replay mimics, zero-alloc scratch replay particles, fast inactive/out-of-range mimic & bone skip, fast timeline copy, tracked handoff queries, disable Vita Killstagram edit prompt",
             "VitaPlayback: deferred held-weapon/PlayerHand recording, melee/throwable/Hotswitch mode=Weapon promotion, loop wrap & Loop #2 out-of-range visibility fixes, StopPlayback rewind ambient typo fix",
             "VitaTextWarmup: sample gameplay font atlases after TextManager.LoadFonts on Vita",
             "VitaTextBounds: reuse projected box bounds within TypogenicText.GetScreenRect on Vita",
@@ -682,7 +695,8 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: wired Bullet audio dedup, priority & Vita concurrent hum cap across 4 methods",
             "VitaScriptOpt: wired Vita weapon submesh-1 fold in RendererWrapper.Init()",
             "VitaScriptOpt: removed Time.deltaTime < 0.1f startTime skip in 3 AudioFade* Update() methods",
-            "VitaScriptOpt: capped BreakGlass shards in SetupShatteredInstance()",
+            "VitaScriptOpt: capped BreakGlass shards and queued inactive glass RendererWrappers in SetupShatteredInstance()",
+            "VitaScriptOpt: added simultaneous burst glass shard cap and RendererWrapper _HDRPhase fast path to BreakGlass.Break()",
             "VitaScriptOpt: capped PlaySoundOnCollision attachment in BreakGlassAfter.RadiusBasedScatter()",
             "VitaScriptOpt: registered GunPickup shattered shards into Vita debris budget",
             "VitaScriptOpt: capped Shatterable fragments before activation in Shatterable.ShatterInternal()",
@@ -748,7 +762,8 @@ class VitaPackAndPassTests(unittest.TestCase):
 
         # 4. Shatter shard caps (glass/gun/shatterable) + BreakGlass/GunPickup debris tracking
         #    + glass wrapper prewarming + PlaySoundOnCollision attachment cap.
-        self.assertIn("s_MaxGlassShards = 8", opt_src)
+        self.assertIn("s_MaxGlassShards = 6", opt_src)
+        self.assertIn("s_MaxGlassBurstShards = 4", opt_src)
         self.assertIn("s_MaxGunShards = 8", opt_src)
         self.assertIn("s_MaxShatterableShards = 8", opt_src)
         self.assertIn("PruneGlassShatterHierarchy", opt_src)

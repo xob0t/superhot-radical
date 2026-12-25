@@ -225,14 +225,17 @@ static class VitaPlayback
         }
 
         // Re-enable replay shatter/impact/blood/muzzle particles on Vita while capping each
-        // instantiated mimic ParticleSystem's maxParticles and guarding TimelineForPlayback null
-        // during ending-wait pre-warming (ResimulateParticles allocates evaluated keyframes lazily).
+        // instantiated mimic ParticleSystem's maxParticles, forcing zero-alloc scratch-buffer
+        // simulation (reusing SHMimicComponent.Particles/PrevParticles instead of allocating a
+        // new Particle[] per keyframe on non-Endless levels), and guarding TimelineForPlayback null
+        // during ending-wait pre-warming.
         var psInternal = VitaIl.Method(particleObj, "PrepareMimicObjectInternal");
         var postFxType = new TypeReference("SHCompat", "VitaPostFX", module, compat.Scope);
         var vitaEnabled = Hook(postFxType, "Enabled", ts.Boolean);
+        var useScratchParticles = Hook(compat, "UseScratchReplayParticles", ts.Boolean);
+        var mimicCompType = module.GetType("SHReplays.SHMimicComponent");
         if (psInternal != null)
         {
-            var mimicCompType = module.GetType("SHReplays.SHMimicComponent");
             var psField = VitaIl.Field(mimicCompType, "ParticleSystem");
             var getMimicComp = leaf.Methods.SingleOrDefault(m => m.Name == "get_MimicComponent");
             var tlPlaybackField = VitaIl.Field(timeline, "TimelineForPlayback");
@@ -244,6 +247,12 @@ static class VitaPlayback
                 Instruction checkTlBrFalse = null;
                 foreach (var ins in psInternal.Body.Instructions)
                 {
+                    if (ins.OpCode == OpCodes.Call && ins.Operand is MethodReference &&
+                        ((MethodReference)ins.Operand).Name == "get_IsEndless" &&
+                        ((MethodReference)ins.Operand).DeclaringType.FullName == "LevelSetup")
+                    {
+                        ins.Operand = useScratchParticles;
+                    }
                     if (stPs == null && ins.OpCode == OpCodes.Stfld &&
                         ins.Operand is FieldReference && ((FieldReference)ins.Operand).Name == "ParticleSystem")
                     {
@@ -273,6 +282,75 @@ static class VitaPlayback
                         psIl.Create(OpCodes.Brfalse, skipLoop));
                 }
                 changed.Add(psInternal);
+                ++count;
+            }
+        }
+
+        // Route SHParticleSystemTimeKeyFrame.ResimulateParticles() and ApplyKeyFrame() through
+        // UseScratchReplayParticles() so non-Endless replays allocate zero per-keyframe Particle[]
+        // arrays on Vita, and safely resolve single-frame (prevKf == null) particle arrays.
+        var psKfType = module.GetType("SHReplays.SHParticleSystemTimeKeyFrame");
+        var psResim = VitaIl.Method(psKfType, "ResimulateParticles", 2);
+        var psApply = VitaIl.Method(psKfType, "ApplyKeyFrame", 3);
+        var psParticlesField = VitaIl.Field(psKfType, "Particles");
+        if (psResim == null || psApply == null || psParticlesField == null || mimicCompType == null)
+        {
+            errors.Add("VitaPlayback: missing SHParticleSystemTimeKeyFrame methods/fields");
+        }
+        else
+        {
+            bool patchedResim = false;
+            foreach (var ins in psResim.Body.Instructions)
+            {
+                if (ins.OpCode == OpCodes.Call && ins.Operand is MethodReference &&
+                    ((MethodReference)ins.Operand).Name == "get_IsEndless" &&
+                    ((MethodReference)ins.Operand).DeclaringType.FullName == "LevelSetup")
+                {
+                    ins.Operand = useScratchParticles;
+                    patchedResim = true;
+                }
+            }
+            if (!patchedResim)
+                errors.Add("VitaPlayback: get_IsEndless not found in SHParticleSystemTimeKeyFrame.ResimulateParticles()");
+            else
+            {
+                changed.Add(psResim);
+                ++count;
+            }
+
+            bool patchedApplyEndless = false;
+            int patchedSingleArr = 0;
+            var resolveSingle = Hook(compat, "ResolveSingleFrameParticles",
+                psParticlesField.FieldType, psKfType, mimicCompType);
+            Repairs.Cleanup.LongBranches(psApply.Body);
+            var apIl = psApply.Body.GetILProcessor();
+            var apInstrs = psApply.Body.Instructions.ToArray();
+            for (int i = 0; i < apInstrs.Length; ++i)
+            {
+                var ins = apInstrs[i];
+                if (ins.OpCode == OpCodes.Call && ins.Operand is MethodReference &&
+                    ((MethodReference)ins.Operand).Name == "get_IsEndless" &&
+                    ((MethodReference)ins.Operand).DeclaringType.FullName == "LevelSetup")
+                {
+                    ins.Operand = useScratchParticles;
+                    patchedApplyEndless = true;
+                }
+                else if (ins.OpCode == OpCodes.Ldfld && ins.Operand is FieldReference &&
+                    ((FieldReference)ins.Operand).Name == "Particles" &&
+                    ((FieldReference)ins.Operand).DeclaringType.FullName == "SHReplays.SHParticleSystemTimeKeyFrame" &&
+                    i > 0 && apInstrs[i - 1].OpCode == OpCodes.Ldarg_0)
+                {
+                    apIl.InsertBefore(ins, apIl.Create(OpCodes.Ldarg_1));
+                    ins.OpCode = OpCodes.Call;
+                    ins.Operand = resolveSingle;
+                    patchedSingleArr++;
+                }
+            }
+            if (!patchedApplyEndless || patchedSingleArr < 2)
+                errors.Add("VitaPlayback: unexpected IL in SHParticleSystemTimeKeyFrame.ApplyKeyFrame()");
+            else
+            {
+                changed.Add(psApply);
                 ++count;
             }
         }
@@ -953,7 +1031,66 @@ static class VitaPlayback
             }
         }
 
-        log.Add("VitaPlayback: stagger all replay mimics, cap replay particle allocs, fast timeline copy, tracked handoff queries, disable Vita Killstagram edit prompt");
+        // 9. Fast cached SetMimicObjectActive, out-of-range/inactive mimic update skip, and
+        //    skip bone updates on inactive SHSkinnedMeshMimicObjects on Vita.
+        var leafSetActive = VitaIl.Method(leaf, "SetMimicObjectActive", 1);
+        var leafUpdate = VitaIl.Method(leaf, "UpdateMimicObject", 1);
+        var skinnedObj = module.GetType("SHReplays.SHSkinnedMeshMimicObject");
+        var skinnedUpdate = VitaIl.Method(skinnedObj, "UpdateMimicObject", 1);
+        if (leafSetActive == null || leafUpdate == null || skinnedUpdate == null)
+        {
+            errors.Add("VitaPlayback: missing SHMimicObject/SHSkinnedMeshMimicObject playback methods");
+        }
+        else
+        {
+            var setActFast = Hook(compat, "SetMimicObjectActiveFast", ts.Void, leaf, ts.Boolean);
+            leafSetActive.Body.Instructions.Clear();
+            leafSetActive.Body.ExceptionHandlers.Clear();
+            leafSetActive.Body.Variables.Clear();
+            var saIl = leafSetActive.Body.GetILProcessor();
+            saIl.Emit(OpCodes.Ldarg_0);
+            saIl.Emit(OpCodes.Ldarg_1);
+            saIl.Emit(OpCodes.Call, setActFast);
+            saIl.Emit(OpCodes.Ret);
+            changed.Add(leafSetActive);
+            ++count;
+
+            var tryFastUpd = Hook(compat, "TryFastUpdateMimicObject", ts.Boolean, leaf, ts.Single);
+            Repairs.Cleanup.LongBranches(leafUpdate.Body);
+            var luIl = leafUpdate.Body.GetILProcessor();
+            var luFirst = leafUpdate.Body.Instructions[0];
+            VitaIl.EmitBefore(luIl, luFirst,
+                luIl.Create(OpCodes.Ldarg_0), luIl.Create(OpCodes.Ldarg_1),
+                luIl.Create(OpCodes.Call, tryFastUpd), luIl.Create(OpCodes.Brfalse, luFirst),
+                luIl.Create(OpCodes.Ret));
+            changed.Add(leafUpdate);
+            ++count;
+
+            var shouldUpdBones = Hook(compat, "ShouldUpdateSkinnedBones", ts.Boolean, skinnedObj);
+            Repairs.Cleanup.LongBranches(skinnedUpdate.Body);
+            bool patchedBones = false;
+            foreach (var ins in skinnedUpdate.Body.Instructions)
+            {
+                if (ins.OpCode == OpCodes.Call && ins.Operand is MethodReference &&
+                    ((MethodReference)ins.Operand).Name == "get_IsHidden" &&
+                    ins.Next != null && (ins.Next.OpCode == OpCodes.Brtrue || ins.Next.OpCode == OpCodes.Brtrue_S))
+                {
+                    ins.Operand = shouldUpdBones;
+                    ins.Next.OpCode = OpCodes.Brfalse;
+                    patchedBones = true;
+                    break;
+                }
+            }
+            if (!patchedBones)
+                errors.Add("VitaPlayback: unexpected IL in SHSkinnedMeshMimicObject.UpdateMimicObject()");
+            else
+            {
+                changed.Add(skinnedUpdate);
+                ++count;
+            }
+        }
+
+        log.Add("VitaPlayback: stagger all replay mimics, zero-alloc scratch replay particles, fast inactive/out-of-range mimic & bone skip, fast timeline copy, tracked handoff queries, disable Vita Killstagram edit prompt");
         log.Add("VitaPlayback: deferred held-weapon/PlayerHand recording, melee/throwable/Hotswitch mode=Weapon promotion, loop wrap & Loop #2 out-of-range visibility fixes, StopPlayback rewind ambient typo fix");
         return count;
     }

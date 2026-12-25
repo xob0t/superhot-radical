@@ -89,7 +89,6 @@ namespace SHCompat
             "WindowMaker",
             "ConcreteCrystalController",
             "MonitorScreenController",
-            "MonitorScreenDistributor",
             "ExploderObject",
             "SimpleHDRAnim",
             "AnimHDRPhase",
