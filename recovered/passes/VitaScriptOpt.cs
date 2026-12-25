@@ -3379,28 +3379,49 @@ static class VitaScriptOpt
             log.Add("VitaScriptOpt: added Vita offscreen/distance cull to PejAiLookAtController.UpdateIK()");
         }
 
-        // 14f. SHReplays.SHTimeline.RecordFrame(PiotrThis): fast single-read transform recording path.
+        // 14f. SHReplays.SHTimeline.RecordFrame(PiotrThis) & RecordLastFrame(PiotrThis):
+        //      fast single-read transform recording path + stale prevTime monotonic guard.
         TypeDefinition shTimeline = module.GetType("SHReplays.SHTimeline");
         MethodDefinition tlRecord = VitaIl.Method(shTimeline, "RecordFrame", 1);
+        MethodDefinition tlRecordLast = VitaIl.Method(shTimeline, "RecordLastFrame", 1);
         FieldDefinition fPrevTime = VitaIl.Field(shTimeline, "prevTime");
-        if (tlRecord == null || fPrevTime == null)
+        if (tlRecord == null || tlRecordLast == null || fPrevTime == null)
         {
-            errors.Add("VitaScriptOpt: missing SHReplays.SHTimeline.RecordFrame(PiotrThis) or prevTime");
+            errors.Add("VitaScriptOpt: missing SHReplays.SHTimeline.RecordFrame/RecordLastFrame(PiotrThis) or prevTime");
         }
-        else if (!VitaIl.HasCallTo(tlRecord, ScriptOptCompatType, "TryFastRecordTransformTimeline"))
+        else
         {
-            var fastRecRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "TryFastRecordTransformTimeline", shTimeline, tlRecord.Parameters[0].ParameterType, new ByReferenceType(module.TypeSystem.Single));
+            var clampPrevRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "ClampStaleTimelinePrevTime", shTimeline, new ByReferenceType(module.TypeSystem.Single));
+            if (!VitaIl.HasCallTo(tlRecord, ScriptOptCompatType, "TryFastRecordTransformTimeline"))
+            {
+                var fastRecRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Boolean, "TryFastRecordTransformTimeline", shTimeline, tlRecord.Parameters[0].ParameterType, new ByReferenceType(module.TypeSystem.Single));
 
-            Repairs.Cleanup.LongBranches(tlRecord.Body);
-            ILProcessor il = tlRecord.Body.GetILProcessor();
-            Instruction first = tlRecord.Body.Instructions[0];
-            VitaIl.EmitBefore(il, first,
-                il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_0),
-                il.Create(OpCodes.Ldflda, fPrevTime), il.Create(OpCodes.Call, fastRecRef),
-                il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
-            changed.Add(tlRecord);
-            sites++;
-            log.Add("VitaScriptOpt: added single-read transform fast path to SHReplays.SHTimeline.RecordFrame()");
+                Repairs.Cleanup.LongBranches(tlRecord.Body);
+                ILProcessor il = tlRecord.Body.GetILProcessor();
+                Instruction first = tlRecord.Body.Instructions[0];
+                Instruction fallback = il.Create(OpCodes.Ldarg_0);
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldflda, fPrevTime), il.Create(OpCodes.Call, fastRecRef),
+                    il.Create(OpCodes.Brfalse, fallback), il.Create(OpCodes.Ret),
+                    fallback, il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fPrevTime),
+                    il.Create(OpCodes.Call, clampPrevRef));
+                changed.Add(tlRecord);
+                sites++;
+                log.Add("VitaScriptOpt: added single-read transform fast path to SHReplays.SHTimeline.RecordFrame()");
+            }
+            if (!VitaIl.HasCallTo(tlRecordLast, ScriptOptCompatType, "ClampStaleTimelinePrevTime"))
+            {
+                Repairs.Cleanup.LongBranches(tlRecordLast.Body);
+                ILProcessor il = tlRecordLast.Body.GetILProcessor();
+                Instruction first = tlRecordLast.Body.Instructions[0];
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fPrevTime),
+                    il.Create(OpCodes.Call, clampPrevRef));
+                changed.Add(tlRecordLast);
+                sites++;
+                log.Add("VitaScriptOpt: added stale prevTime monotonic guard to SHReplays.SHTimeline.RecordLastFrame()");
+            }
         }
 
         return sites;
@@ -7486,29 +7507,51 @@ static class VitaScriptOpt
         {
             var wakeRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "WakeStationaryPickup", gpType);
             int wakeHooks = 0;
-            foreach (var target in new[]
+            var wakeTargets = new[]
             {
                 new { Name = "OnCollisionEnter", Params = 1 },
                 new { Name = "Pickup", Params = 0 },
                 new { Name = "Shatter", Params = 1 },
                 new { Name = "DetachFromEnemy", Params = 0 },
-            })
+                new { Name = "AttachToEnemy", Params = 1 },
+            };
+            foreach (TypeDefinition candidate in module.Types)
             {
-                MethodDefinition md = VitaIl.Method(gpType, target.Name, target.Params);
-                if (md != null && !VitaIl.HasCallTo(md, ScriptOptCompatType, "WakeStationaryPickup"))
+                bool isGpOrSub = ReferenceEquals(candidate, gpType);
+                if (!isGpOrSub)
                 {
-                    Repairs.Cleanup.LongBranches(md.Body);
-                    ILProcessor wil = md.Body.GetILProcessor();
-                    Instruction first = md.Body.Instructions[0];
-                    VitaIl.EmitBefore(wil, first, wil.Create(OpCodes.Ldarg_0), wil.Create(OpCodes.Call, wakeRef));
-                    changed.Add(md);
-                    wakeHooks++;
+                    TypeReference bt = candidate.BaseType;
+                    while (bt != null)
+                    {
+                        if (bt.FullName == gpType.FullName)
+                        {
+                            isGpOrSub = true;
+                            break;
+                        }
+                        TypeDefinition btd = module.GetType(bt.FullName);
+                        bt = btd != null ? btd.BaseType : null;
+                    }
+                }
+                if (!isGpOrSub)
+                    continue;
+                foreach (var target in wakeTargets)
+                {
+                    MethodDefinition md = VitaIl.Method(candidate, target.Name, target.Params);
+                    if (md != null && !VitaIl.HasCallTo(md, ScriptOptCompatType, "WakeStationaryPickup"))
+                    {
+                        Repairs.Cleanup.LongBranches(md.Body);
+                        ILProcessor wil = md.Body.GetILProcessor();
+                        Instruction first = md.Body.Instructions[0];
+                        VitaIl.EmitBefore(wil, first, wil.Create(OpCodes.Ldarg_0), wil.Create(OpCodes.Call, wakeRef));
+                        changed.Add(md);
+                        wakeHooks++;
+                    }
                 }
             }
             if (wakeHooks > 0)
             {
                 sites += wakeHooks;
-                log.Add("VitaScriptOpt: wired WakeStationaryPickup() on " + wakeHooks + " GunPickup event handlers");
+                log.Add("VitaScriptOpt: wired WakeStationaryPickup() on " + wakeHooks + " GunPickup/subclass event handlers");
             }
 
             MethodDefinition gpFixed = VitaIl.Method(gpType, "FixedUpdate", 0);

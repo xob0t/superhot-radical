@@ -1618,9 +1618,12 @@ namespace SHCompat
 
             if (prevTime != 0f)
             {
-                SHKeyFrame copy = lastTf.GetCopy();
-                copy.Time = prevTime;
-                timeline.Timeline.AddLast(copy);
+                if (prevTime > lastTf.Time + 1e-4f)
+                {
+                    SHKeyFrame copy = lastTf.GetCopy();
+                    copy.Time = prevTime;
+                    timeline.Timeline.AddLast(copy);
+                }
                 prevTime = 0f;
             }
 
@@ -5550,6 +5553,15 @@ namespace SHCompat
                 return st;
             }
             return st;
+        }
+
+        public static void ClampStaleTimelinePrevTime(SHTimeline timeline, ref float prevTime)
+        {
+            if (prevTime == 0f || timeline == null || timeline.Timeline == null || timeline.Timeline.Count == 0)
+                return;
+            SHKeyFrame last = timeline.Timeline.Last.Value;
+            if (last != null && prevTime <= last.Time + 1e-4f)
+                prevTime = 0f;
         }
 
         static void StampSettledHoldKeyframe(PiotrThis p, float currentTime)

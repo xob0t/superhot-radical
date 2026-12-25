@@ -1350,8 +1350,13 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("StampSettledHoldKeyframe(p, mgr.CurrentTime)", tick_piotr)
 
         self.assertIn("public static void WakeStationaryPickup(GunPickup gp)", opt_src)
+        self.assertIn("public static void ClampStaleTimelinePrevTime(SHTimeline timeline, ref float prevTime)", opt_src)
+        self.assertIn("if (prevTime > lastTf.Time + 1e-4f)", opt_src)
         self.assertIn("static void StampSettledHoldKeyframe(PiotrThis p, float currentTime)", opt_src)
         self.assertIn("static StationaryPiotrState ClassifyStationaryPiotr(PiotrThis p)", opt_src)
+        self.assertIn('"ClampStaleTimelinePrevTime"', opt_pass)
+        self.assertIn('"RecordLastFrame"', opt_pass)
+        self.assertIn('"AttachToEnemy"', opt_pass)
 
         # 2. Frustum off-screen check (cos < 0.45 -> cos^2 < 0.2025, dist > 3.5 m -> sqrDist > 12.25).
         self.assertIn("const float OffscreenFrustumCosSq = 0.2025f;", opt_src)
@@ -1431,7 +1436,9 @@ class VitaPackAndPassTests(unittest.TestCase):
                 "VitaScriptOpt: centralized BreakGlass.FixedUpdate() into SHReplays.SHReplays.FixedUpdate()",
                 "VitaScriptOpt: centralized PejAiBody.FixedUpdate() into SHReplays.SHReplays.FixedUpdate()",
                 "VitaScriptOpt: centralized GrowToTargetScale.Update() into active-only running queue",
-                "VitaScriptOpt: wired WakeStationaryPickup() on 4 GunPickup event handlers",
+                "VitaScriptOpt: wired WakeStationaryPickup() on ",
+                "GunPickup/subclass event handlers",
+                "VitaScriptOpt: added stale prevTime monotonic guard to SHReplays.SHTimeline.RecordLastFrame()",
                 "VitaScriptOpt: added sleeping/kinematic Rigidbody early-out to GunPickup.FixedUpdate()",
                 "VitaScriptOpt: stripped 2 empty no-op callbacks from RootMotion.FinalIK.SolverManager",
                 "VitaScriptOpt: disabled initiated manual-only FinalIK components in SolverManager.Start()",
