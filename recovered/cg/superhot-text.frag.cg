@@ -1,0 +1,8 @@
+// Cleanroom SUPERHOT/Text Shader fragment program for PS Vita GXM.
+// SH_Data serializes Blend SrcAlpha OneMinusSrcAlpha, so modulate output alpha by font alpha.
+uniform sampler2D _MainTex;
+
+half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+    half a = (half)tex2D(_MainTex, uv).a;
+    return half4(color.rgb, color.a * a);
+}

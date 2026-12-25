@@ -41,6 +41,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shutil
@@ -707,7 +708,8 @@ def check_decimation_quality(
     """
     orig_area, orig_max_edge = _mesh_geometry_metrics(pos, orig_indices)
     new_area, new_max_edge = _mesh_geometry_metrics(pos, new_indices)
-    if orig_area <= 1e-12 or orig_max_edge <= 1e-12:
+    if (not math.isfinite(orig_area) or not math.isfinite(orig_max_edge)
+            or orig_area <= 1e-12 or orig_max_edge <= 1e-12):
         return False, "DegenerateOriginal", {
             "orig_area": orig_area,
             "new_area": new_area,
@@ -715,6 +717,15 @@ def check_decimation_quality(
             "orig_max_edge": orig_max_edge,
             "new_max_edge": new_max_edge,
             "edge_ratio": 0.0,
+        }
+    if not math.isfinite(new_area) or not math.isfinite(new_max_edge):
+        return False, "NonFiniteOutput", {
+            "orig_area": orig_area,
+            "new_area": new_area,
+            "area_ratio": float("nan"),
+            "orig_max_edge": orig_max_edge,
+            "new_max_edge": new_max_edge,
+            "edge_ratio": float("nan"),
         }
     area_ratio = new_area / orig_area
     edge_ratio = new_max_edge / orig_max_edge
@@ -726,11 +737,11 @@ def check_decimation_quality(
         "new_max_edge": new_max_edge,
         "edge_ratio": edge_ratio,
     }
-    if area_ratio < min_area_ratio:
+    if not (math.isfinite(area_ratio) and area_ratio >= min_area_ratio):
         return False, "AreaCollapse", metrics
-    if area_ratio > max_area_ratio:
+    if not (area_ratio <= max_area_ratio):
         return False, "AreaExplosion", metrics
-    if edge_ratio > max_edge_ratio:
+    if not (math.isfinite(edge_ratio) and edge_ratio <= max_edge_ratio):
         return False, "MaxEdgeExplosion", metrics
     return True, None, metrics
 

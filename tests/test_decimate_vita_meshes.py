@@ -532,6 +532,13 @@ class DecimateVitaMeshesTests(unittest.TestCase):
         self.assertAlmostEqual(m["area_ratio"], 1.0, places=4)
         self.assertAlmostEqual(m["edge_ratio"], 2.0, places=4)
 
+        # Non-finite (NaN) vertex coordinates must be cleanly rejected.
+        nan_pos = pos.copy()
+        nan_pos[11] = [np.nan, 0.0, 0.0]
+        ok, reason, _ = dvm.check_decimation_quality(nan_pos, orig, np.array([0, 1, 11], dtype=np.uint32))
+        self.assertFalse(ok)
+        self.assertEqual(reason, "NonFiniteOutput")
+
     def test_qem_compact_uv1_patch_simplifies_micro_charts(self):
         # Small prop packed inside a 0.03 x 0.03 lightmap patch with split micro-charts:
         # compact_uv1 allows bridging nearby micro-charts cleanly down to target.
