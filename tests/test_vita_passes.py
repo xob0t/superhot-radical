@@ -477,7 +477,10 @@ class VitaPackAndPassTests(unittest.TestCase):
         prune_vis = opt_src.split("static void PruneVisibleFrozenQueues(", 1)[1].split("public static void DeactivateLiveDebrisForPlayback(", 1)[0]
         prune_vis_code = "\n".join(line.split("//", 1)[0] for line in prune_vis.splitlines())
         self.assertNotIn("e.Go.SetActive(false)", prune_vis_code)
-        self.assertIn("age >= 0.8f || uAge >= 1.8f", prune_vis_code)
+        self.assertIn("bool settledAge = age >= 0.8f;", prune_vis_code)
+        self.assertIn("bool pressureAge = age >= 0.5f;", prune_vis_code)
+        self.assertNotIn("unscaledNow", prune_vis_code)
+        self.assertNotIn("SpawnUnscaledTime", prune_vis_code)
         self.assertIn("count > s_MaxVisibleFrozenDebris && settledAge", prune_vis_code)
         self.assertIn("count > softLimit && settledAge", prune_vis_code)
 
@@ -960,26 +963,67 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("GetComponentsInChildren<Renderer>(false)", prune_vis_code)
         self.assertNotIn("GetComponentsInChildren<MeshRenderer>(false)", prune_vis_code)
 
-        # 3. Slow-mo-safe scaled-OR-unscaled ragdoll/debris grace (avoids 5-14s real-time stalls
-        #    at SUPERHOT timeScale=0.05 while keeping normal-speed flight & ragdoll motion intact).
+        # 3. Scaled-time-only ragdoll/debris freezing & hiding (never freeze upright corpses or
+        #    mid-air debris during SUPERHOT slow-mo at timeScale=0.05) + Unity-safe ragdoll sleepThreshold.
+        self.assertIn("s_MaxActiveRagdolls = 2;", opt_src)
         self.assertIn("s_DebrisGraceTime = 0.30f;", opt_src)
-        self.assertIn("s_DebrisUnscaledGraceTime = 0.80f;", opt_src)
-        self.assertIn("s_DebrisEmergencyUnscaledGraceTime = 0.35f;", opt_src)
-        self.assertIn("s_DebrisUnscaledAutoFreezeTime = 2.0f;", opt_src)
-        self.assertIn("s_RagdollGraceTime = 0.55f;", opt_src)
-        self.assertIn("s_RagdollUnscaledGraceTime = 0.80f;", opt_src)
-        self.assertIn("s_RagdollAutoFreezeTime = 1.2f;", opt_src)
-        self.assertIn("s_RagdollUnscaledAutoFreezeTime = 3.0f;", opt_src)
-        prune_debris = opt_src.split("static void PruneDebrisQueue(", 1)[1].split("\n        static void PruneRagdollQueue(", 1)[0]
-        self.assertIn("float uAge = unscaledNow - e.SpawnUnscaledTime;", prune_debris)
-        self.assertIn("age >= s_DebrisGraceTime || uAge >= s_DebrisUnscaledGraceTime", prune_debris)
-        self.assertIn("age >= 0.25f || uAge >= s_DebrisEmergencyUnscaledGraceTime", prune_debris)
+        self.assertIn("s_DebrisAutoFreezeTime = 0.70f;", opt_src)
+        self.assertIn("s_RagdollGraceTime = 1.10f;", opt_src)
+        self.assertIn("s_RagdollSettledFreezeTime = 1.35f;", opt_src)
+        self.assertIn("s_RagdollAutoFreezeTime = 2.0f;", opt_src)
+        for forbidden in (
+            "s_DebrisUnscaledGraceTime",
+            "s_DebrisEmergencyUnscaledGraceTime",
+            "s_DebrisUnscaledAutoFreezeTime",
+            "s_RagdollUnscaledGraceTime",
+            "s_RagdollUnscaledAutoFreezeTime",
+            "SpawnUnscaledTime",
+        ):
+            self.assertNotIn(forbidden, opt_src)
+
+        prune_debris = opt_src.split("static void PruneDebrisQueue(", 1)[1].split("\n        static bool IsRagdollSettled(", 1)[0]
+        prune_debris_code = "\n".join(line.split("//", 1)[0] for line in prune_debris.splitlines())
+        self.assertIn("bool minAirDone = age >= s_DebrisGraceTime;", prune_debris_code)
+        self.assertIn("age >= 0.25f || (count > emergencyCap && slow)", prune_debris_code)
+        self.assertNotIn("unscaledNow", prune_debris_code)
+        self.assertNotIn("uAge", prune_debris_code)
+
+        is_rag_settled = opt_src.split("static bool IsRagdollSettled(", 1)[1].split("\n        static void PruneRagdollQueue(", 1)[0]
+        self.assertIn("if (bodies == null || bodies.Length == 0)", is_rag_settled)
+        self.assertIn("bool hasDynamic = false;", is_rag_settled)
+        self.assertIn("hasDynamic = true;", is_rag_settled)
+        self.assertIn("return hasDynamic;", is_rag_settled)
+        self.assertIn("rb.IsSleeping()", is_rag_settled)
+        self.assertIn("rb.velocity.sqrMagnitude >= 0.09f", is_rag_settled)
+
         prune_rag = opt_src.split("static void PruneRagdollQueue(", 1)[1].split("\n        public static void RegisterVitaDebrisObjects(", 1)[0]
-        self.assertIn("float uAge = unscaledNow - e.SpawnUnscaledTime;", prune_rag)
-        self.assertIn("age >= s_RagdollAutoFreezeTime || uAge >= s_RagdollUnscaledAutoFreezeTime", prune_rag)
-        self.assertIn("age >= s_RagdollGraceTime || uAge >= s_RagdollUnscaledGraceTime", prune_rag)
-        self.assertIn("idx++;", prune_rag)
-        self.assertNotIn("break;", prune_rag)
+        prune_rag_code = "\n".join(line.split("//", 1)[0] for line in prune_rag.splitlines())
+        self.assertIn("age >= s_RagdollAutoFreezeTime", prune_rag_code)
+        self.assertIn("age >= s_RagdollSettledFreezeTime && IsRagdollSettled(e.Bodies)", prune_rag_code)
+        self.assertIn("age >= s_RagdollGraceTime", prune_rag_code)
+        self.assertNotIn("unscaledNow", prune_rag_code)
+        self.assertNotIn("uAge", prune_rag_code)
+        self.assertIn("idx++;", prune_rag_code)
+        self.assertNotIn("break;", prune_rag_code)
+
+        self.assertNotIn("unscaledNow", prune_vis_code)
+        self.assertNotIn("uAge", prune_vis_code)
+
+        # Unity-safe sleepThreshold (0.005f) + WakeUp() on ragdoll limbs; SetDebrisCollisionMode
+        # must not inflate ragdoll sleepThreshold (AddDebrisBody keeps 0.12f for detached shards only).
+        set_ccd = opt_src.split("public static void SetDebrisCollisionMode(", 1)[1].split("\n        public static float EffectiveConstantForceDuration(", 1)[0]
+        set_ccd_code = "\n".join(line.split("//", 1)[0] for line in set_ccd.splitlines())
+        self.assertNotIn("sleepThreshold", set_ccd_code)
+
+        add_debris = opt_src.split("static void AddDebrisBody(", 1)[1].split("\n        static void PruneDebrisQueue(", 1)[0]
+        self.assertIn("rb.sleepThreshold = 0.12f;", add_debris)
+
+        reg_rag = opt_src.split("public static void RegisterVitaRagdoll(", 1)[1].split("\n        public static void TickVitaPhysicsBudgets(", 1)[0]
+        reg_rag_code = "\n".join(line.split("//", 1)[0] for line in reg_rag.splitlines())
+        self.assertIn("rb.sleepThreshold = 0.005f;", reg_rag_code)
+        self.assertNotIn("rb.sleepThreshold = 0.12f;", reg_rag_code)
+        self.assertIn("rb.WakeUp();", reg_rag_code)
+        self.assertNotIn("unscaledTime", reg_rag_code)
 
         # 4. Extended SplineTrailRenderer.LateUpdate null guard (mesh, vertices, advancedParameters).
         nre_guard = opt_pass.split("// 18a. SplineTrailRenderer.LateUpdate()", 1)[1].split("// 18b. TirAlleyFlowControl", 1)[0]
