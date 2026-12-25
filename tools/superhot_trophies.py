@@ -29,6 +29,7 @@ import sys
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+import zipfile
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
@@ -1039,6 +1040,169 @@ def build_trophies(
     return trp_path
 
 
+def export_meta(
+    out_path,
+    *,
+    icons_zip=None,
+    lock_path=DEFAULT_LOCK,
+    cache_dir=None,
+    store_dir=DEFAULT_STORE_DIR,
+    offline: bool = False,
+    force: bool = False,
+    log=print,
+    opener=None,
+) -> Path:
+    """Exports same-origin `trophies.json` and optional deterministic `trophy_icons.zip` for the web builder."""
+    cache = Path(cache_dir) if cache_dir is not None else DEFAULT_CACHE_DIR
+    lock_entries = load_lock_specs(lock_path)
+
+    steam_cache = None if force else load_steam_cache(cache)
+    if steam_cache is None and not offline:
+        try:
+            steam_cache = fetch_steam_cache(cache, force=force, log=log, opener=opener)
+        except Exception as exc:  # noqa: BLE001
+            if log is not None:
+                log(f"trophies: Steam fetch failed ({exc}); falling back to offline placeholders")
+            steam_cache = load_steam_cache(cache)
+
+    meta = build_meta_dict(lock_entries, steam_cache)
+    icons = _load_cached_icons(cache, meta)
+    store_sources = _load_store_sources_local(Path(store_dir), offline=offline, log=log)
+    icon0_png = render_icon0(store_sources=store_sources)
+
+    trophy_pngs: dict[int, bytes] = {0: render_platinum_icon()}
+    for item in meta["trophies"]:
+        tid = int(item["id"])
+        icon_file = str(item.get("icon") or "")
+        raw_icon = icons.get(icon_file) if icon_file else None
+        if raw_icon is None:
+            raw_icon = icons.get(item["api_name"])
+        trophy_pngs[tid] = render_trophy_icon(raw_icon, tid, item["ttype"])
+        item["icon"] = f"TROP{tid:03d}.PNG"
+
+    meta["icon0"] = "ICON0.PNG"
+    out_file = Path(out_path)
+    _write_bytes_atomically(
+        out_file,
+        (json.dumps(meta, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+    )
+
+    if icons_zip is not None:
+        zip_path = Path(icons_zip)
+        zip_path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = zip_path.parent / f".{zip_path.name}.tmp-{secrets.token_hex(6)}"
+        try:
+            with zipfile.ZipFile(tmp, "w", compression=zipfile.ZIP_STORED) as zf:
+                entries = [("ICON0.PNG", icon0_png)] + [
+                    (f"TROP{tid:03d}.PNG", raw) for tid, raw in sorted(trophy_pngs.items())
+                ]
+                for name, raw in entries:
+                    zi = zipfile.ZipInfo(filename=name, date_time=(2026, 1, 1, 0, 0, 0))
+                    zi.compress_type = zipfile.ZIP_STORED
+                    zf.writestr(zi, raw)
+            os.replace(tmp, zip_path)
+            tmp = None
+        finally:
+            if tmp is not None and tmp.exists():
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+        if log is not None:
+            log(f"trophies: exported {out_file} and {zip_path}")
+    elif log is not None:
+        log(f"trophies: exported {out_file}")
+    return out_file
+
+
+def build_trp_from_web_base(base_dir, *, log=print) -> bytes:
+    """Pyodide-safe browser builder entry point: packs `TROPHY.TRP` from staged `base/trophies.json` +
+    `base/trophy_icons.zip` (falling back to `base/store/` for `ICON0.PNG` and generated icons if absent)."""
+    trp = _load_radical_trp()
+    base = Path(base_dir)
+    meta_path = base / "trophies.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"missing {meta_path}")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    if meta.get("np_comm_id") != NP_COMM_ID:
+        raise ValueError(f"trophies.json np_comm_id {meta.get('np_comm_id')!r} != {NP_COMM_ID!r}")
+    regular = meta.get("trophies")
+    if not isinstance(regular, list) or not regular:
+        raise ValueError("trophies.json contains no trophies")
+
+    icons: dict[str, bytes] = {}
+    icons_zip = base / "trophy_icons.zip"
+    if icons_zip.is_file():
+        with zipfile.ZipFile(icons_zip, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                icons[Path(info.filename).name] = zf.read(info)
+
+    icon0_name = meta.get("icon0") or "ICON0.PNG"
+    icon0_png = icons.get(icon0_name)
+    if icon0_png is None:
+        store_sources = {}
+        store_dir = base / "store"
+        if store_dir.is_dir():
+            for fname in ("capsule.jpg", "hero.jpg", "logo_2x.png"):
+                p = store_dir / fname
+                if p.is_file():
+                    store_sources[fname] = p.read_bytes()
+        icon0_png = render_icon0(store_sources=store_sources)
+
+    plat = meta.get("platinum") or {
+        "id": 0,
+        "ttype": "P",
+        "hidden": False,
+        "name": PLATINUM_NAME,
+        "detail": PLATINUM_DETAIL,
+    }
+    trp_trophies = [
+        {
+            "id": 0,
+            "ttype": "P",
+            "hidden": False,
+            "name": str(plat["name"]),
+            "detail": str(plat["detail"]),
+        }
+    ]
+    trophy_pngs: dict[int, bytes] = {0: icons.get("TROP000.PNG") or render_platinum_icon()}
+    for item in sorted(regular, key=lambda x: int(x["id"])):
+        tid = int(item["id"])
+        ttype = str(item["ttype"])
+        name = _sanitize_text(item.get("name"), max_bytes=127, fallback=str(item.get("api_name", tid)))
+        detail = _default_detail(name, item.get("detail") or "")
+        trp_trophies.append({
+            "id": tid,
+            "ttype": ttype,
+            "hidden": bool(item.get("hidden", False)),
+            "name": name,
+            "detail": detail,
+        })
+        icon_name = item.get("icon") or f"TROP{tid:03d}.PNG"
+        png = icons.get(icon_name)
+        if png is None:
+            png = render_trophy_icon(None, tid, ttype)
+        trophy_pngs[tid] = png
+
+    trp_bytes = trp.build_trp_pack(
+        NP_COMM_ID,
+        str(meta.get("title") or TITLE),
+        str(meta.get("detail") or DETAIL),
+        trp_trophies,
+        icon0_png,
+        trophy_pngs,
+        policy=str(meta.get("policy") or POLICY),
+        trophies_version=str(meta.get("version") or VERSION),
+        check_budget=True,
+    )
+    trp.verify_trp_comm_id(trp_bytes, NP_COMM_ID)
+    if log is not None:
+        log(f"Trophy pack: {NP_COMM_ID} ({len(trp_trophies)} trophies, {len(trp_bytes) // 1024} KiB TROPHY.TRP)")
+    return trp_bytes
+
+
 def find_psp2pubcmd() -> Path | None:
     """Locates Sony's optional `psp2pubcmd.exe` validator if installed locally."""
     for name in ("psp2pubcmd.exe", "psp2pubcmd"):
@@ -1258,6 +1422,15 @@ def main(argv=None):
     p_build.add_argument("--offline", action="store_true", help="never access network; fall back to placeholders")
     p_build.add_argument("--force", action="store_true", help="refresh Steam cache before building")
 
+    p_meta = sub.add_parser("meta", help="export trophies.json and optional same-origin trophy_icons.zip")
+    p_meta.add_argument("--out", required=True, help="output path for trophies.json")
+    p_meta.add_argument("--icons-zip", default=None, help="optional output path for trophy_icons.zip")
+    p_meta.add_argument("--lock", default=str(DEFAULT_LOCK), help="path to trophies.lock")
+    p_meta.add_argument("--cache-dir", default=None, help="Steam cache directory (default work/trophies/cache)")
+    p_meta.add_argument("--store-dir", default=str(DEFAULT_STORE_DIR), help="pinned Steam store art cache directory")
+    p_meta.add_argument("--offline", action="store_true", help="never access network; use cache or placeholders")
+    p_meta.add_argument("--force", action="store_true", help="refresh Steam cache before exporting")
+
     p_verify = sub.add_parser("verify", help="verify TROPHY.TRP integrity and optionally run psp2pubcmd")
     p_verify.add_argument("trp", nargs="?", default=str(DEFAULT_OUT_DIR / "TROPHY.TRP"), help="path to TROPHY.TRP")
     p_verify.add_argument("--no-pubcmd", action="store_true", help="skip psp2pubcmd.exe validation")
@@ -1275,6 +1448,16 @@ def main(argv=None):
                 out_dir=Path(a.out),
                 lock_path=Path(a.lock),
                 icon0_path=Path(a.icon0) if a.icon0 else None,
+                store_dir=Path(a.store_dir),
+                offline=a.offline,
+                force=a.force,
+            )
+        elif a.cmd == "meta":
+            export_meta(
+                out_path=Path(a.out),
+                icons_zip=Path(a.icons_zip) if a.icons_zip else None,
+                lock_path=Path(a.lock),
+                cache_dir=Path(a.cache_dir) if a.cache_dir else None,
                 store_dir=Path(a.store_dir),
                 offline=a.offline,
                 force=a.force,

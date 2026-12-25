@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SUPERHOT for PS Vita · VPK builder</title>
+<meta name="description" content="Build the self-contained SUPERHOT PS Vita VPK from your own Steam PC copy. Everything happens locally in your browser.">
+<meta name="color-scheme" content="dark">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=VT323&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css?v=1">
+<link rel="icon" id="favicon" href="favicon.svg?v=1" type="image/svg+xml">
+</head>
+<body>
+<div class="crt" aria-hidden="true"></div>
+
+<!-- CRT HUD header: builder status on the left, clock or build timer on the right -->
+<div class="osd" aria-hidden="true">
+  <span id="osd-mode"></span>
+  <span id="osd-counter"></span>
+</div>
+<div class="release" aria-hidden="true">Release folder to scan</div>
+
+<main>
+  <header>
+    <p class="unit" aria-hidden="true">PIOS // SUPERHOT.EXE // SPHT00001 // RADICAL VITA</p>
+    <h1>SUPERHOT</h1>
+    <p class="dim">PS Vita port · self-contained VPK builder</p>
+  </header>
+
+  <section>
+    <input type="file" id="dir-input" webkitdirectory multiple hidden>
+    <button type="button" class="insert" id="drop"><span id="drop-label">Select game folder</span><span class="cursor" aria-hidden="true">_</span></button>
+    <p class="dim" id="hint">Select or drop your Steam <code>SUPERHOT</code> folder (build 27089675) anywhere on this screen.
+      Nothing leaves your computer. Requires desktop Chrome, Edge, or another Chromium browser.</p>
+    <p class="meter" id="progress" hidden><span id="progress-fill"></span><span id="progress-text"></span></p>
+    <p class="msg" id="status" role="status" aria-live="polite" hidden></p>
+    <button type="button" class="eject" id="save" hidden>Save SUPERHOT.vpk</button>
+    <details class="log" id="log-box" hidden><summary>Build log</summary><pre id="log"></pre></details>
+  </section>
+
+  <section>
+    <h2>Install</h2>
+    <ol>
+      <li id="shader-req">The Vita needs HENkaku or Ensō, VitaShell, and <code>libshacccg.suprx</code>
+        (<a href="https://samilops2.gitbook.io/vita-troubleshooting-guide/shader-compiler/extract-libshacccg.suprx">how to get it</a>)
+        for resumable first-launch shader compilation (cached afterwards). No <code>kubridge</code> or <code>FdFix</code> is required.</li>
+      <li>Copy <code>SUPERHOT.vpk</code> to <code>ux0:VPK/</code> over USB or FTP. Leave about 2.6 GB free on the memory card while installing (~1.25 GB once installed).</li>
+      <li>In VitaShell, press cross on <code>SUPERHOT.vpk</code> to install it. Delete the VPK afterwards.</li>
+      <li>Saves are stored under <code>ux0:data/radical/</code>. Controls: Left Stick moves, Right Stick aims, <code>R</code> shoots/uses, <code>L</code> jumps, face buttons handle actions/throw/Hotswitch, D-Pad navigates piOS menus, and <code>Start</code> pauses.</li>
+      <li><strong>Native Trophies (optional):</strong> the VPK packs all 25 PS Vita trophies (<code>SPHT00001_00</code>: 1 Platinum + 24 achievements). To enable native trophy popups on retail PS Vita hardware, install <strong>NoTrpDrm</strong> under <code>*main</code> in <code>ur0:tai/config.txt</code>; without it the game still runs normally. Local offline use only — never sync homebrew trophies to PSN.</li>
+    </ol>
+    <p class="dim">To update, build a new VPK and install it over the old one. Your saves stay untouched.</p>
+  </section>
+
+  <section class="credits">
+    <h2>Credits</h2>
+    <ul>
+      <li>SUPERHOT by SUPERHOT Team</li>
+      <li>Radical runtime and SUPERHOT PS Vita port by <a href="https://github.com/xob0t/superhot-radical">xob0t</a></li>
+      <li><a href="https://vitasdk.org">VitaSDK</a>, VitaShell by TheFloW, and HENkaku &amp; Ensō by Team Molecule</li>
+      <li>This page runs locally on <a href="https://pyodide.org">Pyodide</a>, NumPy, Pillow, python-lz4, brotli and UnityPy</li>
+    </ul>
+  </section>
+
+  <footer class="dim">
+    Fan project. Not affiliated with SUPERHOT Team.
+    <a href="https://github.com/xob0t/superhot-radical">Source</a><span id="version"></span>
+  </footer>
+</main>
+<script type="module" src="app.js?v=1"></script>
+</body>
+</html>
