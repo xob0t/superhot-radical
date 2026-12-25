@@ -1,15 +1,22 @@
 // Cleanroom PS Vita Dual-Kawase bloom downsample pass (240x136 -> 120x68 and 120x68 -> 60x34).
 // Bound to Hidden/BlurAndFlares pass 3 with vita-bloom-blur.vert.cg: 4 non-dependent diagonal
 // Kawase taps precomputed from VS _Offsets (100% non-dependent on PowerVR SGX543).
+// Preserves thin 1px red-dominant ASCII letter peak energy in menu/ASCII mode ONLY (gated by
+// t0.a, which down0 sets to 1.0 in menu mode and 0.0 in 3D mode, since BlurAndFlares pass 3
+// reflects zero FP uniforms — keeping 3D red enemies/bullets and white ASCII text untouched).
 uniform sampler2D _MainTex;
 
 half4 main(float2 uv0 : TEXCOORD0,
            float2 uv1 : TEXCOORD1,
            float2 uv2 : TEXCOORD2,
            float2 uv3 : TEXCOORD3) : COLOR {
-    half3 c = (half3)tex2D(_MainTex, uv0).rgb;
-    c += (half3)tex2D(_MainTex, uv1).rgb;
-    c += (half3)tex2D(_MainTex, uv2).rgb;
-    c += (half3)tex2D(_MainTex, uv3).rgb;
-    return half4(c * half(0.25), half(1.0));
+    half4 t0 = (half4)tex2D(_MainTex, uv0);
+    half4 t1 = (half4)tex2D(_MainTex, uv1);
+    half4 t2 = (half4)tex2D(_MainTex, uv2);
+    half4 t3 = (half4)tex2D(_MainTex, uv3);
+    half3 avg = (t0.rgb + t1.rgb + t2.rgb + t3.rgb) * half(0.25);
+    half3 peak = max(max(t0.rgb, t1.rgb), max(t2.rgb, t3.rgb));
+    half red_dom = saturate((peak.r - max(peak.g, peak.b)) * half(4.0));
+    half3 c = lerp(avg, peak, red_dom * (half(0.55) * t0.a));
+    return half4(c, t0.a);
 }

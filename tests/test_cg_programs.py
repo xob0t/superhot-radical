@@ -47,6 +47,7 @@ ZERO_ALPHA_VERIFIED_PASS_ALLOWLIST = frozenset({
     ("Legacy Shaders/Transparent/Cutout/Diffuse", 1),
     ("Legacy Shaders/Transparent/Cutout/Diffuse", 3),
     ("Standard", 1),
+    ("Hidden/BlurAndFlares", 2),
 })
 
 REQUIRED_ENTRIES = (
@@ -519,6 +520,16 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("lerp(avg, peak, half(0.85))", down0)
         self.assertIn("hdr_boost", down0)
         self.assertIn("red_hit", down0)
+        self.assertIn("half(0.012)", down0)
+        self.assertIn("half(18.0)", down0)
+        self.assertIn("lerp(r_avg, r_max, half(0.85))", down0)
+        self.assertIn("half3(0.48, 0.008, 0.015)", down0)
+        self.assertIn("half(0.0));", down0)
+        down1 = (CG_DIR / "vita-bloom-down1.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("red_dom", down1)
+        self.assertIn("lerp(avg, peak, red_dom * (half(0.55) * t0.a))", down1)
+        self.assertIn("return half4(c, t0.a);", down1)
+        self.assertNotIn("HAS_", down1, "BlurAndFlares pass 3 reflects zero FP uniforms")
         comp = (CG_DIR / "vita-bloom-composite.frag.cg").read_text(encoding="utf-8")
         self.assertIn("tex2D(_MainTex, uv)", comp)
         self.assertIn("tex2D(_LowRez, uv)", comp)

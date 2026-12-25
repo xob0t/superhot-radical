@@ -115,6 +115,7 @@ namespace SHCompat
         static bool s_DirectBBLogged;
         static bool s_BloomLogged;
         static int s_HotswitchBloomActiveCount;
+        static int s_TerminalBloomActiveCount;
         static Camera s_DirectBBCamera;
         static VitaDirectOverlay s_DirectBBOverlay;
         static bool s_DirectBBHasAnyUI;
@@ -338,12 +339,34 @@ namespace SHCompat
             if (!Enabled() || component == null)
                 return;
             if (component is BloomHotswitch)
-                s_HotswitchBloomActiveCount = active ? (s_HotswitchBloomActiveCount + 1) : Math.Max(0, s_HotswitchBloomActiveCount - 1);
+            {
+                s_HotswitchBloomActiveCount = active
+                    ? (s_HotswitchBloomActiveCount + 1)
+                    : Math.Max(0, s_HotswitchBloomActiveCount - 1);
+                return;
+            }
+            Bloom bl = component as Bloom;
+            if (bl != null)
+            {
+                string bn = bl.name ?? "";
+                if (bn.IndexOf("TerminalRedBloom", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    bn.IndexOf("TerminalBloom", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    s_TerminalBloomActiveCount = active
+                        ? (s_TerminalBloomActiveCount + 1)
+                        : Math.Max(0, s_TerminalBloomActiveCount - 1);
+                }
+            }
         }
 
         internal static bool IsHotswitchBloomActive()
         {
             return s_HotswitchBloomActiveCount > 0;
+        }
+
+        internal static bool IsTerminalBloomActive()
+        {
+            return s_TerminalBloomActiveCount > 0;
         }
 
         // --- Reversed-Z + DirectBB-aware _CustomProjectionMatrix (player hands & held weapons) ---
@@ -618,6 +641,8 @@ namespace SHCompat
             s_LastClearedSHGUI = null;
             s_DirectBBCamera = null;
             s_DirectBBOverlay = null;
+            s_HotswitchBloomActiveCount = 0;
+            s_TerminalBloomActiveCount = 0;
             s_PrimaryVignetteBehaviour = null;
             s_PrimarySubtitleBehaviour = null;
             s_PrimaryGradCCBehaviour = null;
@@ -2498,7 +2523,9 @@ namespace SHCompat
 
         internal static bool IsAsciiOverlayActive()
         {
-            return CyberspaceFlowControl.IsInAsciiOverlay || s_LastAsciiOverlay;
+            return CyberspaceFlowControl.IsInAsciiOverlay ||
+                   s_LastAsciiOverlay ||
+                   (s_TerminalBloomActiveCount > 0 && s_DirectBBHasAnyUI);
         }
 
         internal static bool IsBlacknessCameraEnabled()
@@ -2521,7 +2548,7 @@ namespace SHCompat
                     blockReason = "blacknessCamera";
                 return false;
             }
-            if (CyberspaceFlowControl.IsInAsciiOverlay || s_LastAsciiOverlay)
+            if (IsAsciiOverlayActive())
             {
                 if (s_DiagEnabled)
                     blockReason = "asciiOverlay";
@@ -2970,6 +2997,7 @@ namespace SHCompat
             s_BloomActive = false;
             s_BloomFusedOverlayActive = false;
             s_HotswitchBloomActiveCount = 0;
+            s_TerminalBloomActiveCount = 0;
             s_DirectBBCamera = null;
             s_DirectBBOverlay = null;
             s_DirectBBHasAnyUI = false;
@@ -3332,6 +3360,7 @@ namespace SHCompat
             if (string.IsNullOrEmpty(sceneName))
                 return true;
             return string.Equals(sceneName, "SHMenu", StringComparison.OrdinalIgnoreCase) ||
+                   string.Equals(sceneName, "_SEGWAYSTUB", StringComparison.OrdinalIgnoreCase) ||
                    string.Equals(sceneName, "PCFirst", StringComparison.OrdinalIgnoreCase);
         }
 
@@ -3599,10 +3628,11 @@ namespace SHCompat
             bool camReady = m_Camera != null &&
                             (sameFrameActive || (m_Camera.enabled && m_Camera.gameObject.activeInHierarchy && m_Camera.targetTexture == null));
 
-            // 2D menu scenes (SHMenu / PCFirst) and fullscreen black ASCII overlay cutscenes
-            // (chat, piOS, "they cracked the system", BootScreen, Credits, ApproachingBase,
-            // SHGUItempview blackouts): no DirectBB overlay canvas, but enable cheap 3-pass
-            // Vita menu bloom after BlitSHGUI to preserve cyan-white CRT + ruby-crimson glow.
+            // 2D menu scenes (SHMenu / _SEGWAYSTUB / PCFirst) and fullscreen ASCII / terminal
+            // overlay cutscenes (chat, piOS, "they cracked the system", BootScreen, Credits,
+            // ApproachingBase, 3D-scene TerminalBloom/BlackMenuIn chats): no DirectBB overlay
+            // canvas, but enable cheap 3-pass Vita menu bloom after BlitSHGUI to preserve
+            // cyan-white CRT + ruby-crimson glow.
             bool isMenu = VitaPostFX.IsCachedSceneMenu();
             bool isAsciiOverlay = !isMenu && VitaPostFX.IsAsciiOverlayActive() && !VitaPostFX.IsBlacknessCameraEnabled();
             if (isMenu || isAsciiOverlay)
@@ -4839,9 +4869,19 @@ namespace SHCompat
             if (m_MenuMode)
             {
                 // PC D3D11 equivalent of Vita's dual-scale cyan-white + ruby-crimson menu bloom:
-                //   1) White/cyan CRT glow via BrightPassFilter2 (_RedOnly=0) + horizontal-stretched blur
-                //   2) Red highlight glow via BrightPassFilter2 (_RedOnly=1) + wide horizontal CRT flare
+                //   1) Red highlight glow extracted at quarter-res m_BloomQ (_RedOnly=1, matching
+                //      stock TerminalRedBloom threshold -0.05) so thin 1px red strokes are never
+                //      dropped by a direct 8x downsample, then blurred into m_BloomS.
+                //   2) White/cyan CRT glow via BrightPassFilter2 (_RedOnly=0) at quarter-res + blur.
                 //   3) Additive combine + composite onto full-res sharp source.
+                m_BrightMat.SetVector(s_ThreshholdId, new Vector4(-0.05f, -0.05f, -0.05f, 1.0f));
+                m_BrightMat.SetVector(s_RedOnlyId, new Vector4(1.0f, 0.0f, 0.0f, 0.0f));
+                Graphics.Blit(source, m_BloomQ, m_BrightMat, 1);
+                m_BlurMat.SetVector(s_OffsetsId, new Vector4(2.20f / (float)m_BloomQ.width, 0.0f, 0.0f, 0.0f));
+                Graphics.Blit(m_BloomQ, m_BloomE, m_BlurMat, 4);
+                m_BlurMat.SetVector(s_OffsetsId, new Vector4(0.0f, 1.25f / (float)m_BloomE.height, 0.0f, 0.0f));
+                Graphics.Blit(m_BloomE, m_BloomS, m_BlurMat, 4);
+
                 m_BrightMat.SetVector(s_ThreshholdId, new Vector4(0.04f, 0.04f, 0.04f, 1.0f));
                 m_BrightMat.SetVector(s_RedOnlyId, Vector4.zero);
                 Graphics.Blit(source, m_BloomQ, m_BrightMat, 1);
@@ -4851,13 +4891,7 @@ namespace SHCompat
                 m_BlurMat.SetVector(s_OffsetsId, new Vector4(0.0f, 1.05f / (float)m_BloomE.height, 0.0f, 0.0f));
                 Graphics.Blit(m_BloomE, m_BloomQ, m_BlurMat, 4);
 
-                m_BrightMat.SetVector(s_ThreshholdId, new Vector4(0.04f, 0.04f, 0.04f, 1.0f));
-                m_BrightMat.SetVector(s_RedOnlyId, new Vector4(1.0f, 0.0f, 0.0f, 0.0f));
-                Graphics.Blit(source, m_BloomE, m_BrightMat, 1);
-                m_BlurMat.SetVector(s_OffsetsId, new Vector4(2.40f / (float)m_BloomE.width, 0.0f, 0.0f, 0.0f));
-                Graphics.Blit(m_BloomE, m_BloomS, m_BlurMat, 4);
-
-                m_BlendMat.SetFloat(s_IntensityId, 0.45f);
+                m_BlendMat.SetFloat(s_IntensityId, 1.25f);
                 m_BlendMat.SetTexture(s_ColorBufferId, m_BloomQ);
                 Graphics.Blit(m_BloomS, m_BloomE, m_BlendMat, 1);
 
