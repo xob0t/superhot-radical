@@ -32,8 +32,63 @@ class VitaTextureRuleTests(unittest.TestCase):
 
     def test_normal_maps_preserve_dxt5_and_cap_1024(self):
         opaque = np.full((8, 8, 4), 255, dtype=np.uint8)
+        for name in ("suit_man_VERD_diffuse_NRM", "beton_square_normal", "beton-pory-bump"):
+            self.assertTrue(bvt.is_normal_map(name), f"{name} must be detected as a normal map")
         fmt, w, h, mips, why = bvt.decide("suit_man_VERD_diffuse_NRM", 4096, 4096, 12, 13, 1, opaque)
         self.assertEqual((fmt, w, h, mips, why), ("DXT5", 1024, 1024, 11, "cap"))
+        fmt, w, h, mips, why = bvt.decide("beton-pory-bump", 4096, 4096, 29, 13, 1, opaque)
+        self.assertEqual((fmt, w, h, mips, why), ("DXT5", 1024, 1024, 11, "cap"))
+        self.assertFalse(bvt.is_normal_map("doublebeton_diffuse-czystezacieki"))
+
+    def test_normal_map_resample_and_mip_chain_never_premultiply_alpha(self):
+        # DXT5nm packs normal X into A and Y into G; premultiplying RGB by A zeroes G whenever A == 0.
+        src = np.zeros((16, 16, 4), dtype=np.uint8)
+        src[..., 1] = 128  # Y = 0.5 everywhere
+        src[..., 3] = 0    # X = 0 (alpha == 0) in most texels
+        src[:4, :4, 3] = 255
+
+        # Straight-alpha resample preserves exact G == 128 even where A == 0.
+        straight = bvt.resample(src, 8, 8, point=False, premultiply_alpha=False)
+        self.assertEqual(straight.shape, (8, 8, 4))
+        self.assertEqual(int(straight[..., 1].min()), 128)
+        self.assertEqual(int(straight[..., 1].max()), 128)
+        self.assertEqual(int(straight[6, 6, 3]), 0)
+        self.assertEqual(int(straight[6, 6, 1]), 128)
+
+        # Standard premultiplied resample zeroes G where A == 0 (for regular diffuse/cutout textures).
+        premult = bvt.resample(src, 8, 8, point=False, premultiply_alpha=True)
+        self.assertEqual(int(premult[6, 6, 1]), 0)
+
+        # encode_mip_chain with premultiply_alpha=False preserves G == 128 across every mip level
+        # both on legacy subst.py (fallback via _downsample_straight + encode) and when subst.mip_chain
+        # accepts premultiply_alpha.
+        from types import SimpleNamespace
+
+        recorded_levels = []
+
+        def fake_encode(level, fmt):
+            recorded_levels.append(level.copy())
+            return level.tobytes()
+
+        legacy_subst = SimpleNamespace(
+            encode=fake_encode,
+            mip_chain=lambda rgba, fmt, mips: (_ for _ in ()).throw(AssertionError("must not call premult mip_chain")),
+        )
+        bvt.encode_mip_chain(legacy_subst, straight, "DXT5", 4, premultiply_alpha=False)
+        self.assertEqual([lv.shape[:2] for lv in recorded_levels], [(8, 8), (4, 4), (2, 2), (1, 1)])
+        for lv in recorded_levels:
+            self.assertEqual(int(lv[..., 1].min()), 128)
+            self.assertEqual(int(lv[..., 1].max()), 128)
+
+        delegated = []
+
+        def modern_mip_chain(rgba, fmt, mips, *, premultiply_alpha=True):
+            delegated.append((fmt, mips, premultiply_alpha))
+            return b"ok"
+
+        modern_subst = SimpleNamespace(encode=fake_encode, mip_chain=modern_mip_chain)
+        self.assertEqual(bvt.encode_mip_chain(modern_subst, straight, "DXT5", 4, premultiply_alpha=False), b"ok")
+        self.assertEqual(delegated, [("DXT5", 4, False)])
 
     def test_diffuse_and_bc6h_conversion(self):
         opaque = np.full((8, 8, 4), 255, dtype=np.uint8)

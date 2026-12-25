@@ -10,6 +10,7 @@ POSTFX_PASS = REPO / "recovered" / "passes" / "VitaPostFX.cs"
 SCRIPTOPT_COMPAT = REPO / "recovered" / "compat" / "VitaScriptOpt.cs"
 SCRIPTOPT_PASS = REPO / "recovered" / "passes" / "VitaScriptOpt.cs"
 STATIC_BATCH_COMPAT = REPO / "recovered" / "compat" / "VitaStaticBatch.cs"
+SPAWN_EFFECT_COMPAT = REPO / "recovered" / "compat" / "VitaSpawnEffect.cs"
 
 
 def _extract_method(src: str, signature_prefix: str) -> str:
@@ -163,6 +164,33 @@ class VitaSuppressRestoreContractTests(unittest.TestCase):
             "SetObjectPosition",
         ):
             self.assertIn(required, excluded)
+
+    def test_want_post_gui_fade_fallback_checks_post_gui_behaviour(self):
+        compat_src = POSTFX_COMPAT.read_text(encoding="utf-8")
+        fn = _extract_method(compat_src, "internal static bool WantPostGuiFadeFallback()")
+        self.assertIn("s_PrimaryPostGuiFadeBehaviour != null", fn)
+        self.assertIn("s_PostGuiFadePower", fn)
+        self.assertNotIn("s_PrimaryPreGuiFadeBehaviour", fn)
+
+    def test_vita_spawn_effect_schedules_delayed_destroy_when_renderer_missing(self):
+        src = SPAWN_EFFECT_COMPAT.read_text(encoding="utf-8")
+        play_fn = _extract_method(src, "public static bool TryStartSculptureDisappear(")
+        r_null_block = play_fn.split("if (r == null)", 1)[1].split("ApplyMpb(", 1)[0]
+        self.assertIn("if (delay <= 0f)", r_null_block)
+        self.assertIn("Object.Destroy(go);", r_null_block)
+        self.assertIn("DestroyOnFinish = go", r_null_block)
+        self.assertIn("AddOrReplaceEntry(", r_null_block)
+
+        add_fn = _extract_method(src, "static void AddOrReplaceEntry(")
+        self.assertIn("entry.Renderer == null && entry.DestroyOnFinish == null", add_fn)
+
+        tick_fn = _extract_method(src, "public static void Tick(")
+        r_null_tick = tick_fn.split("if (e.Renderer == null)", 1)[1].split("if (!e.Renderer.gameObject", 1)[0]
+        self.assertIn("e.DestroyOnFinish == null", r_null_tick)
+        self.assertIn("Object.Destroy(e.DestroyOnFinish);", r_null_tick)
+
+        clear_fn = _extract_method(src, "internal static void ClearForUnloadedScene(")
+        self.assertIn("e.Renderer != null ? e.Renderer.gameObject : e.DestroyOnFinish", clear_fn)
 
 
 if __name__ == "__main__":

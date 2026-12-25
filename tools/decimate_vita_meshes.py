@@ -42,6 +42,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -70,6 +71,14 @@ DEFAULT_TARGET_TRIS = 200
 DEFAULT_TARGET_CAP = 2500
 DEFAULT_MIN_RATIO = 0.18
 DEFAULT_MAX_ERROR = 0.015
+
+# Hard post-decimation geometry quality guards (always enforced in Python).
+# Any decimated submesh whose total triangle surface area ratio falls outside
+# [MIN_AREA_RATIO, MAX_AREA_RATIO] or whose max triangle edge length grows by
+# more than MAX_EDGE_RATIO is rejected so the original submesh stays intact.
+MIN_AREA_RATIO = 0.80
+MAX_AREA_RATIO = 1.25
+MAX_EDGE_RATIO = 1.50
 
 # Components on a GameObject or any Transform ancestor that disqualify a
 # readable (m_IsReadable == True) mesh from static-prop decimation.
@@ -101,6 +110,19 @@ SAFE_STATIC_READABLE_SCRIPTS = frozenset({
     "PiotrThis",
     "RendererWrapper",
 })
+
+# MonoBehaviours whose meshes — including static-batched submeshes inside
+# Combined Mesh (root: scene) — must never be decimated (thin spline cables /
+# procedural wires whose extreme aspect ratios produce chord explosions).
+EXCLUDED_SUBMESH_SCRIPTS = frozenset({
+    "Wire",
+    "WirePathPointList",
+    "WirePathControlPoint",
+})
+
+# GameObject name pattern matching Wire cable instances even when script
+# references are absent or resolved differently.
+WIRE_NAME_RE = re.compile(r"(?:^|[^a-z])wires?(?![a-z])", re.IGNORECASE)
 
 QEM_SOURCE = HERE / "qem_decimate.cpp"
 
@@ -432,12 +454,16 @@ def scan_mesh_references(data_dir: Path) -> tuple[
     set[tuple[str, int]],
     set[tuple[str, int]],
     set[tuple[str, int]],
+    set[tuple[str, int, int | None]],
 ]:
     """Scan all serialized files in `data_dir` to classify Mesh safety and usage.
 
     Returns `(collider_meshes, skinned_meshes, particle_meshes,
-              static_readable_meshes, non_lightmapped_meshes)` where each set
-    contains `(filename_lower, path_id)` keys.
+              static_readable_meshes, non_lightmapped_meshes, excluded_submeshes)`
+    where the first five sets contain `(filename_lower, path_id)` keys and
+    `excluded_submeshes` contains `(filename_lower, path_id, submesh_idx_or_None)`
+    entries for meshes/submeshes owned by excluded components/names (e.g. `Wire`),
+    including static-batched submeshes inside non-readable `Combined Mesh` assets.
     """
     import UnityPy
 
@@ -463,6 +489,7 @@ def scan_mesh_references(data_dir: Path) -> tuple[
     collider_meshes: set[tuple[str, int]] = set()
     skinned_meshes: set[tuple[str, int]] = set()
     particle_meshes: set[tuple[str, int]] = set()
+    excluded_submeshes: set[tuple[str, int, int | None]] = set()
     # key -> list of (is_level, has_mr, is_lightmapped, has_dynamic_comp, mb_names)
     mesh_usages: dict[tuple[str, int], list[tuple[bool, bool, bool, bool, frozenset[str]]]] = {}
 
@@ -478,6 +505,7 @@ def scan_mesh_references(data_dir: Path) -> tuple[
         fname = af.name.lower()
         is_level = fname.startswith("level")
 
+        go_names: dict[int, str] = {}
         tf_to_go: dict[int, int] = {}
         go_to_tf: dict[int, int] = {}
         tf_parent: dict[int, int] = {}
@@ -485,10 +513,14 @@ def scan_mesh_references(data_dir: Path) -> tuple[
         go_mbs: dict[int, set[str]] = {}
         go_mf: dict[int, list[tuple[str, int]]] = {}
         go_mr_lm: dict[int, int] = {}
+        go_mr_submeshes: dict[int, tuple[int, ...]] = {}
 
         for pid, obj in af.objects.items():
             tname = obj.type.name
-            if tname in ("Transform", "RectTransform"):
+            if tname == "GameObject":
+                d = obj.parse_as_dict()
+                go_names[pid] = str(d.get("m_Name", ""))
+            elif tname in ("Transform", "RectTransform"):
                 d = obj.parse_as_dict()
                 g = d.get("m_GameObject") or {}
                 if int(g.get("m_FileID", 0)) == 0 and int(g.get("m_PathID", 0)) != 0:
@@ -530,7 +562,16 @@ def scan_mesh_references(data_dir: Path) -> tuple[
                 d = obj.parse_as_dict()
                 g = d.get("m_GameObject") or {}
                 if int(g.get("m_FileID", 0)) == 0 and int(g.get("m_PathID", 0)) != 0:
-                    go_mr_lm[int(g["m_PathID"])] = int(d.get("m_LightmapIndex", 65535))
+                    gpid = int(g["m_PathID"])
+                    go_mr_lm[gpid] = int(d.get("m_LightmapIndex", 65535))
+                    sbi = d.get("m_StaticBatchInfo") or {}
+                    first_sm = int(sbi.get("firstSubMesh", 0))
+                    sm_count = int(sbi.get("subMeshCount", 0))
+                    if sm_count > 0:
+                        go_mr_submeshes[gpid] = tuple(range(first_sm, first_sm + sm_count))
+                    else:
+                        subset = d.get("m_SubsetIndices") or []
+                        go_mr_submeshes[gpid] = tuple(int(x) for x in subset) if subset else ()
             elif tname in DYNAMIC_ANCESTOR_COMPONENTS:
                 d = obj.parse_as_dict()
                 g = d.get("m_GameObject") or {}
@@ -568,8 +609,16 @@ def scan_mesh_references(data_dir: Path) -> tuple[
             has_mr = gpid in go_mr_lm
             is_lm = has_mr and (go_mr_lm[gpid] < 65534)
             mb_frozen = frozenset(mbs)
+            is_wire = bool(mb_frozen & EXCLUDED_SUBMESH_SCRIPTS) or bool(WIRE_NAME_RE.search(go_names.get(gpid, "")))
+            sm_indices = go_mr_submeshes.get(gpid, ())
             for mref in mrefs:
                 mesh_usages.setdefault(mref, []).append((is_level, has_mr, is_lm, has_dyn, mb_frozen))
+                if is_wire:
+                    if sm_indices:
+                        for si in sm_indices:
+                            excluded_submeshes.add((mref[0], mref[1], si))
+                    else:
+                        excluded_submeshes.add((mref[0], mref[1], None))
 
     hard_excluded = collider_meshes | skinned_meshes | particle_meshes
     static_readable_meshes: set[tuple[str, int]] = set()
@@ -585,7 +634,14 @@ def scan_mesh_references(data_dir: Path) -> tuple[
         ):
             static_readable_meshes.add(key)
 
-    return collider_meshes, skinned_meshes, particle_meshes, static_readable_meshes, non_lightmapped_meshes
+    return (
+        collider_meshes,
+        skinned_meshes,
+        particle_meshes,
+        static_readable_meshes,
+        non_lightmapped_meshes,
+        excluded_submeshes,
+    )
 
 
 def scan_excluded_meshes(data_dir: Path) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
@@ -593,8 +649,90 @@ def scan_excluded_meshes(data_dir: Path) -> tuple[set[tuple[str, int]], set[tupl
 
     Returns `(collider_meshes, skinned_meshes)` sets of `(filename_lower, path_id)`.
     """
-    collider_meshes, skinned_meshes, _, _, _ = scan_mesh_references(data_dir)
+    collider_meshes, skinned_meshes, _, _, _, _ = scan_mesh_references(data_dir)
     return collider_meshes, skinned_meshes
+
+
+def is_submesh_excluded(
+    file_name: str,
+    path_id: int,
+    submesh_idx: int,
+    excluded_submeshes: set[tuple[str, int, int | None]] | None,
+) -> bool:
+    """Return True if `(file_name, path_id, submesh_idx)` or the whole mesh is excluded."""
+    if not excluded_submeshes:
+        return False
+    fkey = file_name.lower()
+    pid = int(path_id)
+    return (fkey, pid, None) in excluded_submeshes or (fkey, pid, int(submesh_idx)) in excluded_submeshes
+
+
+def _mesh_geometry_metrics(pos, indices) -> tuple[float, float]:
+    """Compute `(total_surface_area, max_triangle_edge_length)` for a triangle index list."""
+    import numpy as np
+
+    tris = np.asarray(indices, dtype=np.int64).reshape(-1, 3)
+    if len(tris) == 0:
+        return 0.0, 0.0
+    p0 = pos[tris[:, 0]].astype(np.float64, copy=False)
+    p1 = pos[tris[:, 1]].astype(np.float64, copy=False)
+    p2 = pos[tris[:, 2]].astype(np.float64, copy=False)
+    e01 = p1 - p0
+    e12 = p2 - p1
+    e20 = p0 - p2
+    area = float(0.5 * np.linalg.norm(np.cross(e01, -e20), axis=1).sum())
+    max_edge_sq = max(
+        float(np.einsum("ij,ij->i", e01, e01).max()),
+        float(np.einsum("ij,ij->i", e12, e12).max()),
+        float(np.einsum("ij,ij->i", e20, e20).max()),
+    )
+    return area, float(np.sqrt(max_edge_sq))
+
+
+def check_decimation_quality(
+    pos,
+    orig_indices,
+    new_indices,
+    *,
+    min_area_ratio: float = MIN_AREA_RATIO,
+    max_area_ratio: float = MAX_AREA_RATIO,
+    max_edge_ratio: float = MAX_EDGE_RATIO,
+) -> tuple[bool, str | None, dict[str, float]]:
+    """Enforce hard post-decimation geometry quality guards.
+
+    Rejects any decimated submesh whose total triangle surface area ratio falls
+    outside `[min_area_ratio, max_area_ratio]` (default `[0.80, 1.25]`) OR whose
+    maximum triangle edge length increases by more than `max_edge_ratio` (default
+    `1.50x`), keeping the original submesh intact.
+    """
+    orig_area, orig_max_edge = _mesh_geometry_metrics(pos, orig_indices)
+    new_area, new_max_edge = _mesh_geometry_metrics(pos, new_indices)
+    if orig_area <= 1e-12 or orig_max_edge <= 1e-12:
+        return False, "DegenerateOriginal", {
+            "orig_area": orig_area,
+            "new_area": new_area,
+            "area_ratio": 0.0,
+            "orig_max_edge": orig_max_edge,
+            "new_max_edge": new_max_edge,
+            "edge_ratio": 0.0,
+        }
+    area_ratio = new_area / orig_area
+    edge_ratio = new_max_edge / orig_max_edge
+    metrics = {
+        "orig_area": orig_area,
+        "new_area": new_area,
+        "area_ratio": area_ratio,
+        "orig_max_edge": orig_max_edge,
+        "new_max_edge": new_max_edge,
+        "edge_ratio": edge_ratio,
+    }
+    if area_ratio < min_area_ratio:
+        return False, "AreaCollapse", metrics
+    if area_ratio > max_area_ratio:
+        return False, "AreaExplosion", metrics
+    if edge_ratio > max_edge_ratio:
+        return False, "MaxEdgeExplosion", metrics
+    return True, None, metrics
 
 
 def is_mesh_eligible(file_name: str, path_id: int, parsed: dict,
@@ -954,6 +1092,10 @@ def _run_decimation(
     min_ratio: float = DEFAULT_MIN_RATIO,
     max_error: float = DEFAULT_MAX_ERROR,
     lock_border: bool = False,
+    min_area_ratio: float = MIN_AREA_RATIO,
+    max_area_ratio: float = MAX_AREA_RATIO,
+    max_edge_ratio: float = MAX_EDGE_RATIO,
+    only_files: set[str] | None = None,
     cache_dir: Path | None = None,
     recorded: dict[str, dict] | None = None,
     compacted_assets_by_key: dict[str, dict] | None = None,
@@ -977,6 +1119,7 @@ def _run_decimation(
         particle_meshes,
         static_readable_meshes,
         non_lightmapped_meshes,
+        excluded_submeshes,
     ) = scan_mesh_references(data_dir)
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -990,10 +1133,14 @@ def _run_decimation(
     total_tris_before = 0
     total_tris_after = 0
     excluded_counts: dict[str, int] = {}
+    quality_rejected: dict[str, int] = {}
     compacted_assets_by_key = compacted_assets_by_key or {}
+    only_keys = {f.lower() for f in only_files} if only_files is not None else None
 
     with QemWorker(qem_exe) as worker:
         for src_orig in iter_serialized_files(data_dir):
+            if only_keys is not None and src_orig.name.lower() not in only_keys:
+                continue
             try:
                 env = UnityPy.load(str(src_orig))
             except Exception:  # noqa: BLE001
@@ -1024,6 +1171,10 @@ def _run_decimation(
                 if not dense_sms:
                     continue
 
+                if (fkey, int(pid), None) in excluded_submeshes:
+                    excluded_counts["Wire"] = excluded_counts.get("Wire", 0) + 1
+                    continue
+
                 ok, reason = is_mesh_eligible(
                     fname, pid, d, collider_meshes, skinned_meshes,
                     static_readable_meshes=static_readable_meshes,
@@ -1047,6 +1198,9 @@ def _run_decimation(
 
                 sub_patches: dict[int, bytes] = {}
                 for si, sm in dense_sms:
+                    if is_submesh_excluded(fname, pid, si, excluded_submeshes):
+                        excluded_counts["WireSubMesh"] = excluded_counts.get("WireSubMesh", 0) + 1
+                        continue
                     first_byte = int(sm["firstByte"])
                     icount = int(sm["indexCount"])
                     base_v = int(sm.get("baseVertex", 0))
@@ -1062,6 +1216,15 @@ def _run_decimation(
                     )
                     new_tris = len(new_eff) // 3
                     if new_tris == 0 or new_tris >= orig_tris:
+                        continue
+                    q_ok, q_reason, _ = check_decimation_quality(
+                        pos, eff_idx, new_eff,
+                        min_area_ratio=min_area_ratio,
+                        max_area_ratio=max_area_ratio,
+                        max_edge_ratio=max_edge_ratio,
+                    )
+                    if not q_ok:
+                        quality_rejected[q_reason] = quality_rejected.get(q_reason, 0) + 1
                         continue
                     new_raw = (new_eff.astype(np.int64) - base_v)
                     if new_raw.min() < 0 or (idx_fmt == 0 and new_raw.max() > 65535):
@@ -1150,11 +1313,16 @@ def _run_decimation(
         "min_ratio": min_ratio,
         "max_error": max_error,
         "lock_border": lock_border,
+        "min_area_ratio": min_area_ratio,
+        "max_area_ratio": max_area_ratio,
+        "max_edge_ratio": max_edge_ratio,
         "collider_meshes_excluded": len(collider_meshes),
         "skinned_meshes_excluded": len(skinned_meshes),
         "particle_meshes_excluded": len(particle_meshes),
+        "wire_submeshes_excluded": len(excluded_submeshes),
         "static_readable_meshes_allowed": len(static_readable_meshes),
         "dense_meshes_excluded": excluded_counts,
+        "quality_rejected": quality_rejected,
         "files_patched": len(decimated_entries),
         "meshes_decimated": total_meshes,
         "readable_meshes_decimated": total_readable_meshes,
@@ -1174,6 +1342,7 @@ def decimate_dir(data_dir: Path, out_dir: Path, *,
                  min_ratio: float = DEFAULT_MIN_RATIO,
                  max_error: float = DEFAULT_MAX_ERROR,
                  lock_border: bool = False,
+                 only_files: set[str] | None = None,
                  cache_dir: Path | None = None) -> dict:
     """Decimate eligible static meshes directly from `data_dir` (SH_Data) into `out_dir`."""
     data_dir = Path(data_dir).resolve()
@@ -1187,6 +1356,7 @@ def decimate_dir(data_dir: Path, out_dir: Path, *,
         min_ratio=min_ratio,
         max_error=max_error,
         lock_border=lock_border,
+        only_files=only_files,
         cache_dir=cache_dir,
     )
     return summary
