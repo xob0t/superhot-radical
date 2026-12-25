@@ -341,6 +341,14 @@ class VitaStagingTests(unittest.TestCase):
             (pack / "consolidated").mkdir(parents=True)
             con_lvl15 = pack / "consolidated" / "level15"
             con_lvl15.write_bytes(b"CONS_LEVEL15_STATIC")
+            rules_sha = stage_data.consolidate_vita_static_batches.CONSOLIDATION_RULES_DIGEST
+            staging["static_batch_consolidate"] = {
+                "version": stage_data.consolidate_vita_static_batches.CONSOLIDATION_VERSION,
+                "rules_sha256": rules_sha,
+                "levels_patched": 1,
+                "renderers_disabled": 100,
+                "draws_saved": 553,
+            }
             staging["consolidated"] = [{
                 "name": "level15",
                 "size": staging["files"]["level15"]["size"],
@@ -349,6 +357,7 @@ class VitaStagingTests(unittest.TestCase):
                 "base_sha256": stage_data.file_sha256(dec_lvl15),
                 "consolidated_size": con_lvl15.stat().st_size,
                 "consolidated_sha256": stage_data.file_sha256(con_lvl15),
+                "rules_sha256": rules_sha,
                 "draws_saved": 553,
             }]
             (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
@@ -362,6 +371,24 @@ class VitaStagingTests(unittest.TestCase):
 
                 # Tampered consolidated file must fail verification.
                 con_lvl15.write_bytes(b"TAMPERED_LEVEL15!!!")
+                with self.assertRaises(SystemExit):
+                    stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+                con_lvl15.write_bytes(b"CONS_LEVEL15_STATIC")
+
+                # Stale per-entry rules_sha256 must fail verification.
+                staging["consolidated"][0]["rules_sha256"] = "0" * 64
+                (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+                staging["consolidated"][0]["rules_sha256"] = rules_sha
+
+                # Stale or missing static_batch_consolidate.rules_sha256 must fail verification.
+                staging["static_batch_consolidate"]["rules_sha256"] = "f" * 64
+                (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+                del staging["static_batch_consolidate"]
+                (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
                 with self.assertRaises(SystemExit):
                     stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
 

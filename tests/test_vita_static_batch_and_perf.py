@@ -68,6 +68,12 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
             "BreakGlass",
             "PejAiController",
             "PejAiBodyPart",
+            '"Wire"',
+            "meshColor32Cache",
+            "m.colors32",
+            "outColors32",
+            "combined.colors32",
+            "new Color32(255, 255, 255, 255)",
         ):
             self.assertIn(token, src)
         # Safety: zero scene names, prefab names, or hardcoded object paths in VitaStaticBatch.cs.
