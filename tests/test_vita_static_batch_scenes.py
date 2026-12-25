@@ -37,6 +37,7 @@ VERIFIED_BENIGN_BATCH_SCRIPTS = frozenset({
     "ObjectRotator",
     "ObjectSinner",
     "EndlessWaveManager",
+    "MonitorScreenDistributor",
 })
 
 REQUIRED_DYNAMIC_EXCLUSIONS = (
@@ -450,7 +451,9 @@ def simulate_vita_static_batch_scenes(data: Path, cfg: dict) -> dict:
 class VitaStaticBatchSceneAuditTests(unittest.TestCase):
     def test_parsed_exclusions_include_dynamic_cutscene_and_tunnel_scripts(self):
         cfg = parse_vita_static_batch_config()
-        self.assertGreaterEqual(len(cfg["excluded"]), 64)
+        self.assertGreaterEqual(len(cfg["excluded"]), 63)
+        self.assertNotIn("MonitorScreenDistributor", cfg["excluded"])
+        self.assertIn("MonitorScreenController", cfg["excluded"])
         self.assertEqual(cfg["min_renderers"], 16)
         self.assertEqual(cfg["max_chunk_vertices"], 60000)
         for script_name in REQUIRED_DYNAMIC_EXCLUSIONS:

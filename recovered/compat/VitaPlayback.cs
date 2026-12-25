@@ -24,6 +24,8 @@ namespace SHCompat
             new Dictionary<SHTimeline, TimelineSnapshot>();
         static readonly HashSet<int> mimicWrapperIds = new HashSet<int>();
         static readonly List<RendererWrapper> mimicWrappers = new List<RendererWrapper>();
+        static readonly Dictionary<SHMimicObject, byte> mimicActiveState =
+            new Dictionary<SHMimicObject, byte>();
         static bool releasingMimicWrappers;
         static bool inPlaybackScenePrep;
         static SHMimicsManager sourceManager;
@@ -349,14 +351,119 @@ namespace SHCompat
             mimicObj.SetMimicObjectActive(kf.Visible);
         }
 
+        public static bool UseScratchReplayParticles()
+        {
+            return VitaPostFX.Enabled() || LevelSetup.IsEndless;
+        }
+
+        public static ParticleSystem.Particle[] ResolveSingleFrameParticles(
+            SHParticleSystemTimeKeyFrame kf, SHMimicComponent mimicComp)
+        {
+            if (kf != null && kf.Particles != null)
+                return kf.Particles;
+            return mimicComp != null ? mimicComp.PrevParticles : null;
+        }
+
+        public static void SetMimicObjectActiveFast(SHMimicObject mimic, bool active)
+        {
+            if (mimic == null)
+                return;
+            GameObject go = mimic.MimicObject;
+            if (go == null)
+                return;
+            if (!VitaPostFX.Enabled())
+            {
+                if (go.activeSelf != active)
+                    go.SetActive(active);
+                return;
+            }
+            byte want = active ? (byte)1 : (byte)0;
+            byte cached;
+            if (mimicActiveState.TryGetValue(mimic, out cached))
+            {
+                if (cached == want)
+                    return;
+            }
+            else if (go.activeSelf == active)
+            {
+                mimicActiveState[mimic] = want;
+                return;
+            }
+            go.SetActive(active);
+            mimicActiveState[mimic] = want;
+        }
+
+        static bool IsMimicActiveCached(SHMimicObject mimic)
+        {
+            if (mimic == null)
+                return false;
+            byte cached;
+            if (mimicActiveState.TryGetValue(mimic, out cached))
+                return cached != 0;
+            GameObject go = mimic.MimicObject;
+            bool act = go != null && go.activeSelf;
+            mimicActiveState[mimic] = act ? (byte)1 : (byte)0;
+            return act;
+        }
+
+        // Fast path for SHMimicObject.UpdateMimicObject(float) on Vita:
+        // - Skips all Unity icalls and secondary timelines for out-of-range inactive mimics
+        //   (before kf[0].Time > 0 or after a Visible=false final keyframe).
+        // - Skips secondary material/particle timelines when Timelines[0] leaves the mimic inactive.
+        public static bool TryFastUpdateMimicObject(SHMimicObject mimic, float time)
+        {
+            if (!VitaPostFX.Enabled() || mimic == null || mimic.IsHidden)
+                return false;
+            if (mimic is SHCameraMimicObject || mimic is SHEnemyBodyMimicObject)
+                return false;
+            var timelines = mimic.Timelines;
+            if (timelines == null || timelines.Count == 0)
+                return true;
+            SHTimeline primary = timelines[0];
+            if (primary == null)
+                return false;
+            SHKeyFrame[] kfs = primary.TimelineForPlayback;
+            if (kfs == null || kfs.Length == 0)
+                return true;
+            if (time < kfs[0].Time && kfs[0].Time > 0f)
+            {
+                SetMimicObjectActiveFast(mimic, false);
+                return true;
+            }
+            SHKeyFrame last = kfs[kfs.Length - 1];
+            if (time > last.Time && !last.Visible)
+            {
+                SetMimicObjectActiveFast(mimic, false);
+                return true;
+            }
+            primary.UpdateMimicObject(mimic, time);
+            int count = timelines.Count;
+            if (count <= 1 || !IsMimicActiveCached(mimic))
+                return true;
+            for (int i = 1; i < count; ++i)
+                timelines[i].UpdateMimicObject(mimic, time);
+            return true;
+        }
+
+        public static bool ShouldUpdateSkinnedBones(SHSkinnedMeshMimicObject sm)
+        {
+            if (sm == null || sm.IsHidden)
+                return false;
+            if (!VitaPostFX.Enabled())
+                return true;
+            return IsMimicActiveCached(sm);
+        }
+
         public static bool ShouldTick(LevelFlowControl flow)
         {
             return VitaPostFX.Enabled() && flow.EndWithReplay && frame != Time.frameCount &&
                    SHReplaysManager.Instance.IsRecording && !SHReplaysManager.Instance.Playback;
         }
 
-        static void PrewarmMimicMaterials(GameObject go)
+        static void PrewarmMimicMaterials(SHMimicObject leaf)
         {
+            if (leaf == null || leaf.Timelines == null || leaf.Timelines.Count <= 1) return;
+            GameObject go = leaf.MimicObject;
             if (go == null) return;
             var rw = go.GetComponent<RendererWrapper>();
             if (rw == null) return;
@@ -468,8 +575,8 @@ namespace SHCompat
             if (!VitaPostFX.Enabled() || ps == null)
                 return;
             int cap = VitaScriptOpt.MaxBurstParticles();
-            if (cap <= 0)
-                return;
+            if (cap <= 0 || cap > 24)
+                cap = 24;
             var main = ps.main;
             if (main.maxParticles > cap)
                 main.maxParticles = cap;
@@ -507,7 +614,7 @@ namespace SHCompat
             try
             {
                 leaf.PrepareMimicObject(owner);
-                PrewarmMimicMaterials(leaf.MimicObject);
+                PrewarmMimicMaterials(leaf);
                 ready.Add(leaf);
                 return true;
             }
@@ -1339,6 +1446,7 @@ namespace SHCompat
             timelinesReady.Clear();
             snapshottedLeaves.Clear();
             timelineSnapshots.Clear();
+            mimicActiveState.Clear();
             sourceManager = null;
             stage = 0;
             tlStage = 0;

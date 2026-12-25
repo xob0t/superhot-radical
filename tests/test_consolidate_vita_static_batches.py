@@ -155,6 +155,15 @@ class ConsolidateVitaStaticBatchesUnitTests(unittest.TestCase):
         self.assertIsNone(consol.parse_monitor_screen_material_list(raw2 + b"\x00\x00\x00\x00"))
         self.assertIsNone(consol.parse_monitor_screen_material_list(raw2[:-4]))
 
+        # MonitorScreenDistributor MaxDelay parser: valid instant/delayed payloads & fail-closed truncation.
+        dist_body = struct.pack("<iqiiii", 7, 10, 1, 1, 24, 0) + struct.pack("<B3xfB3x", 0, -1.0, 0)
+        self.assertEqual(consol.parse_monitor_screen_distributor_max_delay(_make_mb_raw(573, 1, 99, "", dist_body)), -1.0)
+        dist_delayed = struct.pack("<iqiiii", 4, 35, 13, 13, 24, 4) + b"Test" + struct.pack("<B3xfB3x", 0, 2.5, 1)
+        self.assertAlmostEqual(
+            consol.parse_monitor_screen_distributor_max_delay(_make_mb_raw(1849, 1, 99, "", dist_delayed)), 2.5
+        )
+        self.assertIsNone(consol.parse_monitor_screen_distributor_max_delay(b"\x00" * 16))
+
 
 class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
     def test_all_39_scenes_have_zero_excluded_or_cross_target_merge_members(self):
@@ -188,7 +197,9 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
                 level30_touched = plan["touched_mrs"]
 
             # Independently verify every MR in every cross-renderer merge group has zero excluded
-            # components or cross-object visibility targets on self or any ancestor.
+            # components or cross-object visibility targets on self or any ancestor (allowing only
+            # unclaimed opaque shell slots of MonitorScreenController MRs).
+            monitor_mrs = plan["monitor_mrs"]
             for gk, items in plan["merge_groups"].items():
                 for mr_pid, _, _, _ in items:
                     _, mr = mrs[mr_pid]
@@ -198,6 +209,10 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
                     while cur and seen < 256:
                         reasons = comps_by_go.get(cur)
                         if reasons:
+                            if mr_pid in monitor_mrs and cur == go_id and reasons == {"MonitorScreenController"}:
+                                cur = parent_go.get(cur, 0)
+                                seen += 1
+                                continue
                             go_name = objs.get(go_id, {}).get("m_Name", "?")
                             anc_name = objs.get(cur, {}).get("m_Name", "?")
                             violations.append(
@@ -207,13 +222,36 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
                         cur = parent_go.get(cur, 0)
                         seen += 1
 
+            # Independently verify every cross-controller monitor-screen group only contains
+            # MonitorScreenController MRs with zero non-monitor exclusions, zero switcher ancestors,
+            # and zero external script targets.
+            switcher_gos = plan["monitor_switcher_gos"]
+            ext_targets = plan["external_monitor_targets"]
+            for sgkey, items in plan["monitor_merge_groups"].items():
+                for mr_pid, _, _, _ in items:
+                    self.assertIn(mr_pid, monitor_mrs)
+                    _, mr = mrs[mr_pid]
+                    go_id = int((mr.get("m_GameObject") or {}).get("m_PathID", 0))
+                    self.assertNotIn(go_id, ext_targets)
+                    cur = go_id
+                    seen = 0
+                    while cur and seen < 256:
+                        self.assertNotIn(cur, switcher_gos)
+                        reasons = comps_by_go.get(cur)
+                        if reasons and not reasons.issubset(consol.INTRA_RENDERER_MONITOR_SCRIPTS):
+                            violations.append(
+                                f"{lv} cross-mon mr={mr_pid} blocked by {sorted(reasons)}"
+                            )
+                            break
+                        cur = parent_go.get(cur, 0)
+                        seen += 1
+
             # Independently verify every intra-renderer group is strictly single-MR, never disables
-            # its MR, never overlaps cross-MR groups, and only carries monitor-screen exclusions.
+            # its MR, and only carries monitor-screen exclusions.
             disabled_set = set(plan["mrs_to_disable"])
             for (mesh_pid, mr_pid, rep_si), items in plan["intra_renderer_groups"].items():
                 self.assertEqual({it[0] for it in items}, {mr_pid})
                 self.assertNotIn(mr_pid, disabled_set)
-                self.assertNotIn(mr_pid, plan["touched_mrs"])
                 _, mr = mrs[mr_pid]
                 go_id = int((mr.get("m_GameObject") or {}).get("m_PathID", 0))
                 cur = go_id
@@ -338,15 +376,16 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
         # level30 (TowerBorder):
         # - 16 static-batched biurowiec-mini-01-model (XULM/Concrete DYNAMIC) MRs merge into 1 draw (-15 draws)
         #   while PiramidaFogOverrider stays excluded.
-        # - 8 konrad-konsoleta-pulpit-03-model consoles merge 9 duplicate XULM/Monitor screen slots into slot 1
-        #   intra-renderer (-64 draws) without disabling any console MR or mutating m_Materials.
+        # - 8 konrad-konsoleta-pulpit-03-model consoles merge their 8 unclaimed concrete casings into the
+        #   static concrete batches AND consolidate 72 monitor screen slots down to 5 lightmap-grouped
+        #   keeper slots (-67 monitor screen draws, -387+ total draws) with intact 10-slot m_Materials.
         lv30_bytes = (sh_data / "level30").read_bytes()
         plan30 = consol.plan_level_consolidation(lv30_bytes, sh_data, "level30")
-        self.assertEqual(len(plan30["intra_renderer_groups"]), 8)
+        self.assertEqual(len(plan30["monitor_merge_groups"]) + len(plan30["intra_renderer_groups"]), 5)
 
         patched30, sum30 = consol.consolidate_level_bytes(lv30_bytes, sh_data, "level30")
-        self.assertEqual(sum30["intra_renderer_draws_saved"], 64)
-        self.assertGreaterEqual(sum30["draws_saved"], 370)
+        self.assertEqual(sum30["monitor_draws_saved"], 67)
+        self.assertGreaterEqual(sum30["draws_saved"], 385)
 
         # Verify biurowiec-mini-01-model (16 MRs) consolidated down to 1 keeper + 15 disabled.
         biurowiec_mrs = [
@@ -358,16 +397,20 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
         self.assertEqual(sum(1 for p in biurowiec_mrs if p in plan30["mrs_to_disable"]), 15)
         self.assertEqual(sum(1 for p in biurowiec_mrs if p in plan30["keeper_mrs"]), 1)
 
-        # Re-read patched level30: verify every console MR stays enabled with intact 10-slot m_Materials,
-        # slot 1 carries all 9 monitor screen submeshes' indices, and slots 2..9 have indexCount == 0.
+        # Re-read patched level30: verify all 8 consoles preserve intact 10-slot m_Materials,
+        # exact total screen indices across the 5 enabled keepers, and zero non-keeper screen slots.
         orig30_env = UnityPy.load(io.BytesIO(lv30_bytes))
         patched30_env = UnityPy.load(io.BytesIO(patched30))
         console_mrs = (3851, 4013, 4278, 4418, 4464, 4465, 4485, 4616)
+        orig_screen_total = 0
+        new_screen_total = 0
+        enabled_consoles = 0
         for mr_pid in console_mrs:
             orig_mr = orig30_env.file.objects[mr_pid].read_typetree()
             new_mr = patched30_env.file.objects[mr_pid].read_typetree()
-            self.assertTrue(new_mr["m_Enabled"])
             self.assertEqual(len(new_mr["m_Materials"]), 10)
+            if new_mr["m_Enabled"]:
+                enabled_consoles += 1
             fs = orig_mr["m_StaticBatchInfo"]["firstSubMesh"]
             go = orig30_env.file.objects[orig_mr["m_GameObject"]["m_PathID"]].read_typetree()
             mf = next(
@@ -378,18 +421,35 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
             mesh_pid = mf["m_Mesh"]["m_PathID"]
             orig_sms = orig30_env.file.objects[mesh_pid].read_typetree()["m_SubMeshes"]
             new_sms = patched30_env.file.objects[mesh_pid].read_typetree()["m_SubMeshes"]
-            expected_screen_indices = sum(orig_sms[fs + s]["indexCount"] for s in range(1, 10))
-            self.assertEqual(new_sms[fs]["indexCount"], orig_sms[fs]["indexCount"])
-            self.assertEqual(new_sms[fs + 1]["indexCount"], expected_screen_indices)
+            orig_screen_total += sum(orig_sms[fs + s]["indexCount"] for s in range(1, 10))
+            new_screen_total += sum(new_sms[fs + s]["indexCount"] for s in range(1, 10))
             for s in range(2, 10):
                 self.assertEqual(new_sms[fs + s]["indexCount"], 0)
+        self.assertEqual(enabled_consoles, 5)
+        self.assertEqual(new_screen_total, orig_screen_total)
 
-        # level36 (Office236): dual-MonitorScreenController consoles keep [0,2,3] and [4,5] separate (-6 draws).
+        # level33 (TowerTop3): MonitorScreenDistributor pure concrete props + MonitorScreenController
+        # concrete casings + cross-controller monitor screens save >= 310 draws cleanly.
+        lv33_bytes = (sh_data / "level33").read_bytes()
+        _, sum33 = consol.consolidate_level_bytes(lv33_bytes, sh_data, "level33")
+        self.assertGreaterEqual(sum33["monitor_draws_saved"], 30)
+        self.assertGreaterEqual(sum33["draws_saved"], 310)
+
+        # level23 (HackerRoom): MonitorScreenDistributorSwitcher blocks cross-controller screen merge
+        # on its 22 ending monitors while still consolidating all 30 concrete monitor casings.
+        lv23_bytes = (sh_data / "level23").read_bytes()
+        plan23 = consol.plan_level_consolidation(lv23_bytes, sh_data, "level23")
+        self.assertIn(1849, plan23["monitor_switcher_gos"])
+        _, sum23 = consol.consolidate_level_bytes(lv23_bytes, sh_data, "level23")
+        self.assertGreaterEqual(sum23["draws_saved"], 1720)
+
+        # level36 (Office236): dual-MonitorScreenController consoles keep [0,2,3] and [4,5] separate (-6 intra draws).
         lv36_bytes = (sh_data / "level36").read_bytes()
         plan36 = consol.plan_level_consolidation(lv36_bytes, sh_data, "level36")
         self.assertEqual(len(plan36["intra_renderer_groups"]), 4)
         _, sum36 = consol.consolidate_level_bytes(lv36_bytes, sh_data, "level36")
         self.assertEqual(sum36["intra_renderer_draws_saved"], 6)
+        self.assertGreaterEqual(sum36["draws_saved"], 150)
 
         # level32 (TowerCorridor): static-batch consolidation saves >= 400 draws cleanly.
         lv32_bytes = (sh_data / "level32").read_bytes()

@@ -1197,7 +1197,8 @@ namespace SHCompat
         static int s_SoftVisibleFrozenDebris = 6;
         static int s_MaxVisibleFrozenDebris = 8;
         static int s_MaxVisibleFrozenRagdolls = 1;
-        static int s_MaxGlassShards = 8;
+        static int s_MaxGlassShards = 6;
+        static int s_MaxGlassBurstShards = 4;
         static int s_MaxGunShards = 8;
         static int s_MaxShatterableShards = 8;
         static int s_MaxBodyPartShards = 4;
@@ -2239,6 +2240,8 @@ namespace SHCompat
             s_TrackedRagdollIds.Clear();
             s_FrozenRagdolls.Clear();
             s_SettledRecorderIds.Clear();
+            s_LastGlassBreakUnscaledTime = -100f;
+            s_GlassBreakBurstCount = 0;
         }
 
         public static void SetDebrisCollisionMode(Rigidbody rb, CollisionDetectionMode mode)
@@ -2815,12 +2818,62 @@ namespace SHCompat
             s_PruneAreaBuf.Clear();
         }
 
+        static float s_LastGlassBreakUnscaledTime = -100f;
+        static int s_GlassBreakBurstCount;
+        static int s_GlassHdrPhaseId = -1;
+
         public static void PruneGlassShatterHierarchy(GameObject brokenGlassInstance)
         {
             if (!VitaPostFX.Enabled() || brokenGlassInstance == null)
                 return;
             EnsurePhysConfig();
             PruneShatterChildren(brokenGlassInstance, s_MaxGlassShards, detachAndDestroy: true);
+        }
+
+        // Caps simultaneous glass-pane shatter bursts (e.g. 4 panes breaking together in
+        // newMatrixLobby) right before BreakGlass.Break() activates brokenGlassInstance,
+        // trimming the 2nd+ pane in a 0.6s window (or under high active debris) to
+        // s_MaxGlassBurstShards (4) largest shards before Rigidbodies/PiotrThis/Renderers wake.
+        public static void PrepareGlassBeforeBreak(GameObject brokenGlassInstance)
+        {
+            if (!VitaPostFX.Enabled() || brokenGlassInstance == null)
+                return;
+            EnsurePhysConfig();
+            ResetPhysQueuesIfSceneChanged(GetActiveSceneHandleCached());
+            float now = Time.unscaledTime;
+            if (now - s_LastGlassBreakUnscaledTime > 0.6f)
+                s_GlassBreakBurstCount = 0;
+            s_LastGlassBreakUnscaledTime = now;
+            s_GlassBreakBurstCount++;
+            if (s_GlassBreakBurstCount >= 2 || s_ActiveDebris.Count >= s_MaxActiveDebris)
+            {
+                int cap = s_MaxGlassBurstShards < s_MaxGlassShards ? s_MaxGlassBurstShards : s_MaxGlassShards;
+                PruneShatterChildren(brokenGlassInstance, cap, detachAndDestroy: true);
+            }
+        }
+
+        // Sets initial _HDRPhase=1.0f on a glass shard via its pre-warmed RendererWrapper
+        // when present, avoiding a redundant Renderer.material clone at break time.
+        public static void SetGlassShardInitialHdr(Transform shard)
+        {
+            if (shard == null)
+                return;
+            if (s_GlassHdrPhaseId < 0)
+                s_GlassHdrPhaseId = Shader.PropertyToID("_HDRPhase");
+            RendererWrapper rw = shard.GetComponent<RendererWrapper>();
+            if (rw != null && !rw.IsDestroyed && rw.materials != null && rw.materials.Length > 0 && rw.materials[0] != null)
+            {
+                rw.materials[0].SetFloat(s_GlassHdrPhaseId, 1f);
+                rw.RequiresUpdate = true;
+                return;
+            }
+            Renderer r = shard.GetComponent<Renderer>();
+            if (r != null)
+            {
+                Material m = r.material;
+                if (m != null)
+                    m.SetFloat(s_GlassHdrPhaseId, 1f);
+            }
         }
 
         public static void PruneGunShatterHierarchy(GameObject shatteredInstance)
