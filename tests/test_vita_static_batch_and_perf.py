@@ -147,6 +147,7 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
 
     def test_consolidate_shader_filter_and_union_aabb(self):
         self.assertTrue(consol.is_opaque_world_shader("XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA"))
+        self.assertTrue(consol.is_opaque_world_shader("XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA"))
         self.assertTrue(consol.is_opaque_world_shader("XULM/Emissive"))
         self.assertTrue(consol.is_opaque_world_shader("XULM/Generic Crystal 0.8 postbeta"))
         self.assertTrue(consol.is_opaque_world_shader("XULM/Self illumin + diffuse + NOFOG + POLICE"))
@@ -155,7 +156,8 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
         self.assertTrue(consol.is_opaque_world_shader("Legacy Shaders/Diffuse"))
 
         self.assertFalse(consol.is_opaque_world_shader("XULM/FINAL Glass XULM 2.5 (gradient map + minus)"))
-        self.assertFalse(consol.is_opaque_world_shader("XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA"))
+        self.assertFalse(consol.is_opaque_world_shader("XULM/Generic Crystal 0.8 fovindepepndent"))
+        self.assertFalse(consol.is_opaque_world_shader("XULM/Monitor screen (from custom texture)"))
         self.assertFalse(consol.is_opaque_world_shader("XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT"))
         self.assertFalse(consol.is_opaque_world_shader("Legacy Shaders/Particles/Alpha Blended"))
         self.assertFalse(consol.is_opaque_world_shader("GUI/Text Shader"))
