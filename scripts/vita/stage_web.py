@@ -67,7 +67,11 @@ HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 REL_PATH_RE = re.compile(r"^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$")
 FLAT_CG_RE = re.compile(r"^cg/[A-Za-z0-9_.-]+\.cg$")
 FLAT_FW_RE = re.compile(r"^aot/sh-aot-wasm/_framework/[A-Za-z0-9_.-]+\.(?:js|wasm)$")
-FLAT_STORE_RE = re.compile(r"^store/[A-Za-z0-9_.-]+$")
+ALLOWED_STORE_PATHS = frozenset((
+    "store/capsule.jpg",
+    "store/hero.jpg",
+    "store/logo_2x.png",
+))
 CG_KEYWORD_RE = re.compile(r"^[A-Za-z0-9_]{1,128}$")
 CG_MAX_MANIFEST_BYTES = 1 << 20
 CG_MAX_SOURCE_BYTES = 256 << 10
@@ -100,6 +104,7 @@ ALLOWED_EXACT_BASE_PATHS = frozenset((
     "cg/cg-programs.txt",
     *(f"typetrees/{v}.bin" for v in SCHEMAS),
     *REQUIRED_AOT_FILES,
+    *ALLOWED_STORE_PATHS,
 ))
 
 FORBIDDEN_BASENAMES = frozenset((
@@ -827,8 +832,7 @@ def validate_base_dir(base_dir: Path, *, radical_root: Path | None = None) -> di
             raise ValueError(f"{manifest_path}: forbidden game-derived path {rel!r}")
         if (rel not in ALLOWED_EXACT_BASE_PATHS
                 and not FLAT_CG_RE.fullmatch(rel)
-                and not FLAT_FW_RE.fullmatch(rel)
-                and not FLAT_STORE_RE.fullmatch(rel)):
+                and not FLAT_FW_RE.fullmatch(rel)):
             raise ValueError(f"{manifest_path}: unlisted path {rel!r}")
         by_path[rel] = (size, sha)
 
@@ -837,8 +841,6 @@ def validate_base_dir(base_dir: Path, *, radical_root: Path | None = None) -> di
         raise ValueError(f"{manifest_path}: missing required files: {', '.join(missing)}")
     if "aot/sh-aot-wasm/_framework/dotnet.js" not in by_path:
         raise ValueError(f"{manifest_path}: missing aot/sh-aot-wasm/_framework/dotnet.js")
-    if not any(FLAT_STORE_RE.fullmatch(p) for p in by_path):
-        raise ValueError(f"{manifest_path}: missing store/ images")
 
     actual_files = set()
     for p in base.rglob("*"):
@@ -872,11 +874,16 @@ def validate_base_dir(base_dir: Path, *, radical_root: Path | None = None) -> di
 
     la_cfg = superhot_livearea.load_config(base / "livearea.json")
     want_store = {f"{STORE_DIR}/{name}": sha for name, (_remote, sha) in la_cfg["sources"].items()}
-    actual_store = {rel for rel in by_path if FLAT_STORE_RE.fullmatch(rel)}
-    if actual_store != set(want_store):
+    if set(want_store) != ALLOWED_STORE_PATHS:
         raise ValueError(
-            f"{base}: store/ files do not match livearea.json "
-            f"(missing={sorted(set(want_store) - actual_store)}, extra={sorted(actual_store - set(want_store))})"
+            f"{base / 'livearea.json'}: store sources do not match pinned allowlist "
+            f"(got={sorted(want_store)}, expected={sorted(ALLOWED_STORE_PATHS)})"
+        )
+    actual_store = {rel for rel in by_path if rel.startswith(f"{STORE_DIR}/")}
+    if actual_store != ALLOWED_STORE_PATHS:
+        raise ValueError(
+            f"{base}: store/ files do not match pinned allowlist "
+            f"(missing={sorted(ALLOWED_STORE_PATHS - actual_store)}, extra={sorted(actual_store - ALLOWED_STORE_PATHS)})"
         )
     for store_rel, want_sha in sorted(want_store.items()):
         if by_path[store_rel][1] != want_sha:

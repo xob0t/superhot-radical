@@ -91,10 +91,7 @@ def _index_game_files(root: Path) -> dict[str, Path]:
     return index
 
 
-def _resolve_game_file(index: dict[str, Path], root: Path, rel: str) -> Path | None:
-    direct = Path(root) / rel
-    if direct.is_file():
-        return direct
+def _resolve_game_file(index: dict[str, Path], _root: Path, rel: str) -> Path | None:
     return index.get(rel.replace("\\", "/").lower())
 
 
@@ -112,8 +109,33 @@ def _read_build_settings_scene_count(ggm_path: Path) -> int:
     raise Refused(f"{ggm_path.name}: missing or empty BuildSettings scene list")
 
 
+def _read_serialized_externals(path: Path) -> list[str]:
+    """Reads external serialized-file dependencies from a Unity serialized file header/metadata only."""
+    import struct
+    from UnityPy.files import SerializedFile
+    from UnityPy.streams import EndianBinaryReader
+
+    with open(path, "rb") as fh:
+        hdr = fh.read(48)
+        if len(hdr) < 20:
+            raise ValueError("truncated serialized file")
+        meta_size, file_size, version, data_offset = struct.unpack(">IIII", hdr[:16])
+        if version >= 22:
+            if len(hdr) < 48:
+                raise ValueError("truncated v22 serialized header")
+            meta_size, file_size, data_offset = struct.unpack(">IQQ", hdr[20:40])
+            read_len = max(48 + meta_size, min(file_size, data_offset))
+        else:
+            read_len = max(20 + meta_size, min(file_size, data_offset))
+        fh.seek(0)
+        buf = fh.read(min(read_len, 64 << 20))
+    sf = SerializedFile(EndianBinaryReader(buf))
+    return [getattr(ext, "path", "") or "" for ext in getattr(sf, "externals", ())]
+
+
 def _validate_install_data_inventory(game_index: dict[str, Path], game: Path) -> str | None:
-    """Checks that required SH_Data serialized files and all BuildSettings scenes (level0..level{N-1}) exist."""
+    """Checks required SH_Data serialized files, all BuildSettings scenes (level0..level{N-1}),
+    and their transitive serialized external dependencies (e.g. sharedassets*.assets)."""
     for rel in (
         f"{DATA_DIR}/globalgamemanagers",
         f"{DATA_DIR}/globalgamemanagers.assets",
@@ -129,11 +151,39 @@ def _validate_install_data_inventory(game_index: dict[str, Path], game: Path) ->
         scene_count = _read_build_settings_scene_count(ggm)
     except Exception as exc:  # noqa: BLE001
         return f"{DATA_DIR}/globalgamemanagers could not be parsed ({exc})"
-    for idx in range(scene_count):
-        rel = f"{DATA_DIR}/level{idx}"
+
+    queue = [
+        "globalgamemanagers",
+        "globalgamemanagers.assets",
+        "resources.assets",
+        *(f"level{idx}" for idx in range(scene_count)),
+    ]
+    seen: set[str] = set()
+    while queue:
+        sub = queue.pop()
+        low = sub.lower()
+        if low in seen:
+            continue
+        seen.add(low)
+        rel = f"{DATA_DIR}/{sub}"
         target = _resolve_game_file(game_index, game, rel)
         if target is None or not target.is_file():
-            return f"{rel} is missing (BuildSettings lists {scene_count} scenes)"
+            return f"{rel} is missing"
+        try:
+            exts = _read_serialized_externals(target)
+        except Exception as exc:  # noqa: BLE001
+            return f"{rel} could not be parsed ({exc})"
+        for ep in exts:
+            ep = ep.replace("\\", "/")
+            if not ep or ep.lower().startswith("library/"):
+                continue
+            if ep.lower().startswith("resources/"):
+                dep = "Resources/" + ep.split("/", 1)[1]
+                if dep.lower() not in seen:
+                    queue.append(dep)
+            elif "/" not in ep:
+                if ep.lower() not in seen:
+                    queue.append(ep)
     return None
 
 

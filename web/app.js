@@ -413,9 +413,11 @@ async function startFromEntries(rootName, fileEntries) {
       if (seq !== buildSeq) return;
       const dllName = entry.relPath.slice(entry.relPath.lastIndexOf('/') + 1);
       const buf = await entry.file.arrayBuffer();
+      if (seq !== buildSeq) return;
       managedDlls.push([dllName, buf]);
       aotTransfer.push(buf);
     }
+    if (seq !== buildSeq) return;
     if (verdict.engineClassesBytes) aotTransfer.push(verdict.engineClassesBytes);
 
     let aotRes;

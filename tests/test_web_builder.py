@@ -183,6 +183,7 @@ class TestBuilderHelpers(unittest.TestCase):
             (game / "SH_Data" / "Resources" / "unity default resources").write_bytes(b"UDR")
             (game / "SH_Data" / "level0").write_bytes(b"LVL0")
             (game / "SH_Data" / "level1").write_bytes(b"LVL1")
+            (game / "SH_Data" / "sharedassets0.assets").write_bytes(b"SA0")
             gp = root / "game-pack.json"
             gp.write_text(json.dumps({
                 "format": 1,
@@ -200,7 +201,11 @@ class TestBuilderHelpers(unittest.TestCase):
                 },
             }), encoding="utf-8")
 
-            with patch.object(builder, "_read_build_settings_scene_count", return_value=2):
+            def fake_exts(p: Path):
+                return ["sharedassets0.assets"] if p.name == "level0" else []
+
+            with patch.object(builder, "_read_build_settings_scene_count", return_value=2), \
+                    patch.object(builder, "_read_serialized_externals", side_effect=fake_exts):
                 ok = builder.inspect(game, gp, "Synthetic build 1")
                 self.assertTrue(ok["ok"], ok)
                 self.assertEqual(ok["build"], "Synthetic build 1")
@@ -211,6 +216,13 @@ class TestBuilderHelpers(unittest.TestCase):
                 self.assertFalse(missing_scene["ok"])
                 self.assertIn("level0", missing_scene["error"])
                 (game / "SH_Data" / "level0").write_bytes(b"LVL0")
+
+                # Missing serialized external dependency (e.g. sharedassets0.assets) must be rejected.
+                (game / "SH_Data" / "sharedassets0.assets").unlink()
+                missing_sa = builder.inspect(game, gp, "Synthetic build 1")
+                self.assertFalse(missing_sa["ok"])
+                self.assertIn("sharedassets0.assets", missing_sa["error"])
+                (game / "SH_Data" / "sharedassets0.assets").write_bytes(b"SA0")
 
                 # Missing required serialized file must be rejected.
                 (game / "SH_Data" / "resources.assets").unlink()
@@ -605,15 +617,31 @@ console.log('SH_JS_OK');
                     "program\tSH/Test\t0\tB A\tblit.vert.cg\temissive.frag.cg\n"
                 )
 
-            # Unreferenced store/ files (e.g. game DLL smuggled under store/) rejected.
+            # Unreferenced store/ files (even if also added to staged livearea.json) must be rejected.
             m = json.loads(orig)
             smuggled = base / "store" / "Assembly-CSharp.dll"
             smuggled.write_bytes(b"SMUGGLED")
+            la_path = base / "livearea.json"
+            orig_la = la_path.read_bytes()
+            la_doc = json.loads(orig_la.decode("utf-8"))
+            la_doc["sources"]["Assembly-CSharp.dll"] = ["Assembly-CSharp.dll", sha256_bytes(b"SMUGGLED")]
+            la_bytes = (json.dumps(la_doc) + "\n").encode("utf-8")
+            la_path.write_bytes(la_bytes)
+            for e in m["files"]:
+                if e["path"] == "livearea.json":
+                    e["size"] = len(la_bytes)
+                    e["sha256"] = sha256_bytes(la_bytes)
             m["files"].append({"path": "store/Assembly-CSharp.dll", "size": 8, "sha256": sha256_bytes(b"SMUGGLED")})
             mpath.write_text(json.dumps(m), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "store/ files do not match livearea.json"):
+            with self.assertRaisesRegex(ValueError, "unlisted path|pinned allowlist"):
                 stage_web.validate_base_dir(base, radical_root=RADICAL)
+            la_path.write_bytes(orig_la)
             smuggled.unlink()
+
+            # Verify app.js checks buildSeq immediately after awaiting entry.file.arrayBuffer()
+            # so cancelling during the final DLL read never launches buildEboot.
+            app_js = (REPO / "web" / "app.js").read_text(encoding="utf-8")
+            self.assertIn("const buf = await entry.file.arrayBuffer();\n      if (seq !== buildSeq) return;", app_js)
 
             # Tampered file sha256 rejected.
             mpath.write_text(orig, encoding="utf-8")
