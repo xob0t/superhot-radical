@@ -40,7 +40,16 @@ def data_names():
             yield f"sharedassets{i}.assets.resS"
 
 
+def checked_install(engine, game):
+    pipeline = port.load_module("recovered_build", engine / "tools/recovered/build.py")
+    try:
+        return pipeline, pipeline.check_game(game, pipeline.packs.load(port.PACK))
+    except pipeline.Refused as exc:
+        sys.exit(str(exc))
+
+
 def prepare(engine, game, work):
+    checked_install(engine, game)
     work.mkdir(parents=True, exist_ok=True)
     tools = engine / "tools"
     subprocess.run([sys.executable, "-I", tools / "typetrees/gen_schema.py", *SCHEMAS,
@@ -59,12 +68,10 @@ def stage(engine, game, work, nro, schemas):
     target = work / "sdmc/switch/superhot"
     if not target.resolve().is_relative_to(work) or target.resolve().is_relative_to(game):
         sys.exit(f"Expected a local staging directory outside the game install: {target}")
-    if target.exists():
+    if target.exists() or target.is_symlink():
         sys.exit(f"Already staged at {target}. Move it aside or choose another --work directory.")
-    pipeline = port.load_module("recovered_build", engine / "tools/recovered/build.py")
+    pipeline, checked = checked_install(engine, game)
     try:
-        pack = pipeline.packs.load(port.PACK)
-        checked = pipeline.check_game(game, pack)
         data = pipeline.install_dir(game, "SH_Data")
         files = {Path("Data") / name: pipeline.install_file(data, name) for name in data_names()}
     except pipeline.Refused as exc:

@@ -34,7 +34,8 @@ Copy the package directory to the Linux build environment. In a
 set `RADICAL_ROOT` to the Linux path of the matching Switch engine checkout,
 `RADICAL_SWITCH_GAME` to the package directory **containing** `cpp/`, and
 `DN2CPP_ROOT` to the corresponding patched dn2cpp source tree. Follow [the Radical graphics guide](https://github.com/xob0t/radical/blob/main/docs/switch-dxvk.md)
-to build the native DXVK prefix, then set `DXVK_PREFIX` to its absolute path.
+to build the native DXVK prefix, then set `DXVK_PREFIX` to that directory.
+Use absolute paths inside the container for all four variables.
 Without it the engine uses the null renderer. Run the following
 commands from the port root.
 
@@ -49,7 +50,7 @@ cmake --build work/switch/native --target radical_switch_nro
 ```
 
 SUPERHOT uses PhysX 3D and Detour navigation. Keep both enabled. Copy the
-resulting `radical_switch.nro` back to the Windows port's `work/switch/`.
+resulting `work/switch/native/radical_switch.nro` back to the Windows port's `work/switch/`.
 
 ## Stage locally
 

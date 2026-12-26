@@ -28,6 +28,7 @@ class SwitchTests(unittest.TestCase):
     @patch("port.cecil", return_value=Path("verified-cecil.dll"))
     @patch("subprocess.run")
     def test_prepare(self, run, cecil):
+        self.enterContext(patch.object(port, "load_module"))
         cpp = self.work / "recovered-build/switch-arm64-dn2cpp/cpp"
         cpp.mkdir(parents=True)
         (cpp / "generated.cpp").touch()
@@ -101,6 +102,11 @@ class SwitchTests(unittest.TestCase):
         pipeline.check_game.side_effect = ValueError("wrong build")
         with self.assertRaisesRegex(SystemExit, "wrong build"):
             self.stage()
+        with patch.object(port, "cecil") as cecil, patch("subprocess.run") as run:
+            with self.assertRaisesRegex(SystemExit, "wrong build"):
+                switch.prepare(self.engine, self.game, self.work)
+            cecil.assert_not_called()
+            run.assert_not_called()
         pipeline.install_dir.assert_not_called()
         self.assertFalse(self.target.exists())
 
