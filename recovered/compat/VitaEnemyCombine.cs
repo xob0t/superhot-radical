@@ -52,8 +52,14 @@ namespace SHCompat
             public float LastHotswitchFocus;
         }
 
+        // Default OFF under CPU skinning: real-Vita A/B runs (hof-combat) showed that merging
+        // the 11 part SMRs into one 21-bone SMR causes the 6 rigid 1-bone limbs (2,090 verts)
+        // to lose Radical's try_rigid_single_bone_world fast path and couples all 21 bones so
+        // per-limb RADICAL_SKIN_POSE_EPS caching is defeated (+206.4 KiB/f VB writes, +2.78 ms
+        // p50 CPU, +14.2 pp >=50ms frames). Kept opt-in via SUPERHOT_VITA_ENEMY_COMBINE=1 for
+        // future GPU vertex-shader bone-palette skinning.
         static bool s_ConfigParsed;
-        static int s_EnvOverride = -1; // -1 = auto (follow VitaPostFX.Enabled()), 0 = force off, 1 = force on
+        static bool s_Enabled;
 
         static readonly Dictionary<string, Mesh> s_CombinedMeshCache = new Dictionary<string, Mesh>(4);
         static readonly Dictionary<int, CombinedBodyState> s_BodyStates = new Dictionary<int, CombinedBodyState>(16);
@@ -70,11 +76,9 @@ namespace SHCompat
             if (!s_ConfigParsed)
             {
                 s_ConfigParsed = true;
-                s_EnvOverride = VitaEnv.GetInt("SUPERHOT_VITA_ENEMY_COMBINE", -1, -1, 1);
+                s_Enabled = VitaEnv.GetFlag("SUPERHOT_VITA_ENEMY_COMBINE", false);
             }
-            if (s_EnvOverride >= 0)
-                return s_EnvOverride != 0;
-            return VitaPostFX.Enabled();
+            return s_Enabled;
         }
 
         public static int ActiveCombinedCount

@@ -276,6 +276,12 @@ class VitaSuppressRestoreContractTests(unittest.TestCase):
         pass_src = SCRIPTOPT_PASS.read_text(encoding="utf-8")
         opt_src = SCRIPTOPT_COMPAT.read_text(encoding="utf-8")
 
+        # 0. Default OFF under CPU skinning (opt-in only via SUPERHOT_VITA_ENEMY_COMBINE=1 for
+        #    future GPU vertex-shader bone-palette skinning).
+        is_enabled = _extract_method(comb_src, "public static bool IsEnabled()")
+        self.assertIn('VitaEnv.GetFlag("SUPERHOT_VITA_ENEMY_COMBINE", false)', is_enabled)
+        self.assertNotIn("VitaPostFX.Enabled()", is_enabled)
+
         # 1. Combine must suppress individual part SMRs directly (never via RendererWrapper.enabled = false)
         #    so SHReplays OnDisableRenderer is not fired while combined.
         try_comb = _extract_method(comb_src, "static bool TryCombineBody(")
