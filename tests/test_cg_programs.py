@@ -1,10 +1,13 @@
 """Validate recovered/cg/cg-programs.txt and its standalone PS Vita Cg shader sources."""
 
 import importlib.util
+from itertools import product
 import os
 from pathlib import Path
 import re
 import unittest
+
+import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 CG_DIR = ROOT / "recovered" / "cg"
@@ -322,6 +325,52 @@ class CgProgramsTests(unittest.TestCase):
         legacy_p0 = [fs for sh, pa, _kws, _vs, fs, _bl in entries
                      if sh == "Legacy Shaders/Transparent/Cutout/Diffuse" and pa == 0]
         self.assertEqual(legacy_p0, ["legacy-cutout-final.frag.cg"])
+
+    def test_uniform_scale_normal_passes(self):
+        # Only these shader users passed the hierarchy audit across all scenes and prefabs.
+        # Recheck the transforms before sharing one of these vertex programs with another shader.
+        fov = "XULM/Generic Crystal 0.8 fovindepepndent"
+        users = {
+            "concrete-cutout-final.vert.cg": {"XULM/Concrete Cutout 0.2"},
+            "dogball-anim-base.vert.cg": {"XULM/Dogball - animated 0.1b pod eksplozje też"},
+            "fov-indep-base.vert.cg": {fov},
+            "fov-indep-final.vert.cg": {fov},
+            "fov-indep-lit.vert.cg": {
+                "XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT"},
+            "monitor-screen.vert.cg": {"XULM/Monitor screen (from custom texture)"},
+            "particle-crystal-final.vert.cg": {"XULM/EnemyBallsParticles 0.3", "XULM/DogBallsParticles 0.5"},
+        }
+        entries, _ = _parse_manifest(MANIFEST)
+        for name, shaders in users.items():
+            with self.subTest(name=name):
+                self.assertEqual({sh for sh, _, _, vs, _, _ in entries if vs == name}, shaders)
+                src = (CG_DIR / name).read_text(encoding="utf-8")
+                self.assertNotIn("unity_WorldToObject", src)
+                for i, axis in enumerate("xyz"):
+                    self.assertIn(f"unity_ObjectToWorld[{i}].xyz * normal.{axis}", src)
+                self.assertIn("rsqrt(max(dot(wn, wn)", src)
+
+        # Stretched katana shards use Generic Crystal. The shared base also draws stretched walls.
+        for name in ("crystal-final.vert.cg", "prepass-base.vert.cg", "concrete-final.vert.cg",
+                     "forward-lit.vert.cg", "glass.vert.cg", "phong-final.vert.cg", "phong-fwd.vert.cg",
+                     "prepass-final.vert.cg", "probuilder-diffuse.vert.cg", "standard-fwd.vert.cg"):
+            self.assertIn("dot(normal, unity_WorldToObject[0].xyz)", (CG_DIR / name).read_text(encoding="utf-8"))
+
+    def test_uniform_scale_normals_match_inverse_transpose_with_reflections(self):
+        # M^T M = s^2 I for all axis signs, hence M n = s^2 M^-T n with a positive multiplier.
+        rotation = np.array([[1, 2, 2], [2, 1, -2], [-2, 2, -1]]) / 3.0
+        normals = np.array([[1, 0, 0], [1, -2, 3], [-3, 2, 1]]).T
+
+        def unit(columns):
+            return columns / np.linalg.norm(columns, axis=0)
+
+        for scale, signs in product((0.01, 1.0, 3.5), product((-1, 1), repeat=3)):
+            with self.subTest(scale=scale, signs=signs):
+                matrix = rotation * scale * signs
+                np.testing.assert_allclose(unit(matrix @ normals), unit(np.linalg.inv(matrix).T @ normals),
+                                           atol=1e-12, rtol=0)
+        stretched = rotation * (0.5, 0.5, 1.0)
+        self.assertFalse(np.allclose(unit(stretched @ normals), unit(np.linalg.inv(stretched).T @ normals)))
 
     def test_crystal_highlights_preserve_material_tint_and_fetch_budget(self):
         # The broad and narrow lobes have different colours on enemy materials.
