@@ -482,6 +482,38 @@ class CoreCombatRepairedILTests(unittest.TestCase):
         self.assertIn("TryFastSolveIKSolverAim", il)
         self.assertIn("TryFastSolveIKSolverCCD", il)
 
+    def test_repaired_vita_enemy_combine_hooks_all_renderer_wrapper_and_body_paths(self):
+        il = self._dump(
+            "RendererWrapper::get_enabled()",
+            "RendererWrapper::set_enabled(Boolean)",
+            "RendererWrapper::Flush()",
+            "PejAiBody::Update()",
+            "PejAiBody::Stun(Vector3)",
+            "PejAiBody::Kill(Collider,Bullet)",
+            "PejAiBody::ReplaceHead(GameObject)",
+            "PejAiBody::SetMaterial(Material)",
+            "BodyMeshCutter::EnableBodyMeshCutting()",
+            "BodyPartMeshCutter::RemoveBodyPart(",
+            "BodyPartMeshCutter::HideOriginalMesh()",
+            "BodyPartMeshCutter::set_IsArmored(Boolean)",
+            "EnemySpawnEffect::SetupSpawnEffect(",
+            "MaterialSwitchEffectManager::StartSwitchEffect()",
+            "MaterialSwitchEffectManager::StopSwitchEffect()",
+        )
+        for expected in (
+            "VitaEnemyCombine::IsWrapperSuppressed",
+            "VitaEnemyCombine::OnWrapperSetEnabled",
+            "RendererWrapper/OnEnableDelegate::Invoke()",
+            "VitaEnemyCombine::OnWrapperFlushed",
+            "VitaEnemyCombine::TickAndSyncPejAiBody",
+            "VitaEnemyCombine::OnBodyStunned",
+            "VitaEnemyCombine::UncombineBody",
+            "VitaEnemyCombine::UncombineForCutter",
+            "VitaEnemyCombine::UncombineForPart",
+            "VitaEnemyCombine::UncombineForGameObject",
+        ):
+            self.assertIn(expected, il, f"Missing expected repaired IL call {expected}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -8025,7 +8025,7 @@ static class VitaScriptOpt
             {
                 new { Name = "Kill", Params = 2, Perm = true },
                 new { Name = "ReplaceHead", Params = 1, Perm = true },
-                new { Name = "SetMaterial", Params = 1, Perm = false },
+                new { Name = "SetMaterial", Params = 1, Perm = true },
             })
             {
                 MethodDefinition md = VitaIl.Method(aiBodyType, spec.Name, spec.Params);
@@ -8130,58 +8130,72 @@ static class VitaScriptOpt
             MethodDefinition rwFlush = VitaIl.Method(rwType, "Flush", 0);
             FieldDefinition fOnEnableDel = VitaIl.Field(rwType, "OnEnableRenderer");
 
-            if (rwGetEn != null && !VitaIl.HasCallTo(rwGetEn, EnemyCombineCompatType, "IsWrapperSuppressed"))
+            if (rwGetEn == null || rwSetEn == null || rwFlush == null || fOnEnableDel == null)
             {
-                Repairs.Cleanup.LongBranches(rwGetEn.Body);
-                ILProcessor il = rwGetEn.Body.GetILProcessor();
-                Instruction first = rwGetEn.Body.Instructions[0];
-                VitaIl.EmitBefore(il, first,
-                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, isWrapSupRef),
-                    il.Create(OpCodes.Brfalse, first),
-                    il.Create(OpCodes.Ldc_I4_1), il.Create(OpCodes.Ret));
-                if (!changed.Contains(rwGetEn))
-                    changed.Add(rwGetEn);
-                combineHooks++;
-                sites++;
+                errors.Add("VitaScriptOpt: Wave 10 missing RendererWrapper get_enabled/set_enabled/Flush/OnEnableRenderer");
             }
-
-            if (rwSetEn != null && fOnEnableDel != null && !VitaIl.HasCallTo(rwSetEn, EnemyCombineCompatType, "OnWrapperSetEnabled"))
+            else
             {
-                TypeDefinition delType = fOnEnableDel.FieldType.Resolve();
-                MethodDefinition delInvoke = delType != null ? VitaIl.Method(delType, "Invoke", 0) : null;
-                if (delInvoke != null)
+                if (!VitaIl.HasCallTo(rwGetEn, EnemyCombineCompatType, "IsWrapperSuppressed"))
                 {
-                    Repairs.Cleanup.LongBranches(rwSetEn.Body);
-                    ILProcessor il = rwSetEn.Body.GetILProcessor();
-                    Instruction first = rwSetEn.Body.Instructions[0];
-                    Instruction retEarly = il.Create(OpCodes.Ret);
+                    Repairs.Cleanup.LongBranches(rwGetEn.Body);
+                    ILProcessor il = rwGetEn.Body.GetILProcessor();
+                    Instruction first = rwGetEn.Body.Instructions[0];
                     VitaIl.EmitBefore(il, first,
-                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1),
-                        il.Create(OpCodes.Call, onWrapSetEnRef),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, isWrapSupRef),
                         il.Create(OpCodes.Brfalse, first),
-                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fOnEnableDel),
-                        il.Create(OpCodes.Brfalse, retEarly),
-                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fOnEnableDel),
-                        il.Create(OpCodes.Callvirt, delInvoke),
-                        retEarly);
-                    if (!changed.Contains(rwSetEn))
-                        changed.Add(rwSetEn);
+                        il.Create(OpCodes.Ldc_I4_1), il.Create(OpCodes.Ret));
+                    if (!changed.Contains(rwGetEn))
+                        changed.Add(rwGetEn);
                     combineHooks++;
                     sites++;
                 }
-            }
 
-            if (rwFlush != null && !VitaIl.HasCallTo(rwFlush, EnemyCombineCompatType, "OnWrapperFlushed"))
-            {
-                Repairs.Cleanup.LongBranches(rwFlush.Body);
-                ILProcessor il = rwFlush.Body.GetILProcessor();
-                Instruction first = rwFlush.Body.Instructions[0];
-                VitaIl.EmitBefore(il, first,
-                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, onWrapFlushRef));
-                if (!changed.Contains(rwFlush))
-                    changed.Add(rwFlush);
-                combineHooks++;
-                sites++;
+                if (!VitaIl.HasCallTo(rwSetEn, EnemyCombineCompatType, "OnWrapperSetEnabled"))
+                {
+                    TypeDefinition delType = fOnEnableDel.FieldType.Resolve();
+                    // Delegate Invoke() is runtime-implemented (HasBody == false), so search delType.Methods directly.
+                    MethodDefinition delInvoke = delType != null
+                        ? delType.Methods.SingleOrDefault(m => m.Name == "Invoke" && m.Parameters.Count == 0)
+                        : null;
+                    if (delInvoke == null)
+                    {
+                        errors.Add("VitaScriptOpt: Wave 10 could not find RendererWrapper.OnEnableDelegate.Invoke()");
+                    }
+                    else
+                    {
+                        Repairs.Cleanup.LongBranches(rwSetEn.Body);
+                        ILProcessor il = rwSetEn.Body.GetILProcessor();
+                        Instruction first = rwSetEn.Body.Instructions[0];
+                        Instruction retEarly = il.Create(OpCodes.Ret);
+                        VitaIl.EmitBefore(il, first,
+                            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1),
+                            il.Create(OpCodes.Call, onWrapSetEnRef),
+                            il.Create(OpCodes.Brfalse, first),
+                            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fOnEnableDel),
+                            il.Create(OpCodes.Brfalse, retEarly),
+                            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fOnEnableDel),
+                            il.Create(OpCodes.Callvirt, delInvoke),
+                            retEarly);
+                        if (!changed.Contains(rwSetEn))
+                            changed.Add(rwSetEn);
+                        combineHooks++;
+                        sites++;
+                    }
+                }
+
+                if (!VitaIl.HasCallTo(rwFlush, EnemyCombineCompatType, "OnWrapperFlushed"))
+                {
+                    Repairs.Cleanup.LongBranches(rwFlush.Body);
+                    ILProcessor il = rwFlush.Body.GetILProcessor();
+                    Instruction first = rwFlush.Body.Instructions[0];
+                    VitaIl.EmitBefore(il, first,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, onWrapFlushRef));
+                    if (!changed.Contains(rwFlush))
+                        changed.Add(rwFlush);
+                    combineHooks++;
+                    sites++;
+                }
             }
 
             log.Add("VitaScriptOpt: wired unified intact enemy SMR combiner (VitaEnemyCombine) across " + combineHooks + " methods");

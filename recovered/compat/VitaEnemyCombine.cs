@@ -362,7 +362,9 @@ namespace SHCompat
                     return false;
                 }
 
-                // Ensure RendererWrapper is initialized and has no diverging custom MaterialInstance.
+                // Ensure RendererWrapper is initialized, flushed, and has no diverging custom MaterialInstance.
+                if (rw.RequiresUpdate)
+                    return false;
                 if (rw.materials == null || rw.materials.Length != 1 || rw.materials[0] == null)
                     return false;
                 if (rw.materials[0].MaterialInstance != null)
@@ -456,9 +458,18 @@ namespace SHCompat
             unifiedSmr.receiveShadows = partSmrs[0].receiveShadows;
             if (hipsBone != null)
             {
+                Vector3 ls = hipsBone.lossyScale;
+                float minScale = Math.Min(Math.Abs(ls.x), Math.Min(Math.Abs(ls.y), Math.Abs(ls.z)));
                 unifiedSmr.rootBone = hipsBone;
-                unifiedSmr.updateWhenOffscreen = false;
-                unifiedSmr.localBounds = new Bounds(Vector3.zero, new Vector3(2.4f, 2.4f, 2.4f));
+                if (minScale >= 0.1f)
+                {
+                    unifiedSmr.updateWhenOffscreen = false;
+                    unifiedSmr.localBounds = new Bounds(Vector3.zero, new Vector3(3.0f, 3.0f, 3.0f));
+                }
+                else
+                {
+                    unifiedSmr.updateWhenOffscreen = true;
+                }
             }
             else
             {
@@ -800,14 +811,43 @@ namespace SHCompat
                 RebuildAuxiliaryMaps();
             }
 
-            if (s_BodyStates.Count == 0 && s_CombinedMeshCache.Count > 0)
+            if (s_CombinedMeshCache.Count > 0)
             {
-                foreach (var kv in s_CombinedMeshCache)
+                if (s_BodyStates.Count == 0)
                 {
-                    if (kv.Value != null)
-                        UnityEngine.Object.DestroyImmediate(kv.Value);
+                    foreach (var kv in s_CombinedMeshCache)
+                    {
+                        if (kv.Value != null)
+                            UnityEngine.Object.DestroyImmediate(kv.Value);
+                    }
+                    s_CombinedMeshCache.Clear();
                 }
-                s_CombinedMeshCache.Clear();
+                else
+                {
+                    // Under additive scene reloads, prune any cached Meshes no longer referenced
+                    // by any surviving combined enemy (or already destroyed natively).
+                    var liveMeshes = new HashSet<Mesh>();
+                    foreach (var kv in s_BodyStates)
+                    {
+                        SkinnedMeshRenderer smr = kv.Value.UnifiedSmr;
+                        if (smr != null && smr.sharedMesh != null)
+                            liveMeshes.Add(smr.sharedMesh);
+                    }
+                    var dropKeys = new List<string>();
+                    foreach (var kv in s_CombinedMeshCache)
+                    {
+                        if (kv.Value == null || !liveMeshes.Contains(kv.Value))
+                            dropKeys.Add(kv.Key);
+                    }
+                    for (int i = 0; i < dropKeys.Count; i++)
+                    {
+                        string k = dropKeys[i];
+                        Mesh m = s_CombinedMeshCache[k];
+                        if (m != null)
+                            UnityEngine.Object.DestroyImmediate(m);
+                        s_CombinedMeshCache.Remove(k);
+                    }
+                }
             }
         }
 

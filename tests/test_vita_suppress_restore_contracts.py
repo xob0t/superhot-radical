@@ -281,6 +281,8 @@ class VitaSuppressRestoreContractTests(unittest.TestCase):
         try_comb = _extract_method(comb_src, "static bool TryCombineBody(")
         self.assertIn("partSmrs[i].enabled = false;", try_comb)
         self.assertNotIn("partWrappers[i].enabled = false", try_comb)
+        self.assertIn("if (rw.RequiresUpdate)", try_comb)
+        self.assertIn("minScale >= 0.1f", try_comb)
         self.assertIn("s_CombinedMeshCache", comb_src)
         self.assertIn("combinedGo.SetActive(true);", try_comb)
 

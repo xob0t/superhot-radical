@@ -7540,6 +7540,8 @@ namespace SHCompat
             public Quaternion[] LastPreLocalRots;
             public Quaternion[] LastSolvedLocalRots;
             public Vector3 LastLocalDir;
+            public Vector3 LastAxis;
+            public bool LastUseLimits;
         }
 
         static readonly Dictionary<IKSolverHeuristic, BufferedIKCache> s_IKSolverCache =
@@ -7750,6 +7752,8 @@ namespace SHCompat
             bool canTrySlowMoReuse =
                 Time.timeScale <= 0.05f &&
                 cache.HasLastSolve &&
+                useLimits == cache.LastUseLimits &&
+                Vec3Close(axis, cache.LastAxis, 1e-6f) &&
                 Math.Abs(ikWeight - cache.LastWeight) <= 1e-4f &&
                 Math.Abs(poleWeight - cache.LastPoleWeight) <= 1e-4f &&
                 Math.Abs(clampWeight - cache.LastClampWeight) <= 1e-4f &&
@@ -7902,6 +7906,8 @@ namespace SHCompat
             cache.LastRootPos = s_IkPos[0];
             cache.LastRootParentRot = s_IkParentRot[0];
             cache.LastLocalDir = lastLocalDirection;
+            cache.LastAxis = axis;
+            cache.LastUseLimits = useLimits;
             return true;
         }
 
@@ -7986,6 +7992,7 @@ namespace SHCompat
             bool canTrySlowMoReuse =
                 Time.timeScale <= 0.05f &&
                 cache.HasLastSolve &&
+                useLimits == cache.LastUseLimits &&
                 Math.Abs(ikWeight - cache.LastWeight) <= 1e-4f &&
                 Vec3Close(ikPos, cache.LastTargetPos, 1e-6f) &&
                 Vec3Close(s_IkPos[0], cache.LastRootPos, 1e-6f) &&
@@ -8105,6 +8112,7 @@ namespace SHCompat
             cache.LastRootPos = s_IkPos[0];
             cache.LastRootParentRot = s_IkParentRot[0];
             cache.LastLocalDir = lastLocalDirection;
+            cache.LastUseLimits = useLimits;
             return true;
         }
 

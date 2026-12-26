@@ -713,7 +713,7 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added null/min-knot guard to SplineTrailRenderer.LateUpdate()",
             "VitaScriptOpt: added null Material guard to TirAlleyFlowControl/<>c::<Start>b__7_13()",
             "VitaScriptOpt: stripped 3 empty no-op physics callbacks",
-            "VitaScriptOpt: wired unified intact enemy SMR combiner (VitaEnemyCombine) across 15 methods",
+            "VitaScriptOpt: wired unified intact enemy SMR combiner (VitaEnemyCombine) across 16 methods",
             "VitaScriptOpt: wired buffered managed FinalIK solver into IKSolverAim.OnUpdate()",
             "VitaScriptOpt: wired buffered managed FinalIK solver into IKSolverCCD.OnUpdate()",
             "VitaScriptOpt: optimized Bullet.Update() (volume dedup, localRotation spin, dirty Reset guard)",
