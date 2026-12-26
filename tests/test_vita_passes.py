@@ -29,6 +29,8 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertEqual(vita["env"]["RADICAL_AUDIO_MEMORY_BUFFER_MS"], "750")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_CACHE"], "20")
         self.assertEqual(vita["env"]["RADICAL_AUDIO_DECODE_SECONDS"], "16.5")
+        self.assertEqual(vita["env"]["RADICAL_ANIM_PRELOAD_CURVES"], "1")
+        self.assertEqual(vita["env"]["RADICAL_MESH_PRELOAD"], "1")
         self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "36")
         self.assertEqual(vita["env"]["RADICAL_RENDER_SCALE"], "1.0")
         self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.002")
