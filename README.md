@@ -82,7 +82,7 @@ python -I port.py run --frames 120   # hidden automated test run (use `port.py p
 python -I tools/stream_audio.py                                              # 1. Streaming audio overlay -> work/audio-overlay/
 python -I tools/build_vita_textures.py                                       # 2. Vita texture pack + Cubemap compaction + video-tail trim + QEM decimation
 python -I tools/consolidate_vita_static_batches.py --pack work/textures/pack # 3. Static-batch consolidation for level*
-python -I scripts/vita/build.py --release                                    # 4. Build ARMv7 dn2cpp release VPK (or --precompile-shaders for local dev)
+python -I scripts/vita/build.py --release                                    # 4. Build ARMv7 dn2cpp release VPK (omit --release to precompile shaders locally for development)
 python -I scripts/vita/stage_data.py [--console <host> | --local work/stage-local]
 ```
 
