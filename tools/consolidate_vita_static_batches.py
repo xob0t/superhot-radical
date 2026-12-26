@@ -1703,6 +1703,7 @@ def plan_level_consolidation(
         "mrs": mrs,
         "mr_slots": mr_slots,
         "meshes": meshes,
+        "collider_meshes": collider_meshes,
         "comps_by_go": comps_by_go,
         "cross_object_targets": cross_object_targets,
         "monitor_mrs": monitor_mrs,
@@ -1773,6 +1774,7 @@ def _plan_and_apply_cross_cm(
         return None
 
     meshes = plan["meshes"]
+    collider_meshes = plan.get("collider_meshes", set())
     mrs = plan["mrs"]
     mf_objs = plan["mf_objs"]
     mr_slots = plan["mr_slots"]
@@ -1785,7 +1787,8 @@ def _plan_and_apply_cross_cm(
 
     cm_pids = sorted(
         pid for pid, (_, mt) in meshes.items()
-        if "Combined Mesh" in (mt.get("m_Name") or "")
+        if pid not in collider_meshes
+        and "Combined Mesh" in (mt.get("m_Name") or "")
         and int(mt.get("m_IndexFormat", 0)) in (0, 1)
         and int(mt.get("m_MeshCompression", 0)) == 0
     )
@@ -1911,6 +1914,8 @@ def _plan_and_apply_cross_cm(
                 return False
         return True
 
+    used_keeper_mrs: set[int] = set()
+
     def pick_chunk_keeper(units: list[dict], kind: str) -> tuple[int, int, int] | None:
         """Pick an eligible `(mr_pid, slot, sc)` keeper that can safely switch MeshFilter.m_Mesh."""
         # Map each MR appearing in this chunk to the slots of that MR covered by this chunk.
@@ -1925,6 +1930,8 @@ def _plan_and_apply_cross_cm(
         else:
             all_items.sort(key=lambda x: (x[3], x[0], x[1], x[2]))
         for mr_pid, slot, _, sc in all_items:
+            if mr_pid in used_keeper_mrs:
+                continue
             if kind == "opaque" and mr_pid in monitor_mrs:
                 continue
             if mr_can_switch_mesh(mr_pid, mr_chunk_slots[mr_pid]):
@@ -2052,6 +2059,7 @@ def _plan_and_apply_cross_cm(
 
             idx_u16 = np.concatenate(merged_idx_parts) if len(merged_idx_parts) > 1 else merged_idx_parts[0]
             draws_saved_here = len(b_units) - 1
+            used_keeper_mrs.add(keeper_mr)
             candidates.append({
                 "cross_key": cross_key,
                 "kind": kind,
@@ -2074,11 +2082,8 @@ def _plan_and_apply_cross_cm(
 
     # Arena budgeter: evaluate any subset of accepted cross-CM candidates and build exact
     # arena Mesh blobs if they fit within [arena_start, arena_end) using freed CM path_ids.
-    arena_capacity = arena_end - arena_start
+    data_off = int(af.header.data_offset)
     non_cm_blobs = [(o.path_id, src_bytes[o.byte_start:o.byte_start + o.byte_size]) for o in non_cm_arena_objs]
-    non_cm_used = sum(_align8(len(b)) for _, b in non_cm_blobs)
-    # Pick a representative Combined Mesh blob as template for host/empty stub meshes.
-    template_cm_pid = cm_pids[0]
 
     def build_arena_for_subset(accepted: list[dict]):
         if not accepted:
@@ -2215,6 +2220,8 @@ def _plan_and_apply_cross_cm(
             ib_cursor = 0
             for c in lb:
                 new_fs = len(host_sms)
+                if c["keeper_mr"] in keeper_redirects:
+                    raise ValueError(f"{level_name}: duplicate cross-CM keeper MR pid={c['keeper_mr']}")
                 keeper_redirects[c["keeper_mr"]] = (host_pid, new_fs, c["keeper_sc"])
                 # Shift chunk indices by v_cursor for this shared host CM!
                 if v_cursor == 0:
@@ -2264,10 +2271,15 @@ def _plan_and_apply_cross_cm(
             rebuilt_cms[unused_pid] = blob
             rebuilt_cm_verify[unused_pid] = (0, 0, [])
 
-        total_cm_used = sum(_align8(len(rebuilt_cms[pid])) for pid in cm_pids)
-        if non_cm_used + total_cm_used > arena_capacity:
+        cursor_check = arena_start
+        for _, raw_blob in non_cm_blobs:
+            cursor_check = _align8(cursor_check - data_off) + data_off + len(raw_blob)
+        for pid in cm_pids:
+            cursor_check = _align8(cursor_check - data_off) + data_off + len(rebuilt_cms[pid])
+        if cursor_check > arena_end:
             return None
-        return rebuilt_cms, rebuilt_cm_verify, keeper_redirects, moved_subs_by_cm, len(host_bins)
+        host_cm_pids = set(empty_cm_pids[:len(host_bins)])
+        return rebuilt_cms, rebuilt_cm_verify, keeper_redirects, moved_subs_by_cm, host_cm_pids
 
     # Start with all candidates; if over arena capacity, drop lowest draws-per-byte chunks until it fits.
     selected = list(candidates)
@@ -2279,7 +2291,8 @@ def _plan_and_apply_cross_cm(
     if built is None or not selected:
         return None
 
-    rebuilt_cms, rebuilt_cm_verify, keeper_redirects, moved_subs_by_cm, host_cm_count = built
+    rebuilt_cms, rebuilt_cm_verify, keeper_redirects, moved_subs_by_cm, host_cm_pids = built
+    host_cm_count = len(host_cm_pids)
 
     # Recompute Stage-1 + Stage-2 totals and disabled MRs!
     cross_cm_draws_saved = sum(c["draws_saved"] for c in selected)
@@ -2324,7 +2337,6 @@ def _plan_and_apply_cross_cm(
     # Pack the Mesh Arena and patch ObjectInfo entries, MeshFilter, MeshRenderer, and Shattered Instance GOs.
     out = bytearray(src_bytes)
     patched_spans: list[tuple[int, int]] = [(arena_start, arena_end)]
-    data_off = int(af.header.data_offset)
     arena_pids = [o.path_id for o in arena_objs]
     obj_info_offsets = locate_object_info_entries(src_bytes, af, arena_pids)
 
@@ -2411,10 +2423,19 @@ def _plan_and_apply_cross_cm(
     out_bytes = bytes(out)
     env_check = UnityPy.load(io.BytesIO(out_bytes))
     non_cm_orig_map = dict(non_cm_blobs)
+    expected_mf_host: dict[int, int] = {}
+    for mr_pid, (host_pid, _, _) in keeper_redirects.items():
+        _, mr = mrs[mr_pid]
+        go_id = int((mr.get("m_GameObject") or {}).get("m_PathID", 0))
+        mf_obj, _ = mf_objs[go_id]
+        expected_mf_host[mf_obj.path_id] = host_pid
     checked_cms = set()
     checked_disabled = set()
     checked_redirects = set()
+    checked_mf_redirects = set()
     checked_shattered = set()
+    host_active_subs: set[tuple[int, int]] = set()
+    covered_host_subs: set[tuple[int, int]] = set()
     got_total_cm_indices = 0
     shattered_set = set(shattered_gos)
 
@@ -2448,12 +2469,20 @@ def _plan_and_apply_cross_cm(
                     raise ValueError(f"{level_name} CM pid={obj.path_id} sm={si}: re-read mismatch")
                 got_total_cm_indices += w_ic
                 if w_ic > 0:
+                    if obj.path_id in host_cm_pids:
+                        host_active_subs.add((obj.path_id, si))
                     arr = np.frombuffer(ib[w_fb:w_fb + w_ic * elem_size], dtype=dtype)
                     if len(arr) != w_ic or len(arr) % 3 != 0:
                         raise ValueError(f"{level_name} CM pid={obj.path_id} sm={si}: bad index length")
                     if int(arr.max()) >= want_vc:
                         raise ValueError(f"{level_name} CM pid={obj.path_id} sm={si}: index >= vcount")
             checked_cms.add(obj.path_id)
+        elif tname == "MeshFilter" and obj.path_id in expected_mf_host:
+            mp = obj.parse_as_dict().get("m_Mesh") or {}
+            want_host = expected_mf_host[obj.path_id]
+            if int(mp.get("m_FileID", -1)) != 0 or int(mp.get("m_PathID", -1)) != want_host:
+                raise ValueError(f"{level_name} keeper MF pid={obj.path_id}: m_Mesh mismatch ({mp} != {want_host})")
+            checked_mf_redirects.add(obj.path_id)
         elif tname == "MeshRenderer" and obj.path_id in disabled_mr_set:
             if obj.parse_as_dict().get("m_Enabled", True):
                 raise ValueError(f"{level_name} MR pid={obj.path_id}: still enabled on re-read")
@@ -2464,6 +2493,8 @@ def _plan_and_apply_cross_cm(
             sb = d.get("m_StaticBatchInfo") or {}
             if not d.get("m_Enabled", False) or int(sb.get("firstSubMesh", -1)) != new_fs or int(sb.get("subMeshCount", -1)) != sc:
                 raise ValueError(f"{level_name} keeper MR pid={obj.path_id}: StaticBatchInfo mismatch")
+            for slot in range(sc):
+                covered_host_subs.add((host_pid, new_fs + slot))
             checked_redirects.add(obj.path_id)
         elif tname == "GameObject" and obj.path_id in shattered_set:
             if obj.parse_as_dict().get("m_IsActive", True):
@@ -2476,6 +2507,11 @@ def _plan_and_apply_cross_cm(
         raise ValueError(f"{level_name}: missed disabled MR verification")
     if checked_redirects != set(keeper_redirects):
         raise ValueError(f"{level_name}: missed keeper redirect verification")
+    if checked_mf_redirects != set(expected_mf_host):
+        raise ValueError(f"{level_name}: missed keeper MeshFilter redirect verification")
+    if not host_active_subs.issubset(covered_host_subs):
+        orphaned = sorted(host_active_subs - covered_host_subs)
+        raise ValueError(f"{level_name}: orphaned active submeshes in host CM(s): {orphaned[:5]}")
     if checked_shattered != shattered_set:
         raise ValueError(f"{level_name}: missed shattered GO verification")
     if got_total_cm_indices != orig_total_cm_indices:
