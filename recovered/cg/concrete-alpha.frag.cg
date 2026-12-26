@@ -52,12 +52,20 @@ half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
            float2 uv1 : TEXCOORD1,
 #endif
+#if !defined(LIGHTMAP_ON) || defined(DIRLIGHTMAP_COMBINED)
            half4 wnormal : TEXCOORD2,
+#endif
+#if defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor) && defined(HAS__WorldSpaceCameraPos)
            float4 wpos : TEXCOORD3,
+#endif
+#ifndef LIGHTMAP_ON
            half4 sh : TEXCOORD4,
+#endif
            half4 color : COLOR0) : COLOR {
     half4 tex = (half4)tex2D(_GlobalConcretePoreAlbedoTexture, uv0);
+#if !defined(LIGHTMAP_ON) || defined(DIRLIGHTMAP_COMBINED)
     half3 n = wnormal.xyz;
+#endif
 #ifdef LIGHTMAP_ON
     half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
 #ifdef HAS_unity_Lightmap_HDR
@@ -65,14 +73,14 @@ half4 main(float2 uv0 : TEXCOORD0,
 #else
     half lm_hdr = half(5.0);
 #endif
-    half3 lit = lm_raw.rgb * (lm_raw.a * lm_hdr);
+    half3 light_col = lm_raw.rgb * (lm_raw.a * lm_hdr);
 #ifdef DIRLIGHTMAP_COMBINED
     half4 lm_dir = (half4)tex2D(unity_LightmapInd, uv1);
-    lit *= (dot(n, lm_dir.xyz - half3(0.5, 0.5, 0.5)) + half(0.5)) / max(lm_dir.w, half(1e-3));
+    light_col *= (dot(n, lm_dir.xyz - half3(0.5, 0.5, 0.5)) + half(0.5)) / max(lm_dir.w, half(1e-3));
 #endif
 #else
 #ifdef HAS__WorldSpaceLightPos0
-    half3 ldir = normalize((half3)_WorldSpaceLightPos0.xyz);
+    half3 ldir = (half3)_WorldSpaceLightPos0.xyz;
 #else
     const half3 ldir = half3(0.32, 0.85, 0.42);
 #endif
@@ -82,7 +90,7 @@ half4 main(float2 uv0 : TEXCOORD0,
     const half3 lcol = half3(0.8, 0.8, 0.8);
 #endif
     half ndl = saturate(dot(n, ldir));
-    half3 lit = lcol * ndl + sh.xyz;
+    half3 light_col = lcol * ndl + sh.xyz;
 #endif
 
     half3 amb_off = half3(0.0, 0.0, 0.0);
@@ -95,14 +103,14 @@ half4 main(float2 uv0 : TEXCOORD0,
 #ifdef HAS__LightLocalMinusAmbient
     amb_off -= (half3)_LightLocalMinusAmbient.rgb * ((half)_LightLocalMinusAmbient.a * half(3.0));
 #endif
-    lit += amb_off;
+    light_col += amb_off;
 
 #ifdef HAS__GlobalConcreteAlbedo
     half3 base_alb = (half3)_GlobalConcreteAlbedo.rgb;
 #else
     half3 base_alb = half3(1.0, 1.0, 1.0);
 #endif
-    half3 col = (tex.rgb * color.rgb * base_alb) * lit;
+    half3 col = (tex.rgb * color.rgb * base_alb) * light_col;
 
 #if defined(HAS__LocalShowFog) && defined(HAS__LocalFogColor) && defined(HAS__WorldSpaceCameraPos)
     float show_fog = (abs(_LocalShowFog) > 0.0) ? 1.0 : 0.0;

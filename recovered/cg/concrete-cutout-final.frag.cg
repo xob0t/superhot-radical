@@ -5,19 +5,19 @@ uniform sampler2D _MainTex;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
 #ifdef HAS_unity_Lightmap_HDR
-uniform float4 unity_Lightmap_HDR;
+uniform half4 unity_Lightmap_HDR;
 #endif
 #endif
 #ifdef HAS__Cutoff
-uniform float _Cutoff;
+uniform half _Cutoff;
 #else
-#define _Cutoff 0.5
+#define _Cutoff half(0.5)
 #endif
 #ifdef HAS__LocalFogColor
-uniform float4 _LocalFogColor;
+uniform half4 _LocalFogColor;
 #endif
 #ifdef HAS__LocalGroundFogColor
-uniform float4 _LocalGroundFogColor;
+uniform half4 _LocalGroundFogColor;
 #endif
 
 half4 main(float2 uv0 : TEXCOORD0,
@@ -36,13 +36,13 @@ half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
     half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
 #endif
-    clip(main_tex.a - (half)_Cutoff);
+    clip(main_tex.a - _Cutoff);
 
 #ifdef LIGHTMAP_ON
 #ifdef HAS_unity_Lightmap_HDR
-    half lm_hdr = (half)unity_Lightmap_HDR.x;
+    half lm_hdr = unity_Lightmap_HDR.x;
 #else
-    half lm_hdr = half(5.0);
+    const half lm_hdr = half(5.0);
 #endif
     half3 lm = lm_raw.rgb * (lm_raw.a * lm_hdr);
     half3 shade = max(lm * lm_scale.xyz + amb_scaled.xyz, half3(0.0, 0.0, 0.0));
@@ -51,13 +51,13 @@ half4 main(float2 uv0 : TEXCOORD0,
     half3 col = main_tex.rgb * vlit_scaled.xyz;
 #endif
     half3 bloom_ex = max(col - half3(0.98, 0.92, 0.92), half3(0.0, 0.0, 0.0));
-    half bloom_a = saturate(max(bloom_ex.r, max(bloom_ex.g, bloom_ex.b)) * half(1.4));
+    half bloom_a = min(max(bloom_ex.r, max(bloom_ex.g, bloom_ex.b)) * half(1.4), half(1.0));
     half3 ex = saturate(col - half3(0.72, 0.72, 0.72));
     col = saturate(col - ex * ex * half(0.36));
 #ifdef HAS__LocalFogColor
     half ft = saturate((half)fog_tp.x);
-    half fcurve = saturate(ft * (half(2.5) - half(1.5) * ft));
-    half fw = saturate(fcurve * (half)fog_tp.y);
+    half fcurve = min(ft * (half(2.5) - half(1.5) * ft), half(1.0));
+    half fw = min(fcurve * (half)fog_tp.y, half(1.0));
     col = lerp(col, (half3)_LocalFogColor.rgb, fw);
     bloom_a *= (half(1.0) - fw);
 #endif
@@ -65,9 +65,10 @@ half4 main(float2 uv0 : TEXCOORD0,
     half gf_t = (half)saturate(abs(fog_tp.z));
     half gfw = half(1.0) - gf_t * gf_t * gf_t;
     half3 gf_col = (half3)_LocalGroundFogColor.rgb;
-    half gf_hdr = gfw * gfw * (half)_LocalGroundFogColor.a;
-    col = lerp(col, saturate(gf_col * (half(1.0) + half(5.0) * gf_hdr)), gfw);
-    bloom_a = lerp(bloom_a, saturate(gf_hdr * half(1.2)), gfw);
+    half gf_hdr = gfw * gfw * _LocalGroundFogColor.a;
+    half3 gf_col_5a = gf_col * (half(5.0) * _LocalGroundFogColor.a);
+    col = lerp(col, min(gf_col + gf_col_5a * (gfw * gfw), half3(1.0, 1.0, 1.0)), gfw);
+    bloom_a = lerp(bloom_a, min(gf_hdr * half(1.2), half(1.0)), gfw);
 #endif
     return half4(col, bloom_a);
 }

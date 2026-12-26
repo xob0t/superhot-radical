@@ -2,14 +2,14 @@
 // Consumes vertex-computed horizon/zenith/ground colors (from VS-stage _SkyTint/_GroundColor/
 // _Exposure/_AtmosphereThickness) with branchless FP16 gradient + squaring sun disk.
 #ifdef HAS__WorldSpaceLightPos0
-uniform float4 _WorldSpaceLightPos0;
+uniform half4 _WorldSpaceLightPos0;
 #else
-#define _WorldSpaceLightPos0 float4(0.3, 0.7, 0.3, 0.0)
+#define _WorldSpaceLightPos0 half4(0.3, 0.7, 0.3, 0.0)
 #endif
 #ifdef HAS__SunSize
-uniform float _SunSize;
+uniform half _SunSize;
 #else
-#define _SunSize 0.04
+#define _SunSize half(0.04)
 #endif
 
 half4 main(float4 dir : TEXCOORD0,
@@ -22,17 +22,17 @@ half4 main(float4 dir : TEXCOORD0,
     half t_dn = saturate(-d.y * half(2.8));
     half3 col = hor + (zenith.xyz - hor) * t_up + (ground.xyz - hor) * t_dn;
 #ifndef _SUNDISK_NONE
-    half3 sun = normalize((half3)_WorldSpaceLightPos0.xyz);
+    half3 sun = _WorldSpaceLightPos0.xyz;
     half sd = saturate(dot(d, sun));
     half s2 = sd * sd;
     half s4 = s2 * s2;
     half s8 = s4 * s4;
     half s16 = s8 * s8;
     half s48 = s16 * s16 * s16;
-    half sun_gain = saturate((half)_SunSize * half(14.0)) * horizon_exp.w;
+    half sun_gain = saturate(_SunSize * half(14.0)) * horizon_exp.w;
     col += half3(1.0, 0.98, 0.94) * (sun_gain * s48);
 #endif
     half3 bloom_ex = max(col - half3(1.87, 1.017, 1.017), half3(0.0, 0.0, 0.0));
-    half bloom_a = saturate(dot(bloom_ex, half3(0.45, 0.55, 0.45)));
+    half bloom_a = min(dot(bloom_ex, half3(0.45, 0.55, 0.45)), half(1.0));
     return half4(saturate(col), bloom_a);
 }

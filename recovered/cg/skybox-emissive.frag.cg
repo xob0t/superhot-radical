@@ -5,53 +5,54 @@ uniform float _GlobalUnscaledTime;
 #define _GlobalUnscaledTime 0.0
 #endif
 #ifdef HAS__GlobalIsEditor
-uniform float _GlobalIsEditor;
+uniform half _GlobalIsEditor;
 #else
-#define _GlobalIsEditor 0.0
+#define _GlobalIsEditor half(0.0)
 #endif
 #ifdef HAS__GlobalIsScreenshot
-uniform float _GlobalIsScreenshot;
+uniform half _GlobalIsScreenshot;
 #else
-#define _GlobalIsScreenshot 0.0
+#define _GlobalIsScreenshot half(0.0)
 #endif
 #ifdef HAS__GlobalRegularPassPower
-uniform float _GlobalRegularPassPower;
+uniform half _GlobalRegularPassPower;
 #else
-#define _GlobalRegularPassPower 1.0
+#define _GlobalRegularPassPower half(1.0)
 #endif
 #ifdef HAS__GlobalPrototypePassPower
-uniform float _GlobalPrototypePassPower;
+uniform half _GlobalPrototypePassPower;
 #else
-#define _GlobalPrototypePassPower 0.0
+#define _GlobalPrototypePassPower half(0.0)
 #endif
 #ifdef HAS__Color
-uniform float4 _Color;
+uniform half4 _Color;
 #else
-#define _Color float4(0.92, 0.93, 0.95, 1.0)
+#define _Color half4(0.92, 0.93, 0.95, 1.0)
 #endif
 #ifdef HAS__EmissionPower
-uniform float _EmissionPower;
+uniform half _EmissionPower;
 #else
-#define _EmissionPower 1.0
+#define _EmissionPower half(1.0)
 #endif
 #ifdef HAS__GlobalOverrideSkybox
-uniform float _GlobalOverrideSkybox;
+uniform half _GlobalOverrideSkybox;
 #else
-#define _GlobalOverrideSkybox 0.0
+#define _GlobalOverrideSkybox half(0.0)
 #endif
 #ifdef HAS__GlobalOverrideSkyboxColor
-uniform float4 _GlobalOverrideSkyboxColor;
+uniform half4 _GlobalOverrideSkyboxColor;
 #else
-#define _GlobalOverrideSkyboxColor float4(0.92, 0.93, 0.95, 1.0)
+#define _GlobalOverrideSkyboxColor half4(0.92, 0.93, 0.95, 1.0)
 #endif
 
-half4 main(float3 dir : TEXCOORD0) : COLOR {
-    float pulse = sin(_GlobalUnscaledTime) * 0.05 + 1.0;
-    float3 sky = (_Color.rgb * _EmissionPower * pulse) * _GlobalRegularPassPower +
-                 float3(_GlobalPrototypePassPower * 0.3, _GlobalPrototypePassPower * 0.3, _GlobalPrototypePassPower * 0.3);
+half4 main() : COLOR {
+    // Entire skybox color + bloom_a is purely uniform -> folds into SGX543 secondary program (0-2 primary cycles).
+    half pulse = (half)(sin(_GlobalUnscaledTime) * 0.05 + 1.0);
+    half3 sky = (_Color.rgb * (_EmissionPower * pulse)) * _GlobalRegularPassPower +
+                half3(_GlobalPrototypePassPower * half(0.3), _GlobalPrototypePassPower * half(0.3), _GlobalPrototypePassPower * half(0.3));
     sky = lerp(sky, _GlobalOverrideSkyboxColor.rgb, _GlobalOverrideSkybox);
-    float active = (abs(1.0 - _GlobalIsEditor) > 0.0 || abs(_GlobalIsScreenshot) > 0.0) ? 1.0 : 0.0;
-    half3 hdr = (half3)(sky * active);
+    half active = (abs(half(1.0) - _GlobalIsEditor) > half(0.0) || abs(_GlobalIsScreenshot) > half(0.0)) ? half(1.0) : half(0.0);
+    half3 hdr = sky * active;
     // Pack vivid skybox bloom mask (up to 0.90) so sunlit windows and corridor skies bloom cleanly.
     half sky_luma = max(hdr.r, max(hdr.g, hdr.b));
     half bloom_a = min(saturate((sky_luma - half(0.55)) * half(1.6)), half(0.90));

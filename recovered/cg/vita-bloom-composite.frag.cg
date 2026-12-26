@@ -2,40 +2,44 @@
 // petrol-cyan vignette + darken/fade pass.
 // Bound to Hidden/Dof/DepthOfFieldHdr pass 12 (960x544 -> Hardware Backbuffer):
 //   - _MainTex: 960x544 sceneRT
-//   - _LowRez:  240x136 blurred bloomQ (from 240x136 -> 120x68 -> 60x34 -> 120x68 -> 240x136)
+//   - _LowRez:  120x68 blurred bloomE (from 240x136 -> 120x68 -> 60x34 -> 120x68; 32 KB L2-resident)
 //   - _Offsets: (bloomIntensity, vignettePower, gradCCDarkenAlpha, blackFadeAlpha)
-// 2 non-dependent texture fetches & ~14 FP16 instructions, leaving the hardware backbuffer
+// 2 non-dependent texture fetches & pure FP16 arithmetic, leaving the hardware backbuffer
 // scene open for VitaDirectOverlay's ScreenSpaceOverlay MenuHUD/Subtitle Canvas.
 uniform sampler2D _MainTex;
 uniform sampler2D _LowRez;
 #ifdef HAS__Offsets
-uniform float4 _Offsets;
+uniform half4 _Offsets;
 #else
-#define _Offsets float4(0.4, 0.0, 0.0, 0.0)
+#define _Offsets half4(0.4, 0.0, 0.0, 0.0)
 #endif
 
 half4 main(float2 uv : TEXCOORD0) : COLOR {
     half3 scene = (half3)tex2D(_MainTex, uv).rgb;
     half3 bloom = (half3)tex2D(_LowRez, uv).rgb;
     // Soft bloom rolloff: vivid dreamy glow without hard-clipping sunlit walls flat.
-    half3 bloom_glow = bloom * (half)_Offsets.x;
-    half3 col = saturate(scene + bloom_glow * (half(1.15) - half(0.35) * scene));
+    half3 bloom_glow = bloom * _Offsets.x;
+    half3 col = min(scene + bloom_glow * (half(1.15) - half(0.35) * scene), half3(1.0, 1.0, 1.0));
 
-    // Subtle filmic S-curve micro-contrast (input clamped to [0, 1]).
-    col = lerp(col, col * col * (half(3.0) - half(2.0) * col), half(0.22));
+    // Exact algebraic identity for lerp(col, col * col * (3 - 2 * col), 0.22) in 3 pure FP16 MADs
+    // (avoids f32 lerp promotion on SGX543): 0.78*c + 0.66*c^2 - 0.44*c^3.
+    col = col * (half(0.78) + col * (half(0.66) - half(0.44) * col));
 
     // Stock-matching luminance-dependent petrol-cyan vignette (0 extra fetches, corner weight
     // up to 0.62), preserving bright bloom glow spilling across corners.
     half2 q = (half2)uv * half(2.0) - half(1.0);
-    half t = saturate((dot(q, q) - half(0.26)) * half(0.62));
-    half vig = saturate((half)_Offsets.y) * (half(0.62) * t * t);
+    half t = saturate((q.x * q.x + q.y * q.y) * half(0.62) - half(0.1612));
+    half vig = (saturate(_Offsets.y) * half(0.62)) * (t * t);
     half avg = dot(col, half3(0.333333, 0.333333, 0.333333));
     half3 grad = max(avg - half(0.35), half(0.0)) * half3(0.17, 0.35, 0.45);
-    half bloom_keep = saturate(max(bloom_glow.r, max(bloom_glow.g, bloom_glow.b)) * half(0.85));
+    half bloom_keep = min(max(bloom_glow.r, max(bloom_glow.g, bloom_glow.b)) * half(0.85), half(1.0));
     col = lerp(col, grad, vig * (half(1.0) - bloom_keep * half(0.65)));
 
-    // Optional fused Sciemnianie full-screen darken + black pre-GUI fade.
-    col = lerp(col, half3(0.0471, 0.0863, 0.1098), saturate((half)_Offsets.z));
-    col *= (half(1.0) - saturate((half)_Offsets.w));
+    // Fused Sciemnianie full-screen darken + black pre-GUI fade (folded to 1 MAD in secondary program).
+    half z = saturate(_Offsets.z);
+    half w_inv = half(1.0) - saturate(_Offsets.w);
+    half u_scale = (half(1.0) - z) * w_inv;
+    half3 u_bias = half3(0.0471, 0.0863, 0.1098) * (z * w_inv);
+    col = col * u_scale + u_bias;
     return half4(col, half(1.0));
 }
