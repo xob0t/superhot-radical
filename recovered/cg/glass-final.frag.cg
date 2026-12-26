@@ -1,6 +1,11 @@
 // Cleanroom XULM/FINAL Glass XULM 2.5 single-pass FP16 fragment program for PS Vita GXM.
 // Pure FP16 cool sky-cyan Fresnel + sharp dual-band studio-window reflection streaks with
 // dark-band contrast and zero rsqrt/pow/texture reads.
+struct CameraGlobals {
+    float _GlobalRegularPassPower;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 #ifdef HAS__ReflectionPower
 uniform float _ReflectionPower;
 #else
@@ -27,7 +32,7 @@ uniform float _HDRPhase;
 #define _HDRPhase 0.0
 #endif
 #ifdef HAS__GlobalRegularPassPower
-uniform float _GlobalRegularPassPower;
+#define _GlobalRegularPassPower u_PerCamera._GlobalRegularPassPower
 #else
 #define _GlobalRegularPassPower 1.0
 #endif

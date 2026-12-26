@@ -3,6 +3,12 @@
 // 100% non-dependent texture fetches (split uv0/uv1, kept <=3 fetches so SGX543 L1 tex cache
 // never thrashes in high-fill rooms), contrast-preserving 2-MAD highlight knee (zero shadow lift,
 // sunlit planes reach pure 1.0 white), concave cyan distance fog, and optional ground fog.
+struct CameraGlobals {
+    float4 _LocalFogColor;
+    float4 _LocalGroundFogColor;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform sampler2D _MainTex;
 uniform sampler2D _SeamTex;
 uniform sampler2D _GlobalCodeTexture;
@@ -16,10 +22,10 @@ uniform half _LocalLightmapMaxValue;
 #endif
 #endif
 #ifdef HAS__LocalFogColor
-uniform half4 _LocalFogColor;
+#define _LocalFogColor half4(u_PerCamera._LocalFogColor)
 #endif
 #ifdef HAS__LocalGroundFogColor
-uniform half4 _LocalGroundFogColor;
+#define _LocalGroundFogColor half4(u_PerCamera._LocalGroundFogColor)
 #endif
 #ifdef HAS__ColorSwap
 uniform half _ColorSwap;

@@ -1,14 +1,53 @@
 // Cleanroom FOV-independent position-only vertex program for PS Vita GXM.
 // Uses _CustomProjectionMatrix * unity_MatrixV * unity_ObjectToWorld (player hands / held weapons).
+struct CameraGlobals {
+#if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
+    float4 unity_MatrixV[4];
+    float4 _CustomProjectionMatrix[4];
+#else
+    float4 unity_MatrixVP[4];
+#endif
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform float4 unity_ObjectToWorld[4];
 #if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
-uniform float4 unity_MatrixV[4];
-uniform float4 _CustomProjectionMatrix[4];
+#define unity_MatrixV u_PerCamera.unity_MatrixV
+#define _CustomProjectionMatrix u_PerCamera._CustomProjectionMatrix
 #elif defined(HAS_unity_MatrixVP)
-uniform float4 unity_MatrixVP[4];
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
 #endif
 
-void main(float3 position : POSITION, out float4 o_position : POSITION) {
+// Three affine rows per joint. Rigid and CPU-deformed vertices use identity joint 0.
+uniform float4 u_SkinBones[192] : BUFFER[0];
+
+void deform(inout float3 p, float4 indices, float4 weights) {
+    // Single-joint limbs and identity draws only need the first three rows.
+    int first = 3 * (int)indices.x;
+    float4 a = u_SkinBones[first];
+    float4 b = u_SkinBones[first + 1];
+    float4 c = u_SkinBones[first + 2];
+    if (any(weights.yzw > 0)) {
+        float4 w = weights / dot(weights, float4(1, 1, 1, 1));
+        a *= w.x;
+        b *= w.x;
+        c *= w.x;
+        for (int k = 1; k < 4; ++k) {
+            int j = 3 * (int)indices[k];
+            a += w[k] * u_SkinBones[j];
+            b += w[k] * u_SkinBones[j + 1];
+            c += w[k] * u_SkinBones[j + 2];
+        }
+    }
+    float4 v = float4(p, 1);
+    p = float3(dot(a, v), dot(b, v), dot(c, v));
+}
+
+void main(float3 position : POSITION,
+          float4 indices : BLENDINDICES, float4 weights : BLENDWEIGHT,
+          out float4 o_position : POSITION) {
+    deform(position, indices, weights);
+
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;

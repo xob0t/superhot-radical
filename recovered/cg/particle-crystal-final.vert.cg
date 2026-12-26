@@ -2,11 +2,34 @@
 // Splits main/lightmap UVs into TEXCOORD0/TEXCOORD1 (0 dependent reads), precomputes unit view
 // and half vectors + non-lightmapped diffuse/hemisphere/SH lighting per vertex, and aligns all
 // outputs as float2/float4 (zero misalignment warnings).
+struct CameraGlobals {
+    float4 unity_MatrixVP[4];
+#ifdef HAS_unity_SHAr
+    float4 unity_SHAr;
+    float4 unity_SHAg;
+    float4 unity_SHAb;
+#endif
+#ifdef HAS_unity_SHBr
+    float4 unity_SHBr;
+    float4 unity_SHBg;
+    float4 unity_SHBb;
+#endif
+#ifdef HAS_unity_SHC
+    float4 unity_SHC;
+#endif
+#ifdef HAS__WorldSpaceCameraPos
+    float3 _WorldSpaceCameraPos;
+#endif
+    float4 _WorldSpaceLightPos0;
+    float4 _LightColor0;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
 #else
-uniform float4 unity_MatrixVP[4];
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
 #endif
 #ifdef HAS__MainTex_ST
 uniform float4 _MainTex_ST;
@@ -15,30 +38,38 @@ uniform float4 _MainTex_ST;
 uniform float4 unity_LightmapST;
 #endif
 #ifdef HAS_unity_SHAr
-uniform float4 unity_SHAr;
-uniform float4 unity_SHAg;
-uniform float4 unity_SHAb;
+#define unity_SHAr u_PerCamera.unity_SHAr
+#define unity_SHAg u_PerCamera.unity_SHAg
+#define unity_SHAb u_PerCamera.unity_SHAb
 #endif
 #ifdef HAS_unity_SHBr
-uniform float4 unity_SHBr;
-uniform float4 unity_SHBg;
-uniform float4 unity_SHBb;
+#define unity_SHBr u_PerCamera.unity_SHBr
+#define unity_SHBg u_PerCamera.unity_SHBg
+#define unity_SHBb u_PerCamera.unity_SHBb
 #endif
 #ifdef HAS_unity_SHC
-uniform float4 unity_SHC;
+#define unity_SHC u_PerCamera.unity_SHC
 #endif
 #ifdef HAS__WorldSpaceCameraPos
-uniform float3 _WorldSpaceCameraPos;
+#define _WorldSpaceCameraPos u_PerCamera._WorldSpaceCameraPos
 #else
 #define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
 #endif
-// Present on 100% of particle-crystal-final.frag.cg variants (via GXM CrossUniform).
-uniform float4 _WorldSpaceLightPos0;
+// Radical supplies the directional light in the PrePassFinal vertex layout.
+#define _WorldSpaceLightPos0 u_PerCamera._WorldSpaceLightPos0
 #ifndef LIGHTMAP_ON
-uniform float4 _LightColor0;
+#define _LightColor0 u_PerCamera._LightColor0
 #endif
 
-void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR,
+float3 inverse_axis(float3 axis) {
+    float d = dot(axis, axis);
+    return d > 0 ? axis / d : float3(0, 0, 0);
+}
+
+void main(float3 position : POSITION,
+          float4 row0 : TEXCOORD4, float4 row1 : TEXCOORD5, float4 row2 : TEXCOORD6,
+          float4 tint : TEXCOORD7,
+          float3 normal : NORMAL, float4 color : COLOR,
           float2 uv0 : TEXCOORD0, float2 uv1 : TEXCOORD1,
           out float4 o_position : POSITION,
           out float2 o_uv0 : TEXCOORD0,
@@ -48,6 +79,18 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COL
           out float4 o_hv : TEXCOORD4,
           out float4 o_vlit : TEXCOORD5,
           out float4 o_color : COLOR0) {
+    // Unbound instance rows are zero on ordinary and CPU-batched draws.
+    float3 a = float3(row0.x, row1.x, row2.x);
+    float3 b = float3(row0.y, row1.y, row2.y);
+    float3 axisZ = float3(row0.z, row1.z, row2.z);
+    if (dot(a, a) + dot(b, b) + dot(axisZ, axisZ) > 0) {
+        float4 local = float4(position, 1);
+        position = float3(dot(row0, local), dot(row1, local), dot(row2, local));
+        normal = inverse_axis(a) * normal.x + inverse_axis(b) * normal.y + inverse_axis(axisZ) * normal.z;
+        color = tint;
+        if (dot(normal, normal) > 0) normal = normalize(normal);
+    }
+
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;

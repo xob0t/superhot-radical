@@ -5,6 +5,9 @@ from itertools import product
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
 
 import numpy as np
@@ -325,6 +328,94 @@ class CgProgramsTests(unittest.TestCase):
         legacy_p0 = [fs for sh, pa, _kws, _vs, fs, _bl in entries
                      if sh == "Legacy Shaders/Transparent/Cutout/Diffuse" and pa == 0]
         self.assertEqual(legacy_p0, ["legacy-cutout-final.frag.cg"])
+
+    def test_gpu_geometry_pass_coverage(self):
+        entries, _ = _parse_manifest(MANIFEST)
+        by_shader = {}
+        for shader, _, _, vs, _, _ in entries:
+            by_shader.setdefault(shader, set()).add(vs)
+        crystal = "XULM/Generic Crystal 0.8 postbeta"
+        particles = {crystal, "XULM/EnemyBallsParticles 0.3", "XULM/DogBallsParticles 0.5"}
+        instanced = particles | {
+            "XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA",
+            "XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA",
+            "XULM/Concrete Cutout 0.2",
+            "XULM/FINAL Glass XULM 2.5 (gradient map + minus)",
+        }
+        # These are the resolved SkinnedMeshRenderer shaders in the scenes and resources.
+        skinned = {crystal, "Standard",
+                   "XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT"}
+        for shader in instanced | skinned:
+            for vs in by_shader[shader]:
+                with self.subTest(shader=shader, vs=vs):
+                    src = (CG_DIR / vs).read_text(encoding="utf-8")
+                    if shader in instanced:
+                        for i in range(4, 8 if shader in particles else 7):
+                            self.assertRegex(src, rf"float4 \w+ : TEXCOORD{i},")
+                    if shader in skinned:
+                        self.assertIn("uniform float4 u_SkinBones[192] : BUFFER[0];", src)
+                        self.assertIn("weights / dot(weights, float4(1, 1, 1, 1))", src)
+                        self.assertIn("deform(position,", src)
+        # The Vita port cannot put a fragment-only Unity field in a vertex camera block.
+        for vs in ("crystal-final", "concrete-final", "monitor-screen", "fov-indep-final"):
+            src = (CG_DIR / (vs + ".vert.cg")).read_text(encoding="utf-8")
+            self.assertIn("uniform float _LocalGroundFogZero;", src)
+            self.assertNotIn("u_PerCamera._LocalGroundFogZero", src)
+
+    def test_gxp_offload_reflection(self):
+        cgc = os.environ.get("RADICAL_PSP2CGC") or shutil.which("psp2cgc")
+        cgnm = shutil.which("psp2cgnm")
+        if not cgc or not cgnm:
+            self.skipTest("requires psp2cgc and psp2cgnm")
+        # Compile a populated variant of each standalone program. The full variant
+        # sweep uses --export-cg-jobs with the installed game, which CI need not have.
+        mandatory = {"crystal-final", "concrete-final", "monitor-screen", "emissive", "phong-final"}
+        for name in mandatory:
+            for stage in ("vert", "frag"):
+                src = (CG_DIR / f"{name}.{stage}.cg").read_text(encoding="utf-8")
+                self.assertIn("uniform CameraGlobals u_PerCamera : BUFFER[1];", src)
+        # Default UB sizes before moving camera fields, for the variants below.
+        old_bytes = {"crystal-final.vert.cg": 304, "concrete-final.vert.cg": 384,
+                     "monitor-screen.vert.cg": 208, "glass.vert.cg": 208}
+        (ROOT / "work").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=ROOT / "work") as tmp:
+            for path in sorted(CG_DIR.glob("*.cg")):
+                src = path.read_text(encoding="utf-8")
+                if "BUFFER[" not in src:
+                    continue
+                with self.subTest(name=path.name):
+                    profile = "sce_vp_psp2" if path.name.endswith(".vert.cg") else "sce_fp_psp2"
+                    defines = set(re.findall(r"\bHAS_\w+", src)) - {"HAS_glstate_matrix_mvp"}
+                    out = Path(tmp) / "shader.gxp"
+                    r = subprocess.run([cgc, "-profile", profile, "-entry", "main", "-fx", "-W4", "-O4",
+                                        "-nofastmath", "-nofastint", "-nocolor", "-lang", "en",
+                                        *(f"-D{x}" for x in sorted(defines)), "-o", out, path],
+                                       capture_output=True, text=True)
+                    self.assertEqual((r.returncode, r.stdout.strip(), r.stderr.strip()), (0, "", ""))
+                    nm = subprocess.check_output([cgnm, out], text=True)
+                    self.assertRegex(nm, r"(?m)^unibuf 1 [1-9]\d*$")
+                    fields = set(re.findall(r"\bu_PerCamera\.(\w+)", src))
+                    if "HAS__CustomProjectionMatrix" in defines:
+                        fields.discard("unity_MatrixVP")
+                    self.assertTrue(fields)
+                    for field in fields:
+                        self.assertRegex(nm, rf"(?m)^uni u_PerCamera\.{field} float[1-4] \d+ \d+ 1$")
+                        self.assertNotRegex(nm, rf"(?m)^uni {field} .* default$")
+                    if "u_SkinBones" in src:
+                        self.assertIn("unibuf 0 3072", nm)
+                        self.assertIn("uni u_SkinBones float4 192 0 0", nm)
+                        for semantic in ("BLENDINDICES0", "BLENDWEIGHT0"):
+                            self.assertRegex(nm, rf"(?m)^attr \w+ {semantic} float4 ")
+                    if "row0 : TEXCOORD4" in src:
+                        for i in range(4, 8 if "tint : TEXCOORD7" in src else 7):
+                            self.assertRegex(nm, rf"(?m)^attr \w+ TEXCOORD{i} float4 ")
+                    if path.name in old_bytes:
+                        # GXP 1.5 stores the default uniform word count at 0x64.
+                        blob = out.read_bytes()
+                        self.assertEqual(blob[:4], b"GXP\0")
+                        size = 4 * int.from_bytes(blob[0x64:0x68], "little")
+                        self.assertGreater(size, 0)
+                        self.assertLessEqual(size, old_bytes[path.name] - 64)
 
     def test_uniform_scale_normal_passes(self):
         # Only these shader users passed the hierarchy audit across all scenes and prefabs.

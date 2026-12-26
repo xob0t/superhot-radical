@@ -1,19 +1,31 @@
 // Cleanroom FOV-independent XULM/Generic Crystal 0.8 single-pass vertex program for PS Vita GXM.
 // Matches crystal-final.vert.cg's aligned output signature for crystal-final.frag.cg (zero warnings).
+struct CameraGlobals {
+#if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
+    float4 unity_MatrixV[4];
+    float4 _CustomProjectionMatrix[4];
+#else
+    float4 unity_MatrixVP[4];
+#endif
+    float3 _WorldSpaceCameraPos;
+    float4 _WorldSpaceLightPos0;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform float4 unity_ObjectToWorld[4];
 #if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
-uniform float4 unity_MatrixV[4];
-uniform float4 _CustomProjectionMatrix[4];
+#define unity_MatrixV u_PerCamera.unity_MatrixV
+#define _CustomProjectionMatrix u_PerCamera._CustomProjectionMatrix
 #elif defined(HAS_unity_MatrixVP)
-uniform float4 unity_MatrixVP[4];
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
 #endif
 #ifdef HAS__MainTex_ST
 uniform float4 _MainTex_ST;
 #endif
 // Fragment-stage uniforms present on all crystal-final.frag.cg variants
 // (bound from VS reflection when present, otherwise via GXM CrossUniform).
-uniform float3 _WorldSpaceCameraPos;
-uniform float4 _WorldSpaceLightPos0;
+#define _WorldSpaceCameraPos u_PerCamera._WorldSpaceCameraPos
+#define _WorldSpaceLightPos0 u_PerCamera._WorldSpaceLightPos0
 uniform float _LocalShowFog;
 uniform float4 _LocalFogColor;
 uniform float _LocalFogScale;
@@ -23,7 +35,8 @@ uniform float _LocalGroundFogZero;
 uniform float _LocalGroundFogScale;
 uniform float4 _LocalGroundFogColor;
 
-void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCOORD0, float4 color : COLOR,
+void main(float3 position : POSITION,
+          float3 normal : NORMAL, float2 uv0 : TEXCOORD0, float4 color : COLOR,
           out float4 o_position : POSITION,
           out float2 o_uv0 : TEXCOORD0,
           out float4 o_wnormal_fbase : TEXCOORD1,

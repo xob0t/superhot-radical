@@ -1,17 +1,28 @@
 // Cleanroom FOV-independent Legacy Deferred PrePassBase vertex program for PS Vita GXM.
 // Outputs aligned float2 UV (TEXCOORD0) and float4 world-space normal (TEXCOORD1).
+struct CameraGlobals {
+#if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
+    float4 unity_MatrixV[4];
+    float4 _CustomProjectionMatrix[4];
+#else
+    float4 unity_MatrixVP[4];
+#endif
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform float4 unity_ObjectToWorld[4];
 #if defined(HAS__CustomProjectionMatrix) && defined(HAS_unity_MatrixV)
-uniform float4 unity_MatrixV[4];
-uniform float4 _CustomProjectionMatrix[4];
+#define unity_MatrixV u_PerCamera.unity_MatrixV
+#define _CustomProjectionMatrix u_PerCamera._CustomProjectionMatrix
 #elif defined(HAS_unity_MatrixVP)
-uniform float4 unity_MatrixVP[4];
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
 #endif
 #ifdef HAS__MainTex_ST
 uniform float4 _MainTex_ST;
 #endif
 
-void main(float3 position : POSITION, float3 normal : NORMAL, float2 texcoord : TEXCOORD0,
+void main(float3 position : POSITION,
+          float3 normal : NORMAL, float2 texcoord : TEXCOORD0,
           out float4 o_position : POSITION, out float2 o_uv : TEXCOORD0, out float4 o_wnormal : TEXCOORD1) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;

@@ -1,6 +1,17 @@
 // Cleanroom XULM/Emissive & Fallback Emission fragment program for PS Vita GXM.
 // Respects per-material _UseFog + scene _LocalFogColor / _LocalGroundFogColor and
 // _GlobalRedvisionPassPower crimson shift.
+struct CameraGlobals {
+    float _GlobalRegularPassPower;
+    float _GlobalRedvisionPassPower;
+    float _LocalShowFog;
+    float4 _LocalFogColor;
+    float _LocalFogScale;
+    float _LocalFogPower;
+    float4 _LocalGroundFogColor;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 #ifdef HAS__Color
 uniform half4 _Color;
 #else
@@ -12,28 +23,28 @@ uniform half _HDRscale;
 #define _HDRscale half(1.0)
 #endif
 #ifdef HAS__GlobalRegularPassPower
-uniform half _GlobalRegularPassPower;
+#define _GlobalRegularPassPower half(u_PerCamera._GlobalRegularPassPower)
 #endif
 #ifdef HAS__GlobalRedvisionPassPower
-uniform half _GlobalRedvisionPassPower;
+#define _GlobalRedvisionPassPower half(u_PerCamera._GlobalRedvisionPassPower)
 #endif
 #ifdef HAS__UseFog
 uniform half _UseFog;
 #endif
 #ifdef HAS__LocalShowFog
-uniform half _LocalShowFog;
+#define _LocalShowFog half(u_PerCamera._LocalShowFog)
 #endif
 #ifdef HAS__LocalFogColor
-uniform half4 _LocalFogColor;
+#define _LocalFogColor half4(u_PerCamera._LocalFogColor)
 #endif
 #ifdef HAS__LocalFogScale
-uniform float _LocalFogScale;
+#define _LocalFogScale u_PerCamera._LocalFogScale
 #endif
 #ifdef HAS__LocalFogPower
-uniform half _LocalFogPower;
+#define _LocalFogPower half(u_PerCamera._LocalFogPower)
 #endif
 #ifdef HAS__LocalGroundFogColor
-uniform half4 _LocalGroundFogColor;
+#define _LocalGroundFogColor half4(u_PerCamera._LocalGroundFogColor)
 #endif
 
 half4 main(

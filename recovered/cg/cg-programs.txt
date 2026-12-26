@@ -49,11 +49,11 @@ program	Custom/VideoPlayer	0	-	blit.vert.cg	post-copy.frag.cg
 program	FMVTexture	0	-	blit.vert.cg	post-copy.frag.cg
 
 # --- Core 3D Concrete (Legacy Deferred & Forward) ---
-program	XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	0	-	prepass-base.vert.cg	prepass-base.frag.cg
+program	XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	0	-	prepass-rigid.vert.cg	prepass-base.frag.cg
 program	XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	1	-	concrete-final.vert.cg	concrete-final.frag.cg
-program	XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	0	-	prepass-base.vert.cg	prepass-base.frag.cg
+program	XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	0	-	prepass-rigid.vert.cg	prepass-base.frag.cg
 program	XULM/Concrete DYNAMIC (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA	1	-	concrete-final.vert.cg	concrete-final.frag.cg
-program	XULM/Concrete Cutout 0.2	0	-	prepass-base.vert.cg	prepass-base-cutout.frag.cg
+program	XULM/Concrete Cutout 0.2	0	-	prepass-rigid.vert.cg	prepass-base-cutout.frag.cg
 program	XULM/Concrete Cutout 0.2	1	-	concrete-cutout-final.vert.cg	concrete-cutout-final.frag.cg
 program	XULM/Concrete AlphaBlend 0.2	0	-	forward-lit.vert.cg	concrete-alpha.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
 program	XULM/Concrete AlphaBlend 0.2	1	-	forward-lit.vert.cg	forward-add.frag.cg	blend=One:One blend_alpha=Zero:One
@@ -65,7 +65,7 @@ program	XULM/Generic Crystal 0.8 fovindepepndent	0	-	fov-indep-base.vert.cg	prep
 program	XULM/Generic Crystal 0.8 fovindepepndent	1	-	fov-indep-final.vert.cg	crystal-final.frag.cg
 program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	1	-	glass.vert.cg	glass-forward.frag.cg
 program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	2	-	pos-only.vert.cg	transparent-zero.frag.cg
-program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	3	-	prepass-base.vert.cg	prepass-base.frag.cg
+program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	3	-	prepass-rigid.vert.cg	prepass-base.frag.cg
 program	XULM/FINAL Glass XULM 2.5 (gradient map + minus)	4	-	glass.vert.cg	glass-final.frag.cg
 program	XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT	0	-	fov-indep-pos.vert.cg	transparent-zero.frag.cg
 program	XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPENDENT	1	-	fov-indep-lit.vert.cg	black-crystal.frag.cg	blend=One:Zero blend_alpha=One:Zero
@@ -75,15 +75,15 @@ program	XULM/FULL FORWARD/Black Crystal OPAQUE Fragment Always On Top FOV INDEPE
 # --- Emissive & Skyboxes ---
 program	XULM/Emissive	0	-	emissive.vert.cg	emissive.frag.cg
 program	XULM/Emissive	1	-	pos-only.vert.cg	transparent-zero.frag.cg
-program	XULM/Emissive	2	-	prepass-base.vert.cg	prepass-base.frag.cg
+program	XULM/Emissive	2	-	prepass-rigid.vert.cg	prepass-base.frag.cg
 program	XULM/Emissive	3	-	emissive.vert.cg	emissive.frag.cg
 program	XULM/Fallback Emission	0	-	emissive.vert.cg	emissive.frag.cg
 program	XULM/Fallback Emission	1	-	pos-only.vert.cg	transparent-zero.frag.cg
-program	XULM/Fallback Emission	2	-	prepass-base.vert.cg	prepass-base.frag.cg
+program	XULM/Fallback Emission	2	-	prepass-rigid.vert.cg	prepass-base.frag.cg
 program	XULM/Fallback Emission	3	-	emissive.vert.cg	emissive.frag.cg
 program	XULM/Self illumin + diffuse + NOFOG + POLICE	0	-	police.vert.cg	police.frag.cg
 program	XULM/Self illumin + diffuse + NOFOG + POLICE	1	-	pos-only.vert.cg	transparent-zero.frag.cg
-program	XULM/Self illumin + diffuse + NOFOG + POLICE	2	-	prepass-base.vert.cg	prepass-base.frag.cg
+program	XULM/Self illumin + diffuse + NOFOG + POLICE	2	-	prepass-rigid.vert.cg	prepass-base.frag.cg
 program	XULM/Self illumin + diffuse + NOFOG + POLICE	3	-	police.vert.cg	police.frag.cg
 program	XULM/Skybox (emission)	0	-	skybox.vert.cg	skybox-emissive.frag.cg
 program	Skybox/Procedural	0	-	skybox-procedural.vert.cg	skybox-procedural.frag.cg
@@ -101,23 +101,23 @@ program	XULM/Dogball - animated 0.1b pod eksplozje też	4	-	unlit-tex-vcolor.ver
 program	XULM/Dogball - forever 0.1	1	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	XULM/Dogball - forever 0.1	2	-	unlit-tex-vcolor.vert.cg	dogball-forever.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
 program	XULM/Dogball - forever 0.1	3	-	pos-only.vert.cg	transparent-zero.frag.cg
-program	XULM/Dogball - forever 0.1	4	-	prepass-base.vert.cg	prepass-base.frag.cg
+program	XULM/Dogball - forever 0.1	4	-	prepass-rigid.vert.cg	prepass-base.frag.cg
 program	XULM/Dogball - forever 0.1	5	-	unlit-tex-vcolor.vert.cg	dogball-forever.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
 program	XULM/Dogball - simple 0.1	0	-	dogball-simple.vert.cg	dogball-simple.frag.cg
 program	XULM/Dogball - simple 0.1	1	-	pos-only.vert.cg	transparent-zero.frag.cg
-program	XULM/Dogball - simple 0.1	2	-	prepass-base.vert.cg	prepass-base-cutout.frag.cg
+program	XULM/Dogball - simple 0.1	2	-	prepass-rigid.vert.cg	prepass-base-cutout.frag.cg
 program	XULM/Dogball - simple 0.1	3	-	dogball-simple.vert.cg	dogball-simple.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
 program	XULM/Dogball - tiny particle 0.1	0	-	unlit-tex-vcolor.vert.cg	dogball-tiny.frag.cg
 
 # --- ProBuilder, SUPERHOT/Phong, Props, Standard & Legacy ---
 program	ProBuilder/Diffuse Vertex Color	0	-	probuilder-diffuse.vert.cg	probuilder-diffuse-fwd.frag.cg
 program	ProBuilder/Diffuse Vertex Color	1	-	forward-lit.vert.cg	forward-add.frag.cg
-program	ProBuilder/Diffuse Vertex Color	2	-	prepass-base.vert.cg	prepass-base.frag.cg
+program	ProBuilder/Diffuse Vertex Color	2	-	prepass-rigid.vert.cg	prepass-base.frag.cg
 program	ProBuilder/Diffuse Vertex Color	3	-	probuilder-diffuse.vert.cg	probuilder-diffuse-final.frag.cg
 program	ProBuilder/UnlitVertexColor	0	-	unlit-vcolor.vert.cg	vcolor.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=Zero:One
 program	SUPERHOT/Phong	0	-	phong-fwd.vert.cg	phong-fwd.frag.cg
 program	SUPERHOT/Phong	1	-	forward-lit.vert.cg	forward-add.frag.cg
-program	SUPERHOT/Phong	2	-	prepass-base.vert.cg	prepass-base.frag.cg
+program	SUPERHOT/Phong	2	-	prepass-rigid.vert.cg	prepass-base.frag.cg
 program	SUPERHOT/Phong	3	-	phong-final.vert.cg	phong-final.frag.cg
 program	SUPERHOT/Transparency/Katana Trail (first pass)	0	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	SUPERHOT/Transparency/Katana Trail (first pass)	2	-	katana-trail.vert.cg	katana-trail.frag.cg
@@ -129,17 +129,17 @@ program	SUPERHOT/Transparency/Emissive Distance-based Transparency (first pass)	
 program	SUPERHOT/Transparency/Emissive Distance-based Transparency (second pass)	0	-	trail-dist-alpha.vert.cg	trail-dist-alpha.frag.cg	blend=SrcAlpha:OneMinusSrcAlpha blend_alpha=SrcAlpha:One
 program	XULM/Monitor screen (from custom texture)	0	-	monitor-screen.vert.cg	monitor-screen.frag.cg
 program	XULM/Monitor screen (from custom texture)	1	-	pos-only.vert.cg	transparent-zero.frag.cg
-program	XULM/Monitor screen (from custom texture)	2	-	prepass-base.vert.cg	prepass-base.frag.cg
+program	XULM/Monitor screen (from custom texture)	2	-	prepass-rigid.vert.cg	prepass-base.frag.cg
 program	XULM/Monitor screen (from custom texture)	3	-	monitor-screen.vert.cg	monitor-screen.frag.cg
 program	XULM/Trigger AlphaBlend 0.2	0	-	unlit-tex-vcolor.vert.cg	trigger-alpha.frag.cg
 program	XULM/Trigger AlphaBlend 0.2	1	-	pos-only.vert.cg	transparent-zero.frag.cg
 program	XULM/Unlit 2-sided	0	-	pos-only.vert.cg	unlit-color.frag.cg	blend=One:Zero blend_alpha=One:Zero
 program	Unlit/Transparent ZWrite	0	-	blit.vert.cg	post-copy.frag.cg
-program	Legacy Shaders/Diffuse	2	-	prepass-base.vert.cg	prepass-base.frag.cg
+program	Legacy Shaders/Diffuse	2	-	prepass-rigid.vert.cg	prepass-base.frag.cg
 program	Legacy Shaders/Diffuse	3	-	prepass-final.vert.cg	legacy-diffuse-final.frag.cg
 program	Legacy Shaders/Transparent/Cutout/Diffuse	0	-	forward-lit.vert.cg	legacy-cutout-final.frag.cg
 program	Legacy Shaders/Transparent/Cutout/Diffuse	1	-	forward-lit.vert.cg	forward-add.frag.cg
-program	Legacy Shaders/Transparent/Cutout/Diffuse	2	-	prepass-base.vert.cg	prepass-base-cutout.frag.cg
+program	Legacy Shaders/Transparent/Cutout/Diffuse	2	-	prepass-rigid.vert.cg	prepass-base-cutout.frag.cg
 program	Legacy Shaders/Transparent/Cutout/Diffuse	3	-	prepass-final.vert.cg	legacy-cutout-final.frag.cg
 program	Standard	0	-	standard-fwd.vert.cg	standard-fwd.frag.cg
 program	Standard	1	-	forward-lit.vert.cg	forward-add.frag.cg

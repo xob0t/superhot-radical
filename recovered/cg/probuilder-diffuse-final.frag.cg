@@ -1,5 +1,13 @@
 // Cleanroom ProBuilder/Diffuse Vertex Color single-pass FP16 fragment program for PS Vita GXM.
 // Matches concrete-final concave distance fog + vertical ground fog with 0 dependent reads.
+struct CameraGlobals {
+    float4 _WorldSpaceLightPos0;
+    float4 _LightColor0;
+    float4 _LocalFogColor;
+    float4 _LocalGroundFogColor;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform sampler2D _MainTex;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
@@ -8,16 +16,16 @@ uniform half4 unity_Lightmap_HDR;
 #endif
 #endif
 #ifdef HAS__WorldSpaceLightPos0
-uniform half4 _WorldSpaceLightPos0;
+#define _WorldSpaceLightPos0 half4(u_PerCamera._WorldSpaceLightPos0)
 #endif
 #ifdef HAS__LightColor0
-uniform half4 _LightColor0;
+#define _LightColor0 half4(u_PerCamera._LightColor0)
 #endif
 #ifdef HAS__LocalFogColor
-uniform half4 _LocalFogColor;
+#define _LocalFogColor half4(u_PerCamera._LocalFogColor)
 #endif
 #ifdef HAS__LocalGroundFogColor
-uniform half4 _LocalGroundFogColor;
+#define _LocalGroundFogColor half4(u_PerCamera._LocalGroundFogColor)
 #endif
 
 half4 main(float2 uv0 : TEXCOORD0,

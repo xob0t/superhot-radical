@@ -1,16 +1,24 @@
 // Cleanroom lightweight ForwardAdd FP16 fragment program for PS Vita GXM (no extra texture reads).
+struct CameraGlobals {
+#ifdef HAS__WorldSpaceLightPos0
+    float4 _WorldSpaceLightPos0;
+#endif
+    float4 _LightColor0;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
 #define _Color float4(1.0, 1.0, 1.0, 1.0)
 #endif
 #ifdef HAS__WorldSpaceLightPos0
-uniform float4 _WorldSpaceLightPos0;
+#define _WorldSpaceLightPos0 u_PerCamera._WorldSpaceLightPos0
 #else
 #define _WorldSpaceLightPos0 float4(0.0, 1.0, 0.0, 0.0)
 #endif
 #ifdef HAS__LightColor0
-uniform float4 _LightColor0;
+#define _LightColor0 u_PerCamera._LightColor0
 #else
 #define _LightColor0 float4(0.0, 0.0, 0.0, 1.0)
 #endif

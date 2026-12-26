@@ -2,6 +2,15 @@
 // Matches stock _DiffusePower (critical for black CyberMaterial silhouettes where _DiffusePower=0),
 // _Contrast, _Brightness, _RampSize/_RampColor/_RampPower, _ReflectionPower, and per-pixel
 // linear distance + ground fog. Zero dependent reads and zero per-pixel rsqrt.
+struct CameraGlobals {
+    float _GlobalContrast;
+    float _GlobalBrightness;
+    float4 _GlobalEmmisive;
+    float4 _LocalFogColor;
+    float4 _LocalGroundFogColor;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform sampler2D _DiffuseTexture;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
@@ -25,7 +34,7 @@ uniform half _Contrast;
 #define _Contrast half(0.0)
 #endif
 #ifdef HAS__GlobalContrast
-uniform half _GlobalContrast;
+#define _GlobalContrast half(u_PerCamera._GlobalContrast)
 #else
 #define _GlobalContrast half(0.0)
 #endif
@@ -35,7 +44,7 @@ uniform half _Brightness;
 #define _Brightness half(0.0)
 #endif
 #ifdef HAS__GlobalBrightness
-uniform half _GlobalBrightness;
+#define _GlobalBrightness half(u_PerCamera._GlobalBrightness)
 #else
 #define _GlobalBrightness half(0.0)
 #endif
@@ -60,13 +69,13 @@ uniform half _ReflectionPower;
 #define _ReflectionPower half(0.0)
 #endif
 #ifdef HAS__GlobalEmmisive
-uniform half4 _GlobalEmmisive;
+#define _GlobalEmmisive half4(u_PerCamera._GlobalEmmisive)
 #endif
 #ifdef HAS__LocalFogColor
-uniform half4 _LocalFogColor;
+#define _LocalFogColor half4(u_PerCamera._LocalFogColor)
 #endif
 #ifdef HAS__LocalGroundFogColor
-uniform half4 _LocalGroundFogColor;
+#define _LocalGroundFogColor half4(u_PerCamera._LocalGroundFogColor)
 #endif
 
 half4 main(float2 uv0 : TEXCOORD0,

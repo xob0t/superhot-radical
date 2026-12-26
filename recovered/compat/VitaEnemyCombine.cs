@@ -52,12 +52,9 @@ namespace SHCompat
             public float LastHotswitchFocus;
         }
 
-        // Default OFF under CPU skinning: real-Vita A/B runs (hof-combat) showed that merging
-        // the 11 part SMRs into one 21-bone SMR causes the 6 rigid 1-bone limbs (2,090 verts)
-        // to lose Radical's try_rigid_single_bone_world fast path and couples all 21 bones so
-        // per-limb RADICAL_SKIN_POSE_EPS caching is defeated (+206.4 KiB/f VB writes, +2.78 ms
-        // p50 CPU, +14.2 pp >=50ms frames). Kept opt-in via SUPERHOT_VITA_ENEMY_COMBINE=1 for
-        // future GPU vertex-shader bone-palette skinning.
+        // GPU skinning uploads the combined 21-bone palette instead of rewriting the
+        // whole vertex buffer when one limb moves. Set SUPERHOT_VITA_ENEMY_COMBINE=0
+        // to keep separate renderers for comparisons or CPU-only skinning.
         static bool s_ConfigParsed;
         static bool s_Enabled;
 
@@ -76,7 +73,7 @@ namespace SHCompat
             if (!s_ConfigParsed)
             {
                 s_ConfigParsed = true;
-                s_Enabled = VitaEnv.GetFlag("SUPERHOT_VITA_ENEMY_COMBINE", false);
+                s_Enabled = VitaEnv.GetFlag("SUPERHOT_VITA_ENEMY_COMBINE", true);
             }
             return s_Enabled;
         }

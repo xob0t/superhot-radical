@@ -2,11 +2,18 @@
 // Splits main/lightmap UVs into separate TEXCOORD0/TEXCOORD1 so all fragment texture fetches are
 // non-dependent, precomputes Lambert + directional sun key + hemisphere + ambient + ground-fog
 // weight per vertex, and aligns all outputs as float2/float4 (zero misalignment warnings).
+struct CameraGlobals {
+    float4 unity_MatrixVP[4];
+    float4 _LightColor0;
+    float4 _WorldSpaceLightPos0;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
 #else
-uniform float4 unity_MatrixVP[4];
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
 #endif
 #ifdef HAS__MainTex_ST
 uniform float4 _MainTex_ST;
@@ -15,11 +22,11 @@ uniform float4 _MainTex_ST;
 uniform float4 unity_LightmapST;
 #endif
 #ifdef HAS__LightColor0
-uniform float4 _LightColor0;
+#define _LightColor0 u_PerCamera._LightColor0
 #endif
 // Fragment-stage uniforms present on all concrete-cutout-final.frag.cg variants
 // (bound from VS reflection when present, otherwise via GXM CrossUniform).
-uniform float4 _WorldSpaceLightPos0;
+#define _WorldSpaceLightPos0 u_PerCamera._WorldSpaceLightPos0
 uniform float4 _LightLocalAmbient;
 uniform float4 _LightLocalAmbientExtra;
 uniform float4 _LightLocalMinusAmbient;
@@ -31,7 +38,9 @@ uniform float _LocalShowGroundFog;
 uniform float _LocalGroundFogZero;
 uniform float _LocalGroundFogScale;
 
-void main(float3 position : POSITION, float3 normal : NORMAL,
+void main(float3 position : POSITION,
+          float4 row0 : TEXCOORD4, float4 row1 : TEXCOORD5, float4 row2 : TEXCOORD6,
+          float3 normal : NORMAL,
           float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
           float2 uv1 : TEXCOORD1,
@@ -46,6 +55,17 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
           out float4 o_vlit_scaled : TEXCOORD2,
 #endif
           out float4 o_fog_tp : TEXCOORD4) {
+    // Unbound instance rows are zero on ordinary and CPU-batched draws.
+    float3 a = float3(row0.x, row1.x, row2.x);
+    float3 b = float3(row0.y, row1.y, row2.y);
+    float3 axisZ = float3(row0.z, row1.z, row2.z);
+    if (dot(a, a) + dot(b, b) + dot(axisZ, axisZ) > 0) {
+        float4 local = float4(position, 1);
+        position = float3(dot(row0, local), dot(row1, local), dot(row2, local));
+        normal = cross(b, axisZ) * normal.x + cross(axisZ, a) * normal.y + cross(a, b) * normal.z;
+        if (dot(normal, normal) > 0) normal = normalize(normal);
+    }
+
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;
