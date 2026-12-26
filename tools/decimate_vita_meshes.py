@@ -70,6 +70,7 @@ FLAG_HAS_NORMAL = 1 << 0
 FLAG_HAS_UV0 = 1 << 1
 FLAG_HAS_UV1 = 1 << 2
 FLAG_LOCK_BORDER = 1 << 3
+FLAG_WORLD_SPACE = 1 << 4
 
 DEFAULT_MIN_TRIS = 250
 DEFAULT_TARGET_TRIS = 150
@@ -917,7 +918,7 @@ class QemWorker:
     def decimate(self, pos, indices, target_tris: int, *,
                  nrm=None, uv0=None, uv1=None,
                  max_error: float = DEFAULT_MAX_ERROR,
-                 lock_border: bool = False):
+                 lock_border: bool = False, world_space: bool = False):
         """Simplify a triangle index list in-place (returns `(new_indices_orig, max_err_used)`)."""
         import numpy as np
 
@@ -936,6 +937,8 @@ class QemWorker:
             flags |= FLAG_HAS_UV1
         if lock_border:
             flags |= FLAG_LOCK_BORDER
+        if world_space:
+            flags |= FLAG_WORLD_SPACE
 
         chunks = [
             struct.pack("<6If", QEM_MAGIC, QEM_VERSION, nv, nt, int(target_tris), flags, float(max_error)),
@@ -1178,7 +1181,7 @@ def plan_decimation_sparse(
                     tgt = compute_target_tris(orig_tris, target_tris, min_ratio, target_cap)
                     new_eff, _err_used = worker.decimate(
                         pos, eff_idx, tgt,
-                        nrm=nrm, uv0=uv0, uv1=uv1,
+                        nrm=nrm, uv0=uv0, uv1=uv1, world_space="Combined Mesh" in d.get("m_Name", ""),
                         max_error=max_error,
                         lock_border=lock_border,
                     )
@@ -1659,7 +1662,7 @@ def _run_decimation(
                         tgt = compute_target_tris(orig_tris, target_tris, min_ratio, target_cap)
                     new_eff, err_used = worker.decimate(
                         pos, eff_idx, tgt,
-                        nrm=nrm, uv0=uv0, uv1=uv1,
+                        nrm=nrm, uv0=uv0, uv1=uv1, world_space="Combined Mesh" in d.get("m_Name", ""),
                         max_error=max_error,
                         lock_border=lock_border,
                     )
@@ -1686,7 +1689,7 @@ def _run_decimation(
                                 continue
                             fb_eff, fb_err = worker.decimate(
                                 pos, eff_idx, gentle_tgt,
-                                nrm=nrm, uv0=uv0, uv1=uv1,
+                                nrm=nrm, uv0=uv0, uv1=uv1, world_space="Combined Mesh" in d.get("m_Name", ""),
                                 max_error=max_error,
                                 lock_border=lock_border,
                             )
