@@ -1,25 +1,44 @@
 // Cleanroom XULM/FINAL Glass XULM 2.5 vertex program for PS Vita GXM.
 // Computes unit world normal and unit view vector per vertex with aligned float4 outputs
 // (zero rsqrt/pow in glass-forward.frag.cg and glass-final.frag.cg, zero misalignment warnings).
+struct CameraGlobals {
+    float4 unity_MatrixVP[4];
+    float3 _WorldSpaceCameraPos;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
 #else
-uniform float4 unity_MatrixVP[4];
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
 #endif
 #ifdef HAS_unity_WorldToObject
 uniform float4 unity_WorldToObject[4];
 #endif
 #ifdef HAS__WorldSpaceCameraPos
-uniform float3 _WorldSpaceCameraPos;
+#define _WorldSpaceCameraPos u_PerCamera._WorldSpaceCameraPos
 #else
 #define _WorldSpaceCameraPos float3(0.0, 1.6, 0.0)
 #endif
 
-void main(float3 position : POSITION, float3 normal : NORMAL,
+void main(float3 position : POSITION,
+          float4 row0 : TEXCOORD4, float4 row1 : TEXCOORD5, float4 row2 : TEXCOORD6,
+          float3 normal : NORMAL,
           out float4 o_position : POSITION,
           out float4 o_wnormal : TEXCOORD0,
           out float4 o_v : TEXCOORD1) {
+    // Unbound instance rows are zero on ordinary and CPU-batched draws.
+    float3 a = float3(row0.x, row1.x, row2.x);
+    float3 b = float3(row0.y, row1.y, row2.y);
+    float3 axisZ = float3(row0.z, row1.z, row2.z);
+    if (dot(a, a) + dot(b, b) + dot(axisZ, axisZ) > 0) {
+        float4 local = float4(position, 1);
+        position = float3(dot(row0, local), dot(row1, local), dot(row2, local));
+        normal = cross(b, axisZ) * normal.x + cross(axisZ, a) * normal.y + cross(a, b) * normal.z;
+        if (dot(normal, normal) > 0) normal = normalize(normal);
+    }
+
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
     w = unity_ObjectToWorld[2] * position.z + w;

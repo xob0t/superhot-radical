@@ -1,11 +1,29 @@
 // Cleanroom single-pass PrePassFinal vertex program for PS Vita GXM.
 // Splits main/lightmap UVs into TEXCOORD0/TEXCOORD1 (0 dependent lightmap fetches), replaces
 // 3x pow() SH gamma with a fast sqrt fit, and aligns all outputs as float2/float4 (zero warnings).
+struct CameraGlobals {
+    float4 unity_MatrixVP[4];
+#ifdef HAS_unity_SHAr
+    float4 unity_SHAr;
+    float4 unity_SHAg;
+    float4 unity_SHAb;
+#endif
+#ifdef HAS_unity_SHBr
+    float4 unity_SHBr;
+    float4 unity_SHBg;
+    float4 unity_SHBb;
+#endif
+#ifdef HAS_unity_SHC
+    float4 unity_SHC;
+#endif
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
 #else
-uniform float4 unity_MatrixVP[4];
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
 #endif
 #ifdef HAS_unity_WorldToObject
 uniform float4 unity_WorldToObject[4];
@@ -20,17 +38,17 @@ uniform float4 _AnimTextureFadeIn_ST;
 uniform float4 unity_LightmapST;
 #endif
 #ifdef HAS_unity_SHAr
-uniform float4 unity_SHAr;
-uniform float4 unity_SHAg;
-uniform float4 unity_SHAb;
+#define unity_SHAr u_PerCamera.unity_SHAr
+#define unity_SHAg u_PerCamera.unity_SHAg
+#define unity_SHAb u_PerCamera.unity_SHAb
 #endif
 #ifdef HAS_unity_SHBr
-uniform float4 unity_SHBr;
-uniform float4 unity_SHBg;
-uniform float4 unity_SHBb;
+#define unity_SHBr u_PerCamera.unity_SHBr
+#define unity_SHBg u_PerCamera.unity_SHBg
+#define unity_SHBb u_PerCamera.unity_SHBb
 #endif
 #ifdef HAS_unity_SHC
-uniform float4 unity_SHC;
+#define unity_SHC u_PerCamera.unity_SHC
 #endif
 
 void main(float3 position : POSITION, float3 normal : NORMAL, float4 color : COLOR,

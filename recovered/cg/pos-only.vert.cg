@@ -1,12 +1,28 @@
 // Cleanroom position-only vertex program for PS Vita GXM.
+struct CameraGlobals {
+    float4 unity_MatrixVP[4];
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
 #else
 uniform float4 unity_ObjectToWorld[4];
-uniform float4 unity_MatrixVP[4];
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
 #endif
 
-void main(float3 position : POSITION, out float4 o_position : POSITION) {
+void main(float3 position : POSITION,
+          float4 row0 : TEXCOORD4, float4 row1 : TEXCOORD5, float4 row2 : TEXCOORD6,
+          out float4 o_position : POSITION) {
+    // Unbound instance rows are zero on ordinary and CPU-batched draws.
+    float3 a = float3(row0.x, row1.x, row2.x);
+    float3 b = float3(row0.y, row1.y, row2.y);
+    float3 axisZ = float3(row0.z, row1.z, row2.z);
+    if (dot(a, a) + dot(b, b) + dot(axisZ, axisZ) > 0) {
+        float4 local = float4(position, 1);
+        position = float3(dot(row0, local), dot(row1, local), dot(row2, local));
+    }
+
 #ifdef HAS_glstate_matrix_mvp
     float4 c = glstate_matrix_mvp[0] * position.x;
     c = glstate_matrix_mvp[1] * position.y + c;

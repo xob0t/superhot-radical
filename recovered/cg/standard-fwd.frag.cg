@@ -1,6 +1,11 @@
 // Cleanroom Standard ForwardBase FP16 fragment program for PS Vita GXM.
 // Only emits clip() under _ALPHATEST_ON (never on opaque Standard materials that merely declare
 // _Cutoff), preserving PowerVR SGX543 hardware HSR, with 0 dependent reads and pure FP16 specular.
+struct CameraGlobals {
+    float4 _LightColor0;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform sampler2D _MainTex;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
@@ -36,7 +41,7 @@ uniform float4 _EmissionColor;
 #define _EmissionColor float4(0.0, 0.0, 0.0, 0.0)
 #endif
 #ifdef HAS__LightColor0
-uniform float4 _LightColor0;
+#define _LightColor0 u_PerCamera._LightColor0
 #endif
 
 half4 main(float2 uv0 : TEXCOORD0,

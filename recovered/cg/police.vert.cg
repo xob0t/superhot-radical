@@ -1,10 +1,15 @@
 // Cleanroom XULM/Self illumin + diffuse + NOFOG + POLICE vertex program for PS Vita GXM.
 // Computes world-space siren strobe phase (w.x + w.y) * 2.0 per vertex (0 fragment world-pos math).
+struct CameraGlobals {
+    float4 unity_MatrixVP[4];
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
 #else
-uniform float4 unity_MatrixVP[4];
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
 #endif
 
 void main(float3 position : POSITION,

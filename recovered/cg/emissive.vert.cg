@@ -1,11 +1,16 @@
 // Cleanroom XULM/Emissive & Fallback Emission vertex program for PS Vita GXM.
 // Passes linear clip-space view depth (c.w) and vertical ground-fog weight so emissive.frag.cg
 // applies atmospheric + ground fog cleanly to distant lanterns and lights.
+struct CameraGlobals {
+    float4 unity_MatrixVP[4];
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
 #else
-uniform float4 unity_MatrixVP[4];
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
 #endif
 // Fragment-stage ground fog uniforms (bound via GXM CrossUniform; 0 on Fallback Emission).
 uniform float _LocalShowGroundFog;

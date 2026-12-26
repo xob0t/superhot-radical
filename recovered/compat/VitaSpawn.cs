@@ -13,6 +13,15 @@ namespace SHCompat
         static Transform root;
         static GameObject source;
 
+        // The shipped shatter systems have GPU instancing off. Opt in once, including
+        // inactive children. Radical checks the material, streams and effects at draw time.
+        internal static void EnableMeshParticles(ParticleSystemRenderer[] renderers)
+        {
+            foreach (var renderer in renderers)
+                if (renderer != null && renderer.renderMode == ParticleSystemRenderMode.Mesh)
+                    renderer.enableGPUInstancing = true;
+        }
+
         // The enemy includes an entire inactive shatter hierarchy. Copy it
         // during level setup, before the factory needs it in combat. These are
         // unused instances, never recycled actors with replay or joint state.
@@ -30,6 +39,7 @@ namespace SHCompat
             if (VitaPostFX.IsMenuSceneName(scene.name))
                 return;
 
+            EnableMeshParticles(Object.FindObjectsOfType<ParticleSystemRenderer>(true));
             int count = 0;
             foreach (var factory in Object.FindObjectsOfType<PejAiFactory>(true))
             {
@@ -40,7 +50,10 @@ namespace SHCompat
                     prefab.transform.parent != null || prefab.GetComponent<PejAiController>() == null)
                     continue;
                 if (source == null)
+                {
                     source = prefab;
+                    EnableMeshParticles(source.GetComponentsInChildren<ParticleSystemRenderer>(true));
+                }
                 if (source == prefab && ++count == Limit)
                     break;
             }

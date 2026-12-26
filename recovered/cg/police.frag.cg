@@ -1,12 +1,17 @@
 // Cleanroom XULM/Self illumin + diffuse + NOFOG + POLICE fragment program for PS Vita GXM.
 // Matches stock DXBC rotating world-space white siren strobe + strong HDR bloom alpha.
+struct CameraGlobals {
+    float4 _Time;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 #ifdef HAS__Color
 uniform float4 _Color;
 #else
 #define _Color float4(1.0, 1.0, 1.0, 1.0)
 #endif
 #ifdef HAS__Time
-uniform float4 _Time;
+#define _Time u_PerCamera._Time
 #else
 #define _Time float4(0.0, 0.0, 0.0, 0.0)
 #endif

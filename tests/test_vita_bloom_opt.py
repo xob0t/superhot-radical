@@ -70,8 +70,9 @@ class VitaBloomAndShaderOptTests(unittest.TestCase):
 
         conc_fs = _strip_comments((CG_DIR / "concrete-final.frag.cg").read_text(encoding="utf-8"))
         self.assertIn("if (cs_mag > half(0.001))", conc_fs, "concrete _ColorSwap flash must be uniform-guarded")
-        self.assertIn("uniform half4 _LocalFogColor;", conc_fs)
-        self.assertIn("uniform half4 _LocalGroundFogColor;", conc_fs)
+        # Camera uploads are float32. Preserve the original half precision at the point of use.
+        for field in ("_LocalFogColor", "_LocalGroundFogColor"):
+            self.assertIn(f"#define {field} half4(u_PerCamera.{field})", conc_fs)
 
         # Directional/PrePassFinal shaders must not redundantly rsqrt/normalize unit _WorldSpaceLightPos0.
         for name in (

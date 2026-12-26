@@ -3,12 +3,18 @@
 // dep=0 on SGX543) and cycle-space scanline phases (zero per-pixel sin()/cos()/div/branches),
 // matching stock cross-fade + rolling scanline band, CRT Fresnel shimmer, distance + ground fog,
 // and packed HDR bloom_a.
+struct CameraGlobals {
+    float4 _LocalFogColor;
+    float4 _LocalGroundFogColor;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform sampler2D _MainTex;
 #ifdef HAS__LocalFogColor
-uniform half4 _LocalFogColor;
+#define _LocalFogColor half4(u_PerCamera._LocalFogColor)
 #endif
 #ifdef HAS__LocalGroundFogColor
-uniform half4 _LocalGroundFogColor;
+#define _LocalGroundFogColor half4(u_PerCamera._LocalGroundFogColor)
 #endif
 
 half4 main(float2 uv0 : TEXCOORD0,

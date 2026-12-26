@@ -4,6 +4,20 @@
 // glossy obsidian weapons, _BlackFocus / _HotswitchFocus scrolling red glitch veins (uniform-guarded
 // _GlobalGlitchMap -> 0 extra fetches on normal enemies), _GlobalRedvisionPassPower boost,
 // combined distance + ground fog, and zero per-pixel rsqrt/pow.
+struct CameraGlobals {
+#ifdef HAS__GlobalRedColor
+    float4 _GlobalRedColor;
+#endif
+    float _GlobalScale;
+    float4 _LightColor0;
+    float _GlobalCrystalStripesPower;
+    float _GlobalUnscaledTime;
+    float _CurrentScreenRatio;
+    float _GlobalRegularPassPower;
+    float _GlobalRedvisionPassPower;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform sampler2D _MainTex;
 uniform sampler2D _GradientMap;
 uniform sampler2D _GlobalGlitchMap;
@@ -14,7 +28,7 @@ uniform half4 _Color;
 #define _Color half4(0.85, 0.08, 0.08, 1.0)
 #endif
 #ifdef HAS__GlobalRedColor
-uniform half4 _GlobalRedColor;
+#define _GlobalRedColor half4(u_PerCamera._GlobalRedColor)
 #endif
 #ifdef HAS__EmissionColor
 uniform half4 _EmissionColor;
@@ -91,16 +105,16 @@ uniform half _FinalValueClamp;
 #define _FinalValueClamp half(0.0)
 #endif
 #ifdef HAS__GlobalScale
-uniform half _GlobalScale;
+#define _GlobalScale half(u_PerCamera._GlobalScale)
 #endif
 #ifdef HAS__LightColor0
-uniform half4 _LightColor0;
+#define _LightColor0 half4(u_PerCamera._LightColor0)
 #endif
 #ifdef HAS__StripePower
 uniform half _StripePower;
 #endif
 #ifdef HAS__GlobalCrystalStripesPower
-uniform half _GlobalCrystalStripesPower;
+#define _GlobalCrystalStripesPower half(u_PerCamera._GlobalCrystalStripesPower)
 #endif
 #ifdef HAS__HDRPhase
 uniform half _HDRPhase;
@@ -118,20 +132,20 @@ uniform half _ColorSwapFlag;
 uniform half _BlackFocus;
 #endif
 #ifdef HAS__GlobalUnscaledTime
-uniform float _GlobalUnscaledTime;
+#define _GlobalUnscaledTime u_PerCamera._GlobalUnscaledTime
 #else
 #define _GlobalUnscaledTime 0.0
 #endif
 #ifdef HAS__CurrentScreenRatio
-uniform float _CurrentScreenRatio;
+#define _CurrentScreenRatio u_PerCamera._CurrentScreenRatio
 #else
 #define _CurrentScreenRatio 1.7647
 #endif
 #ifdef HAS__GlobalRegularPassPower
-uniform half _GlobalRegularPassPower;
+#define _GlobalRegularPassPower half(u_PerCamera._GlobalRegularPassPower)
 #endif
 #ifdef HAS__GlobalRedvisionPassPower
-uniform half _GlobalRedvisionPassPower;
+#define _GlobalRedvisionPassPower half(u_PerCamera._GlobalRedvisionPassPower)
 #endif
 #ifdef HAS__IsEnemy
 uniform half _IsEnemy;

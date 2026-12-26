@@ -1,5 +1,21 @@
 // Cleanroom XULM/Concrete AlphaBlend 0.2 ForwardBase FP16 fragment program for PS Vita GXM.
 // Uses split TEXCOORD0/TEXCOORD1 so main + lightmap + directional lightmap fetches are non-dependent.
+struct CameraGlobals {
+    float4 _WorldSpaceLightPos0;
+    float4 _LightColor0;
+    float4 _GlobalConcreteAlbedo;
+    float4 _LightLocalAmbient;
+    float4 _LightLocalAmbientExtra;
+    float4 _LightLocalMinusAmbient;
+    float3 _WorldSpaceCameraPos;
+    float _GlobalIsScreenshot;
+    float _LocalShowFog;
+    float4 _LocalFogColor;
+    float _LocalFogScale;
+    float _LocalFogPower;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform sampler2D _GlobalConcretePoreAlbedoTexture;
 uniform sampler2D _GlobalFogGradientTexture;
 #ifdef LIGHTMAP_ON
@@ -12,40 +28,40 @@ uniform float4 unity_Lightmap_HDR;
 #endif
 #endif
 #ifdef HAS__WorldSpaceLightPos0
-uniform float4 _WorldSpaceLightPos0;
+#define _WorldSpaceLightPos0 u_PerCamera._WorldSpaceLightPos0
 #endif
 #ifdef HAS__LightColor0
-uniform float4 _LightColor0;
+#define _LightColor0 u_PerCamera._LightColor0
 #endif
 #ifdef HAS__GlobalConcreteAlbedo
-uniform float4 _GlobalConcreteAlbedo;
+#define _GlobalConcreteAlbedo u_PerCamera._GlobalConcreteAlbedo
 #endif
 #ifdef HAS__LightLocalAmbient
-uniform float4 _LightLocalAmbient;
+#define _LightLocalAmbient u_PerCamera._LightLocalAmbient
 #endif
 #ifdef HAS__LightLocalAmbientExtra
-uniform float4 _LightLocalAmbientExtra;
+#define _LightLocalAmbientExtra u_PerCamera._LightLocalAmbientExtra
 #endif
 #ifdef HAS__LightLocalMinusAmbient
-uniform float4 _LightLocalMinusAmbient;
+#define _LightLocalMinusAmbient u_PerCamera._LightLocalMinusAmbient
 #endif
 #ifdef HAS__WorldSpaceCameraPos
-uniform float3 _WorldSpaceCameraPos;
+#define _WorldSpaceCameraPos u_PerCamera._WorldSpaceCameraPos
 #endif
 #ifdef HAS__GlobalIsScreenshot
-uniform float _GlobalIsScreenshot;
+#define _GlobalIsScreenshot u_PerCamera._GlobalIsScreenshot
 #endif
 #ifdef HAS__LocalShowFog
-uniform float _LocalShowFog;
+#define _LocalShowFog u_PerCamera._LocalShowFog
 #endif
 #ifdef HAS__LocalFogColor
-uniform float4 _LocalFogColor;
+#define _LocalFogColor u_PerCamera._LocalFogColor
 #endif
 #ifdef HAS__LocalFogScale
-uniform float _LocalFogScale;
+#define _LocalFogScale u_PerCamera._LocalFogScale
 #endif
 #ifdef HAS__LocalFogPower
-uniform float _LocalFogPower;
+#define _LocalFogPower u_PerCamera._LocalFogPower
 #endif
 
 half4 main(float2 uv0 : TEXCOORD0,

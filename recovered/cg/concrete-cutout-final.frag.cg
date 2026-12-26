@@ -1,6 +1,12 @@
 // Cleanroom XULM/Concrete Cutout 0.2 single-pass FP16 fragment program for PS Vita GXM.
 // Keeps alpha clip against _Cutoff for cutout geometry (e.g. fans/vents) with 0 dependent
 // texture reads, contrast-preserving 2-MAD highlight knee, concave cyan fog, and ground fog.
+struct CameraGlobals {
+    float4 _LocalFogColor;
+    float4 _LocalGroundFogColor;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform sampler2D _MainTex;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
@@ -14,10 +20,10 @@ uniform half _Cutoff;
 #define _Cutoff half(0.5)
 #endif
 #ifdef HAS__LocalFogColor
-uniform half4 _LocalFogColor;
+#define _LocalFogColor half4(u_PerCamera._LocalFogColor)
 #endif
 #ifdef HAS__LocalGroundFogColor
-uniform half4 _LocalGroundFogColor;
+#define _LocalGroundFogColor half4(u_PerCamera._LocalGroundFogColor)
 #endif
 
 half4 main(float2 uv0 : TEXCOORD0,

@@ -2221,10 +2221,10 @@ namespace SHCompat
 
             DisableBurstPointLights(go);
 
-            if (s_MaxBurstParticles > 0)
+            if (s_CappedParticleIds.Add(go.GetInstanceID()))
             {
-                int id = go.GetInstanceID();
-                if (s_CappedParticleIds.Add(id))
+                VitaSpawn.EnableMeshParticles(go.GetComponentsInChildren<ParticleSystemRenderer>(true));
+                if (s_MaxBurstParticles > 0)
                 {
                     ParticleSystem[] systems = go.GetComponentsInChildren<ParticleSystem>(true);
                     if (systems != null)

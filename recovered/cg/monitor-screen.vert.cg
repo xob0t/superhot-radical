@@ -2,18 +2,24 @@
 // Precomputes flipbook frame UVs (o_uv0, o_uv1 -> 100% non-dependent preloaded fragment reads),
 // time-dilated cross-fade phase, CRT scanline cycle phases, Fresnel shimmer factor, and analytic
 // VS distance + ground fog parameters (zero per-pixel rsqrt/sin/cos/div, aligned float2/float4 outputs).
+struct CameraGlobals {
+    float4 unity_MatrixVP[4];
+    float3 _WorldSpaceCameraPos;
+};
+uniform CameraGlobals u_PerCamera : BUFFER[1];
+
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
 #else
-uniform float4 unity_MatrixVP[4];
+#define unity_MatrixVP u_PerCamera.unity_MatrixVP
 #endif
 #ifdef HAS__MainTex_ST
 uniform float4 _MainTex_ST;
 #endif
 // Fragment-stage uniforms (bound from VS reflection when present, otherwise via GXM CrossUniform;
 // verified present on 100% of Pass 0 and Pass 3 Monitor screen fragment variants).
-uniform float3 _WorldSpaceCameraPos;
+#define _WorldSpaceCameraPos u_PerCamera._WorldSpaceCameraPos
 uniform float _NumX;
 uniform float _NumY;
 uniform float _PlaybackSpeed;
