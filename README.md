@@ -56,6 +56,8 @@ Radical uses `dn2cpp` to compile the game's Mono assemblies for PC or PS Vita. S
 [testing and benchmarks](docs/testing.md), [trophies](docs/trophies.md), and
 [how to build a browser release](docs/web-builder.md).
 
+For the experimental Switch homebrew build, see [prepare, cross-compile and stage SUPERHOT](docs/switch.md).
+
 <details>
 <summary>Build the Windows x64 version</summary>
 
