@@ -11,8 +11,20 @@ const SHA256_RE = /^[0-9a-f]{64}$/;
 const SAFE_PATH_RE = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
 const FLAT_CG_RE = /^cg\/[A-Za-z0-9_.-]+\.cg$/;
 const FLAT_FW_RE = /^aot\/sh-aot-wasm\/_framework\/[A-Za-z0-9_.-]+\.(?:js|wasm)$/;
-const FLAT_STORE_RE = /^store\/[A-Za-z0-9_.-]+$/;
+const ALLOWED_STORE_PATHS = new Set([
+  'store/capsule.jpg',
+  'store/hero.jpg',
+  'store/logo_2x.png',
+]);
 const CG_KEYWORD_RE = /^[A-Za-z0-9_]{1,128}$/;
+const CG_MAX_MANIFEST_BYTES = 1 << 20;
+const CG_MAX_SOURCE_BYTES = 256 << 10;
+const CG_MAX_PROGRAMS = 4096;
+const CG_BLEND_FACTORS = new Set([
+  'Zero', 'One', 'DstColor', 'SrcColor', 'OneMinusDstColor', 'SrcAlpha', 'OneMinusSrcColor',
+  'DstAlpha', 'OneMinusDstAlpha', 'SrcAlphaSaturate', 'OneMinusSrcAlpha',
+]);
+const CG_BLEND_OPS = new Set(['Add', 'Subtract', 'ReverseSubtract', 'Min', 'Max']);
 
 const REQUIRED_BASE_PATHS = new Set([
   'param.sfo',
@@ -33,6 +45,7 @@ const REQUIRED_BASE_PATHS = new Set([
   'aot/llvm.wasm.gz',
   'aot/vita-elf-create.wasm',
   'aot/qem_decimate.wasm',
+  ...ALLOWED_STORE_PATHS,
 ]);
 
 const FORBIDDEN_BASENAMES = new Set([
@@ -54,12 +67,50 @@ const OP_ZERO = 0;
 const OP_LITERAL = 1;
 const ZERO_CHUNK = new Uint8Array(65536);
 
+function validateCgBlendField(field) {
+  const seen = new Set();
+  for (const item of field.split(' ')) {
+    const eq = item.indexOf('=');
+    if (eq <= 0) return `bad blend item ${JSON.stringify(item)} (blend=, blend_alpha=, op= or op_alpha=)`;
+    const k = item.slice(0, eq);
+    const v = item.slice(eq + 1);
+    if (k !== 'blend' && k !== 'blend_alpha' && k !== 'op' && k !== 'op_alpha') {
+      return `bad blend item ${JSON.stringify(item)} (blend=, blend_alpha=, op= or op_alpha=)`;
+    }
+    if (seen.has(k)) return `${k} given twice`;
+    seen.add(k);
+    if (k.startsWith('blend')) {
+      const colon = v.indexOf(':');
+      const src = colon > 0 ? v.slice(0, colon) : '';
+      const dst = colon > 0 ? v.slice(colon + 1) : '';
+      if (colon <= 0 || !CG_BLEND_FACTORS.has(src) || !CG_BLEND_FACTORS.has(dst)) {
+        return `bad ${k} ${JSON.stringify(v)}`;
+      }
+    } else if (!CG_BLEND_OPS.has(v)) {
+      return `bad ${k} ${JSON.stringify(v)}`;
+    }
+  }
+  if (!seen.has('blend')) return 'a blend field needs blend=<src>:<dst>';
+  return null;
+}
+
 export function parseDeclaredCgPrograms(text) {
+  const str = String(text || '');
+  if (new TextEncoder().encode(str).byteLength > CG_MAX_MANIFEST_BYTES) {
+    throw new Error('cg/cg-programs.txt exceeds 1 MiB limit');
+  }
   const declared = new Set();
   const seenPrograms = new Set();
   let sawHeader = false;
-  for (const rawLine of String(text || '').replace(/\r\n/g, '\n').split('\n')) {
+  let programs = 0;
+  for (const rawLine of str.replace(/\r\n/g, '\n').split('\n')) {
     if (!rawLine || rawLine.startsWith('#')) continue;
+    for (let i = 0; i < rawLine.length; i += 1) {
+      const code = rawLine.charCodeAt(i);
+      if (code < 32 && code !== 9) {
+        throw new Error('Control character in cg/cg-programs.txt');
+      }
+    }
     if (!sawHeader) {
       if (rawLine !== 'radical-cg-programs 1') {
         throw new Error(`Invalid cg/cg-programs.txt header: ${rawLine}`);
@@ -71,10 +122,14 @@ export function parseDeclaredCgPrograms(text) {
     if ((cols.length !== 6 && cols.length !== 7) || cols[0] !== 'program') {
       throw new Error(`Malformed cg/cg-programs.txt row: ${rawLine}`);
     }
+    if (cols.length === 7) {
+      const why = validateCgBlendField(cols[6]);
+      if (why) throw new Error(`Invalid blend in cg/cg-programs.txt: ${why}`);
+    }
     const shader = cols[1];
     const passStr = cols[2];
     const kwsStr = cols[3];
-    if (!shader || shader.length > 256 || shader !== shader.trim()) {
+    if (!shader || shader.length > 256 || shader.startsWith(' ') || shader.endsWith(' ')) {
       throw new Error(`Invalid shader name in cg/cg-programs.txt: ${shader}`);
     }
     if (!/^(?:0|[1-9][0-9]{0,2})$/.test(passStr) || Number(passStr) > 255) {
@@ -95,10 +150,14 @@ export function parseDeclaredCgPrograms(text) {
     seenPrograms.add(progKey);
     for (const fname of [cols[4], cols[5]]) {
       const rel = `cg/${fname}`;
-      if (!FLAT_CG_RE.test(rel)) {
+      if (!FLAT_CG_RE.test(rel) || fname.length > 200) {
         throw new Error(`Unsafe shader filename in cg/cg-programs.txt: ${fname}`);
       }
       declared.add(rel);
+    }
+    programs += 1;
+    if (programs > CG_MAX_PROGRAMS) {
+      throw new Error(`cg/cg-programs.txt exceeds ${CG_MAX_PROGRAMS} programs`);
     }
   }
   if (!sawHeader) throw new Error('cg/cg-programs.txt is missing header "radical-cg-programs 1"');
@@ -158,7 +217,7 @@ export function readBaseManifest(manifest) {
       || FORBIDDEN_BASENAMES.has(bname)) {
       throw new Error(`base/base-manifest.json contains forbidden game-derived path ${rel}.`);
     }
-    if (!REQUIRED_BASE_PATHS.has(rel) && !FLAT_CG_RE.test(rel) && !FLAT_FW_RE.test(rel) && !FLAT_STORE_RE.test(rel)) {
+    if (!REQUIRED_BASE_PATHS.has(rel) && !FLAT_CG_RE.test(rel) && !FLAT_FW_RE.test(rel)) {
       throw new Error(`base/base-manifest.json contains unlisted path ${rel}.`);
     }
     files[rel] = { path: rel, size: e.size, sha256: e.sha256 };
@@ -169,9 +228,6 @@ export function readBaseManifest(manifest) {
   }
   if (!files['aot/sh-aot-wasm/_framework/dotnet.js']) {
     throw new Error('base/base-manifest.json is missing aot/sh-aot-wasm/_framework/dotnet.js.');
-  }
-  if (!Object.keys(files).some((p) => FLAT_STORE_RE.test(p))) {
-    throw new Error('base/base-manifest.json lists no store/ images.');
   }
 
   const extra = Object.keys(files)
@@ -319,6 +375,12 @@ export async function writeVpk(zip, {
   for (const [dst, rel] of base.vpkEntries) {
     step(`Adding ${dst}`);
     const bytes = rel === 'cg/cg-programs.txt' ? cgManifestBytes : await readBase(rel);
+    if (FLAT_CG_RE.test(rel)) {
+      if (bytes.byteLength === 0 || bytes.byteLength > CG_MAX_SOURCE_BYTES || bytes.includes(0)
+        || !new TextDecoder('utf-8').decode(bytes).trim()) {
+        throw new Error(`Invalid Cg shader source ${rel} (empty, NUL byte, or > 256 KiB).`);
+      }
+    }
     await zip.addBytes(dst, bytes);
     done += bytes.byteLength;
   }

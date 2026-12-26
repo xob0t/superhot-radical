@@ -82,6 +82,7 @@ function render() {
   el.drop.hidden = !accepting();
   el['drop-label'].textContent = state === 'saved' ? 'Select another folder' : 'Select game folder';
   el['drag-hint'].hidden = !accepting() || state === 'saved';
+  if (el.cancel) el.cancel.hidden = state !== 'scanning' && state !== 'building';
   el.save.hidden = state !== 'ready' && state !== 'saved';
   el['save-label'].textContent = state === 'saved' ? 'Save another copy' : 'Save VPK';
 
@@ -97,6 +98,19 @@ function render() {
 let worker = null;
 const waiting = new Map();
 let lastId = 0;
+let buildSeq = 0;
+
+function terminatePyWorker(reason = null) {
+  if (worker) {
+    try { worker.terminate(); } catch { /* ignore */ }
+    worker = null;
+  }
+  if (waiting.size > 0) {
+    const err = new Error(reason || 'The builder worker was stopped.');
+    for (const { reject } of waiting.values()) reject(err);
+    waiting.clear();
+  }
+}
 
 function onWorkerMessage({ data }) {
   if (data.event === 'line') {
@@ -106,6 +120,7 @@ function onWorkerMessage({ data }) {
     ui.step = [0.55 + 0.45 * data.fraction, data.text];
   } else {
     const entry = waiting.get(data.id);
+    if (!entry) return;
     waiting.delete(data.id);
     if ('failure' in data) entry.reject(new Error(data.failure));
     else entry.resolve(data.result);
@@ -117,10 +132,7 @@ function onWorkerMessage({ data }) {
 function onWorkerCrash(event) {
   const reason = `The builder worker stopped (${event.message || 'out of memory?'}). `
     + 'Close other tabs and try again.';
-  for (const { reject } of waiting.values()) reject(new Error(reason));
-  waiting.clear();
-  if (worker) worker.terminate();
-  worker = null;
+  terminatePyWorker(reason);
 }
 
 function callPy(fn, ...args) {
@@ -315,8 +327,23 @@ async function loadBase() {
 
 // --- build & save actions ----------------------------------------------------------------------------------------
 
+function cancelBuild() {
+  if (ui.state !== 'scanning' && ui.state !== 'building') return;
+  buildSeq += 1;
+  terminateAotWorker('Build cancelled.');
+  terminatePyWorker('Build cancelled.');
+  ui.log.push('Build cancelled by user.');
+  Object.assign(ui, {
+    state: 'failed',
+    step: [0, 'Cancelled'],
+    note: ['err', 'Build cancelled. Select the game folder again to restart.'],
+  });
+  render();
+}
+
 async function startFromEntries(rootName, fileEntries) {
   if (!fileEntries || !fileEntries.length || !accepting()) return;
+  const seq = ++buildSeq;
   Object.assign(ui, {
     state: 'scanning',
     note: ['', `Scanning "${rootName}". The first build also downloads open-source AOT and Python tools.`],
@@ -333,8 +360,10 @@ async function startFromEntries(rootName, fileEntries) {
   let picked;
   try {
     base = await loadBase();
+    if (seq !== buildSeq) return;
     picked = scanFileEntries(rootName, fileEntries);
   } catch (e) {
+    if (seq !== buildSeq) return;
     Object.assign(ui, { state: 'rejected', note: ['err', e.message] });
     render();
     return;
@@ -351,6 +380,7 @@ async function startFromEntries(rootName, fileEntries) {
   } catch (e) {
     verdict = { ok: false, error: e.message };
   }
+  if (seq !== buildSeq) return;
   if (!verdict.ok) {
     Object.assign(ui, { state: 'rejected', note: ['err', verdict.error] });
     render();
@@ -380,6 +410,7 @@ async function startFromEntries(rootName, fileEntries) {
     const managedDlls = [];
     const aotTransfer = [];
     for (const entry of managedEntries) {
+      if (seq !== buildSeq) return;
       const dllName = entry.relPath.slice(entry.relPath.lastIndexOf('/') + 1);
       const buf = await entry.file.arrayBuffer();
       managedDlls.push([dllName, buf]);
@@ -397,10 +428,12 @@ async function startFromEntries(rootName, fileEntries) {
     } finally {
       terminateAotWorker();
     }
+    if (seq !== buildSeq) return;
     ui.ebootBytes = new Uint8Array(aotRes.ebootBytes);
 
     // 2. Run Pyodide data preparation (textures, Cubemap compaction, QEM decimation, static batches, cg-jobs.bin, LiveArea, trophies).
     ui.result = await callPy('build');
+    if (seq !== buildSeq) return;
     const baseTotal = base.vpkEntries.reduce((n, [, rel]) => n + base.files[rel].size, 0);
     const outTotal = ui.result.outputs.reduce((n, [, buf]) => n + buf.byteLength, 0);
     const gameTotal = ui.result.game.reduce((n, [, rel]) => {
@@ -423,6 +456,8 @@ async function startFromEntries(rootName, fileEntries) {
     });
   } catch (e) {
     terminateAotWorker();
+    if (seq !== buildSeq) return;
+    terminatePyWorker();
     Object.assign(ui, {
       state: 'failed',
       note: ['err', `${e.message} Select the game folder again to retry.`],
@@ -523,6 +558,7 @@ el['dir-input'].addEventListener('change', async () => {
 });
 
 el.save.addEventListener('click', () => { saveVpk(); });
+if (el.cancel) el.cancel.addEventListener('click', () => { cancelBuild(); });
 
 let dragDepth = 0;
 function setDragging(on) {

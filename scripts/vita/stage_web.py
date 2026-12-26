@@ -69,6 +69,14 @@ FLAT_CG_RE = re.compile(r"^cg/[A-Za-z0-9_.-]+\.cg$")
 FLAT_FW_RE = re.compile(r"^aot/sh-aot-wasm/_framework/[A-Za-z0-9_.-]+\.(?:js|wasm)$")
 FLAT_STORE_RE = re.compile(r"^store/[A-Za-z0-9_.-]+$")
 CG_KEYWORD_RE = re.compile(r"^[A-Za-z0-9_]{1,128}$")
+CG_MAX_MANIFEST_BYTES = 1 << 20
+CG_MAX_SOURCE_BYTES = 256 << 10
+CG_MAX_PROGRAMS = 4096
+CG_BLEND_FACTORS = frozenset((
+    "Zero", "One", "DstColor", "SrcColor", "OneMinusDstColor", "SrcAlpha", "OneMinusSrcColor",
+    "DstAlpha", "OneMinusDstAlpha", "SrcAlphaSaturate", "OneMinusSrcAlpha",
+))
+CG_BLEND_OPS = frozenset(("Add", "Subtract", "ReverseSubtract", "Min", "Max"))
 
 REQUIRED_AOT_FILES = (
     "aot/sources.tar.gz",
@@ -232,10 +240,34 @@ def load_aot_toolchain_pin(pin_path: Path | None = None) -> dict:
     return doc
 
 
+def _cg_blend_error(field: str) -> str | None:
+    seen = set()
+    for item in field.split(" "):
+        k, eq, v = item.partition("=")
+        if not eq or k not in ("blend", "blend_alpha", "op", "op_alpha"):
+            return f"bad blend item {item!r} (blend=, blend_alpha=, op= or op_alpha=)"
+        if k in seen:
+            return f"{k} given twice"
+        seen.add(k)
+        if k.startswith("blend"):
+            src, colon, dst = v.partition(":")
+            ok = bool(colon) and src in CG_BLEND_FACTORS and dst in CG_BLEND_FACTORS
+        else:
+            ok = v in CG_BLEND_OPS
+        if not ok:
+            return f"bad {k} {v!r}"
+    if "blend" not in seen:
+        return "a blend field needs blend=<src>:<dst>"
+    return None
+
+
 def parse_cg_programs_manifest(text: str) -> set[str]:
+    if len(text.encode("utf-8")) > CG_MAX_MANIFEST_BYTES:
+        raise ValueError("cg-programs.txt exceeds 1 MiB limit")
     declared = set()
     seen_programs = set()
     saw_header = False
+    programs = 0
     for lineno, raw in enumerate(text.replace("\r\n", "\n").split("\n"), 1):
         if not raw or raw.startswith("#"):
             continue
@@ -249,6 +281,10 @@ def parse_cg_programs_manifest(text: str) -> set[str]:
         cols = raw.split("\t")
         if len(cols) not in (6, 7) or cols[0] != "program":
             raise ValueError(f"cg-programs.txt line {lineno}: malformed row {raw!r}")
+        if len(cols) == 7:
+            why = _cg_blend_error(cols[6])
+            if why:
+                raise ValueError(f"cg-programs.txt line {lineno}: {why}")
         shader, pass_str, kws_str = cols[1], cols[2], cols[3]
         if not shader or len(shader) > 256 or shader != shader.strip(" "):
             raise ValueError(f"cg-programs.txt line {lineno}: bad shader name {shader!r}")
@@ -267,9 +303,12 @@ def parse_cg_programs_manifest(text: str) -> set[str]:
         seen_programs.add(prog_key)
         for fname in (cols[4], cols[5]):
             rel = f"cg/{fname}"
-            if not FLAT_CG_RE.fullmatch(rel):
+            if not FLAT_CG_RE.fullmatch(rel) or len(fname) > 200:
                 raise ValueError(f"cg-programs.txt line {lineno}: unsafe shader filename {fname!r}")
             declared.add(rel)
+        programs += 1
+        if programs > CG_MAX_PROGRAMS:
+            raise ValueError(f"cg-programs.txt: more than {CG_MAX_PROGRAMS} programs")
     if not saw_header:
         raise ValueError('cg-programs.txt: missing "radical-cg-programs 1" header')
     if not seen_programs:
@@ -831,8 +870,24 @@ def validate_base_dir(base_dir: Path, *, radical_root: Path | None = None) -> di
         if got_sha != want_sha:
             raise ValueError(f"{p}: sha256 {got_sha} != manifest {want_sha}")
 
+    la_cfg = superhot_livearea.load_config(base / "livearea.json")
+    want_store = {f"{STORE_DIR}/{name}": sha for name, (_remote, sha) in la_cfg["sources"].items()}
+    actual_store = {rel for rel in by_path if FLAT_STORE_RE.fullmatch(rel)}
+    if actual_store != set(want_store):
+        raise ValueError(
+            f"{base}: store/ files do not match livearea.json "
+            f"(missing={sorted(set(want_store) - actual_store)}, extra={sorted(actual_store - set(want_store))})"
+        )
+    for store_rel, want_sha in sorted(want_store.items()):
+        if by_path[store_rel][1] != want_sha:
+            raise ValueError(f"{base / store_rel}: sha256 {by_path[store_rel][1]} != livearea.json pin {want_sha}")
+
     cg_manifest_path = base / "cg" / "cg-programs.txt"
     declared_cg = parse_cg_programs_manifest(cg_manifest_path.read_text(encoding="utf-8"))
+    for rel in sorted(declared_cg):
+        cg_bytes = (base / rel).read_bytes()
+        if not cg_bytes or len(cg_bytes) > CG_MAX_SOURCE_BYTES or b"\0" in cg_bytes or not cg_bytes.strip(b" \t\r\n"):
+            raise ValueError(f"{base / rel}: shader source is empty, contains NUL, or exceeds 256 KiB")
     if radical_root is not None:
         pack_py = Path(radical_root) / "tools" / "recovered" / "pack.py"
         if pack_py.is_file():

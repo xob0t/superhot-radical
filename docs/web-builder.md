@@ -30,7 +30,7 @@ and `web/vpk.js` strictly forbid `eboot.bin`, `plan.json`, `asset-patches.bin`, 
 
 ## GitHub Pages deployment
 
-The Pages workflow (`.github/workflows/web-builder.yml`) builds and deploys **[https://xob0t.github.io/superhot-radical/web/](https://xob0t.github.io/superhot-radical/web/)** automatically on every push to `main`:
+The Pages workflow (`.github/workflows/web-builder.yml`) builds and deploys **[https://xob0t.github.io/superhot-radical/web/](https://xob0t.github.io/superhot-radical/web/)** automatically on matching path changes pushed to `main` (and on manual `workflow_dispatch`):
 
 1. Runs Radical's `tools/web-builder/tests` and SUPERHOT's `tests/test_web_builder.py` + `node --check`.
 2. Publishes `tools/web-aot/ShAotWasm.csproj` (`.NET 11` Browser WASM) and compiles `tools/qem_decimate.cpp` to `qem_decimate.wasm` using verified `wasi-sdk-29.0`.

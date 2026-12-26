@@ -164,16 +164,25 @@ console.log('RSHP_JS_OK');
 
 class TestBuilderHelpers(unittest.TestCase):
     def test_inspect_accepts_and_rejects(self):
+        from unittest.mock import patch
+
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             game = root / "SUPERHOT"
             (game / "SH_Data" / "Managed").mkdir(parents=True)
+            (game / "SH_Data" / "Resources").mkdir(parents=True)
             sh_exe = b"MZ-SH-EXE"
             asm = b"MZ-ASM-CSHARP"
             ggm = b"GGM-DATA"
             (game / "SH.exe").write_bytes(sh_exe)
             (game / "SH_Data" / "Managed" / "Assembly-CSharp.dll").write_bytes(asm)
             (game / "SH_Data" / "globalgamemanagers").write_bytes(ggm)
+            (game / "SH_Data" / "globalgamemanagers.assets").write_bytes(b"GGMA")
+            (game / "SH_Data" / "resources.assets").write_bytes(b"RES")
+            (game / "SH_Data" / "Resources" / "unity_builtin_extra").write_bytes(b"UBE")
+            (game / "SH_Data" / "Resources" / "unity default resources").write_bytes(b"UDR")
+            (game / "SH_Data" / "level0").write_bytes(b"LVL0")
+            (game / "SH_Data" / "level1").write_bytes(b"LVL1")
             gp = root / "game-pack.json"
             gp.write_text(json.dumps({
                 "format": 1,
@@ -191,9 +200,29 @@ class TestBuilderHelpers(unittest.TestCase):
                 },
             }), encoding="utf-8")
 
-            ok = builder.inspect(game, gp, "Synthetic build 1")
-            self.assertTrue(ok["ok"], ok)
-            self.assertEqual(ok["build"], "Synthetic build 1")
+            with patch.object(builder, "_read_build_settings_scene_count", return_value=2):
+                ok = builder.inspect(game, gp, "Synthetic build 1")
+                self.assertTrue(ok["ok"], ok)
+                self.assertEqual(ok["build"], "Synthetic build 1")
+
+                # Missing scene declared by BuildSettings must be rejected before compilation.
+                (game / "SH_Data" / "level0").unlink()
+                missing_scene = builder.inspect(game, gp, "Synthetic build 1")
+                self.assertFalse(missing_scene["ok"])
+                self.assertIn("level0", missing_scene["error"])
+                (game / "SH_Data" / "level0").write_bytes(b"LVL0")
+
+                # Missing required serialized file must be rejected.
+                (game / "SH_Data" / "resources.assets").unlink()
+                missing_res = builder.inspect(game, gp, "Synthetic build 1")
+                self.assertFalse(missing_res["ok"])
+                self.assertIn("resources.assets", missing_res["error"])
+                (game / "SH_Data" / "resources.assets").write_bytes(b"RES")
+
+            # Unparseable globalgamemanagers (no BuildSettings) must fail closed.
+            bad_ggm = builder.inspect(game, gp, "Synthetic build 1")
+            self.assertFalse(bad_ggm["ok"])
+            self.assertIn("globalgamemanagers", bad_ggm["error"])
 
             (game / "SH_Data" / "Managed" / "Assembly-CSharp.dll").write_bytes(b"TAMPERED")
             bad = builder.inspect(game, gp, "Synthetic build 1")
@@ -380,12 +409,41 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
                     self.assertEqual(r.returncode, 0, f"{jf}: {r.stderr}")
 
                 vpk_url = (site / "web" / "vpk.js").as_uri()
+                pyrun_url = (site / "web" / "pyrun.js").as_uri()
+                aot_worker_url = (site / "web" / "aot_sh_worker.js").as_uri()
                 loader_url = (site / "web" / "sh_aot_wasm.mjs").as_uri()
                 cg_text = (base / "cg" / "cg-programs.txt").read_text(encoding="utf-8")
                 script = f"""
 import assert from 'node:assert/strict';
+// Provide minimal Worker global so importing aot_sh_worker.js links the real ES module graph
+// (catching missing exports such as AotCompilePool vs createBrowserCompilePool).
+globalThis.self = {{
+  location: {{ href: 'https://example.invalid/web/aot_sh_worker.js' }},
+  addEventListener() {{}},
+  postMessage() {{}},
+}};
 import {{ readBaseManifest, parseDeclaredCgPrograms, writeVpk }} from {json.dumps(vpk_url)};
+import {{ runBuild }} from {json.dumps(pyrun_url)};
 import {{ loadShAotWasm }} from {json.dumps(loader_url)};
+await import({json.dumps(aot_worker_url)});
+
+// Verify runBuild passes undefined (not null, which Pyodide 314 turns into JsNull) for only_textures.
+let seenOnlyArg = 'UNSET';
+const fakePy = {{
+  globals: {{
+    get(name) {{
+      assert.equal(name, 'builder');
+      return {{
+        build(_gameDir, _baseDir, _outDir, _log, _progress, onlyArg, _qemRunner) {{
+          seenOnlyArg = onlyArg;
+          return {{ toJs: () => ({{ entries: [], summary: {{}} }}) }};
+        }},
+      }};
+    }},
+  }},
+}};
+runBuild(fakePy, {{ gameDir: '/game', log: () => {{}}, progress: () => {{}}, qemRunner: () => new Uint8Array(0) }});
+assert.equal(seenOnlyArg, undefined);
 
 const ok = readBaseManifest({json.dumps(manifest)});
 assert.equal(ok.titleId, 'SPHT00001');
@@ -404,13 +462,21 @@ assert.throws(
   () => parseDeclaredCgPrograms('radical-cg-programs 1\\nprogram\\tSH/Test\\t0\\tA B\\tblit.vert.cg\\temissive.frag.cg\\nprogram\\tSH/Test\\t0\\tB A\\tblit.vert.cg\\temissive.frag.cg\\n'),
   /Duplicate program declaration/,
 );
+// Seventh-column blend validation matches Radical pack.py.
+assert.ok(parseDeclaredCgPrograms('radical-cg-programs 1\\nprogram\\tSH/Test\\t0\\t-\\tblit.vert.cg\\temissive.frag.cg\\tblend=SrcAlpha:OneMinusSrcAlpha op=Add\\n').size === 2);
+for (const badBlend of ['op=Add', 'blend=SrcAlpha:Bogus', 'blend=SrcAlpha:One blend=One:Zero', 'foo=bar']) {{
+  assert.throws(
+    () => parseDeclaredCgPrograms(`radical-cg-programs 1\\nprogram\\tSH/Test\\t0\\t-\\tblit.vert.cg\\temissive.frag.cg\\t${{badBlend}}\\n`),
+    /Invalid blend/,
+  );
+}}
 
 for (const bad of ['eboot.bin', 'plan.json', 'asset-patches.bin', 'cg-jobs.bin', 'param.sfo.enc', 'il2cpp_data/Metadata/global-metadata.dat']) {{
   const m = structuredClone({json.dumps(manifest)});
   m.files.push({{ path: bad, size: 4, sha256: '9'.repeat(64) }});
   assert.throws(() => readBaseManifest(m), /forbidden game-derived/);
 }}
-for (const bad of ['aot/extra.bin', 'cg/extra.json', 'aot/sh-aot-wasm/_framework/leak.json']) {{
+for (const bad of ['aot/extra.bin', 'cg/extra.json', 'aot/sh-aot-wasm/_framework/leak.json', 'store/Assembly-CSharp.dll', 'store/resources.assets']) {{
   const m = structuredClone({json.dumps(manifest)});
   m.files.push({{ path: bad, size: 4, sha256: '9'.repeat(64) }});
   assert.throws(() => readBaseManifest(m), /unlisted path/);
@@ -515,18 +581,39 @@ console.log('SH_JS_OK');
                 stage_web.validate_base_dir(base, radical_root=RADICAL)
             ucg.unlink()
 
-            # Bad keywords and duplicate declarations rejected.
+            # Bad keywords, bad blend fields, and duplicate declarations rejected.
             for bad_kw in ("A A", "A,B", "A!"):
                 with self.assertRaisesRegex(ValueError, "bad keywords"):
                     stage_web.parse_cg_programs_manifest(
                         f"radical-cg-programs 1\nprogram\tSH/Test\t0\t{bad_kw}\tblit.vert.cg\temissive.frag.cg\n"
                     )
+            for bad_blend in ("op=Add", "blend=SrcAlpha:Bogus", "blend=SrcAlpha:One blend=One:Zero", "foo=bar"):
+                with self.assertRaises(ValueError):
+                    stage_web.parse_cg_programs_manifest(
+                        f"radical-cg-programs 1\nprogram\tSH/Test\t0\t-\tblit.vert.cg\temissive.frag.cg\t{bad_blend}\n"
+                    )
+            self.assertEqual(
+                len(stage_web.parse_cg_programs_manifest(
+                    "radical-cg-programs 1\nprogram\tSH/Test\t0\t-\tblit.vert.cg\temissive.frag.cg\tblend=SrcAlpha:OneMinusSrcAlpha op=Add\n"
+                )),
+                2,
+            )
             with self.assertRaisesRegex(ValueError, "duplicate program"):
                 stage_web.parse_cg_programs_manifest(
                     "radical-cg-programs 1\n"
                     "program\tSH/Test\t0\tA B\tblit.vert.cg\temissive.frag.cg\n"
                     "program\tSH/Test\t0\tB A\tblit.vert.cg\temissive.frag.cg\n"
                 )
+
+            # Unreferenced store/ files (e.g. game DLL smuggled under store/) rejected.
+            m = json.loads(orig)
+            smuggled = base / "store" / "Assembly-CSharp.dll"
+            smuggled.write_bytes(b"SMUGGLED")
+            m["files"].append({"path": "store/Assembly-CSharp.dll", "size": 8, "sha256": sha256_bytes(b"SMUGGLED")})
+            mpath.write_text(json.dumps(m), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "store/ files do not match livearea.json"):
+                stage_web.validate_base_dir(base, radical_root=RADICAL)
+            smuggled.unlink()
 
             # Tampered file sha256 rejected.
             mpath.write_text(orig, encoding="utf-8")

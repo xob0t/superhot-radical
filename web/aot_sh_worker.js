@@ -7,7 +7,7 @@
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
 import { gunzipBytes, unpackTarGz } from './aot_tar.js';
 import { buildVitaEboot, detectCxxVersion, recommendWorkerCount } from './aot_compile.js';
-import { AotCompilePool } from './aot_pool.js';
+import { createBrowserCompilePool } from './aot_pool.js';
 import { loadShAotWasm } from './sh_aot_wasm.mjs';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
@@ -143,41 +143,38 @@ bindWorkerApi({
     // Cap workers to 6 for SUPERHOT because its generated.h PCH is ~108 MiB per worker.
     const workerCount = recommendWorkerCount({ maxWorkers: 6 });
     const workerUrl = new URL('./aot_worker.js', self.location.href).href;
-    const compilePool = new AotCompilePool({
+    const compilePool = createBrowserCompilePool({
       workerUrl,
       workerCount,
       llvmModule,
       headers: headersMap,
+      generatedH,
       cxxVersion,
     });
 
-    let res;
-    try {
-      res = await buildVitaEboot({
-        llvmModule,
-        vitaElfCreateModule,
-        headers: headersMap,
-        sdkFiles: sdkMap,
-        generatedH,
-        cppFiles,
-        cxxVersion,
-        compilePool,
-        fselfOptions: { safe: true },
-        onProgress: ({ fraction, text }) => {
-          step(0.48 + 0.50 * Math.max(0, Math.min(1, fraction || 0)), text || 'Compiling PS Vita executable...');
-        },
-      });
-    } finally {
-      compilePool.terminate();
-    }
+    const res = await buildVitaEboot({
+      llvmModule,
+      vitaElfCreateModule,
+      headers: headersMap,
+      sdkFiles: sdkMap,
+      generatedH,
+      cppFiles,
+      cxxVersion,
+      compilePool,
+      fselfOptions: { safe: true },
+      onProgress: ({ fraction, text }) => {
+        step(0.48 + 0.50 * Math.max(0, Math.min(1, fraction || 0)), text || 'Compiling PS Vita executable...');
+      },
+    });
 
+    const tuCount = res.stats.tuCount;
     const ebootBytes = res.ebootBytes instanceof Uint8Array ? res.ebootBytes : new Uint8Array(res.ebootBytes);
     const outBuf = ebootBytes.slice().buffer;
-    line(`Compiled eboot.bin: ${(outBuf.byteLength / 1048576).toFixed(2)} MiB (${res.tuCount} TUs, ${workerCount} workers)`);
+    line(`Compiled eboot.bin: ${(outBuf.byteLength / 1048576).toFixed(2)} MiB (${tuCount} TUs, ${workerCount} workers)`);
     step(1.0, 'eboot.bin compiled');
     return {
       ebootBytes: outBuf,
-      tuCount: res.tuCount,
+      tuCount,
       transfer: [outBuf],
     };
   },

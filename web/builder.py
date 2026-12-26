@@ -98,6 +98,45 @@ def _resolve_game_file(index: dict[str, Path], root: Path, rel: str) -> Path | N
     return index.get(rel.replace("\\", "/").lower())
 
 
+def _read_build_settings_scene_count(ggm_path: Path) -> int:
+    """Reads Unity BuildSettings (ClassID 141) scene count from globalgamemanagers."""
+    import UnityPy
+
+    env = UnityPy.load(ggm_path.read_bytes())
+    for obj in env.objects:
+        if obj.type.name == "BuildSettings" or obj.class_id == 141:
+            d = obj.read_typetree()
+            scenes = d.get("scenes")
+            if isinstance(scenes, list) and len(scenes) > 0:
+                return len(scenes)
+    raise Refused(f"{ggm_path.name}: missing or empty BuildSettings scene list")
+
+
+def _validate_install_data_inventory(game_index: dict[str, Path], game: Path) -> str | None:
+    """Checks that required SH_Data serialized files and all BuildSettings scenes (level0..level{N-1}) exist."""
+    for rel in (
+        f"{DATA_DIR}/globalgamemanagers",
+        f"{DATA_DIR}/globalgamemanagers.assets",
+        f"{DATA_DIR}/resources.assets",
+        f"{DATA_DIR}/Resources/unity_builtin_extra",
+        f"{DATA_DIR}/Resources/unity default resources",
+    ):
+        target = _resolve_game_file(game_index, game, rel)
+        if target is None or not target.is_file():
+            return f"{rel} is missing"
+    ggm = _resolve_game_file(game_index, game, f"{DATA_DIR}/globalgamemanagers")
+    try:
+        scene_count = _read_build_settings_scene_count(ggm)
+    except Exception as exc:  # noqa: BLE001
+        return f"{DATA_DIR}/globalgamemanagers could not be parsed ({exc})"
+    for idx in range(scene_count):
+        rel = f"{DATA_DIR}/level{idx}"
+        target = _resolve_game_file(game_index, game, rel)
+        if target is None or not target.is_file():
+            return f"{rel} is missing (BuildSettings lists {scene_count} scenes)"
+    return None
+
+
 def inspect(game_dir, game_pack_path, site_build):
     """Checks the player's Steam install against the pinned build `site_build` in `game-pack.json`.
 
@@ -149,6 +188,17 @@ def inspect(game_dir, game_pack_path, site_build):
             "ok": False,
             "error": (
                 f"This builder supports {site_build} of SUPERHOT. Your copy doesn't match ({why}). "
+                "Verify the game files in Steam (Library, SUPERHOT, Properties, Installed Files) "
+                "and select the folder again."
+            ),
+        }
+
+    missing_why = _validate_install_data_inventory(game_index, game)
+    if missing_why is not None:
+        return {
+            "ok": False,
+            "error": (
+                f"Your SUPERHOT installation is incomplete ({missing_why}). "
                 "Verify the game files in Steam (Library, SUPERHOT, Properties, Installed Files) "
                 "and select the folder again."
             ),
@@ -372,10 +422,20 @@ def build(
     vpk = []
     summary = {"build": build_name}
 
-    # 1. Scan SH_Data inventory once (shared by texture pack + stream compaction).
+    # 1. Scan SH_Data inventory once (shared by texture pack + stream compaction) and verify referenced streams.
     progress(0.01, "Scanning SH_Data texture & stream inventory")
     t0 = time.time()
     inv = subst.inventory(steam_data)
+    top_by_lower = {p.name.lower(): p for p in steam_data.iterdir() if p.is_file()}
+    missing_streams = sorted({
+        subst.stream_key(s["path"])
+        for s in inv.get("streams", ())
+        if subst.stream_key(s["path"]) not in top_by_lower
+    })
+    if missing_streams:
+        raise Refused(
+            f"Incomplete SUPERHOT install: missing referenced stream file(s): {', '.join(missing_streams[:5])}"
+        )
     log(f"inventory: {len(inv.get('textures', ()))} textures scanned ({time.time() - t0:.1f} s)")
 
     # 2. Build Vita texture substitution pack (DXT/A8/RGBA8, 512px lightmaps, 1024px cap).

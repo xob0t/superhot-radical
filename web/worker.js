@@ -116,41 +116,46 @@ bindWorkerApi({
     if (!verified || !qemModule) throw new Error('Select and verify the game folder first.');
     const py = await python();
     const log = (text) => self.postMessage({ event: 'line', text });
-    const res = runBuild(py, {
-      gameDir: '/game',
-      log,
-      progress: (fraction, text) => self.postMessage({ event: 'step', fraction, text }),
-      qemRunner: makeQemRunner(qemModule),
-    });
-    const outputs = [];
-    const game = [];
-    const gameSlices = [];
-    const patched = [];
-    const transfer = [];
-    for (const entry of res.entries) {
-      const [dst, kind] = entry;
-      if (kind === 'out') {
-        const bytes = py.FS.readFile(entry[2]);
-        const copy = new Uint8Array(bytes.byteLength);
-        copy.set(bytes);
-        outputs.push([dst, copy.buffer]);
-        transfer.push(copy.buffer);
-      } else if (kind === 'game') {
-        game.push([dst, entry[2]]);
-      } else if (kind === 'game-slice') {
-        gameSlices.push([dst, entry[2], entry[3], entry[4]]);
-      } else if (kind === 'game-patch') {
-        const bytes = py.FS.readFile(entry[3]);
-        const copy = new Uint8Array(bytes.byteLength);
-        copy.set(bytes);
-        patched.push([dst, entry[2], copy.buffer]);
-        transfer.push(copy.buffer);
-      } else {
-        throw new Error(`Unknown builder output kind: ${kind}`);
-      }
-    }
     py.runPython('import shutil\nshutil.rmtree("/out", ignore_errors=True)');
     py.FS.mkdirTree('/out');
-    return { summary: res.summary, outputs, game, gameSlices, patched, transfer };
+    try {
+      const res = runBuild(py, {
+        gameDir: '/game',
+        log,
+        progress: (fraction, text) => self.postMessage({ event: 'step', fraction, text }),
+        qemRunner: makeQemRunner(qemModule),
+      });
+      const outputs = [];
+      const game = [];
+      const gameSlices = [];
+      const patched = [];
+      const transfer = [];
+      for (const entry of res.entries) {
+        const [dst, kind] = entry;
+        if (kind === 'out') {
+          const bytes = py.FS.readFile(entry[2]);
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          outputs.push([dst, copy.buffer]);
+          transfer.push(copy.buffer);
+        } else if (kind === 'game') {
+          game.push([dst, entry[2]]);
+        } else if (kind === 'game-slice') {
+          gameSlices.push([dst, entry[2], entry[3], entry[4]]);
+        } else if (kind === 'game-patch') {
+          const bytes = py.FS.readFile(entry[3]);
+          const copy = new Uint8Array(bytes.byteLength);
+          copy.set(bytes);
+          patched.push([dst, entry[2], copy.buffer]);
+          transfer.push(copy.buffer);
+        } else {
+          throw new Error(`Unknown builder output kind: ${kind}`);
+        }
+      }
+      return { summary: res.summary, outputs, game, gameSlices, patched, transfer };
+    } finally {
+      py.runPython('import shutil\nshutil.rmtree("/out", ignore_errors=True)');
+      py.FS.mkdirTree('/out');
+    }
   },
 });
