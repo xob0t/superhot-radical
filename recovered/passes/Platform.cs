@@ -18,6 +18,7 @@ static class Platform
         {
             LocalAccount(module, changed);
             ReplayClock(module, changed);
+            InputPlatform(module, changed);
             OfflineAchievements(module, changed, log);
             // Launch analytics schedules retries before any network API is called.
             // Disable the component and its coroutine state machines at the source.
@@ -133,6 +134,22 @@ static class Platform
         string why = PlatformStubs.Stub(method);
         if (why == null) changed.Add(method);
         else errors.Add(Tag + " " + method.FullName + ": " + why);
+    }
+
+    // InControl uses SystemInfo.operatingSystem if the Windows product name is null.
+    // With no registry the helper returns an empty string instead, so InControl loses
+    // the Windows keyboard and Xbox profiles. Keep the original path for a real name.
+    static void InputPlatform(ModuleDefinition module, ISet<MethodDefinition> changed)
+    {
+        var version = Method(module, "InControl.Utility", "GetWindowsVersion");
+        var fallback = version.Body.Instructions.Single(i => i.OpCode == OpCodes.Call &&
+            ((MethodReference)i.Operand).FullName == "System.String UnityEngine.SystemInfo::get_operatingSystem()");
+        var branch = version.Body.Instructions.Single(i => i.Operand == fallback &&
+            (i.OpCode == OpCodes.Brfalse_S || i.OpCode == OpCodes.Brfalse));
+        var empty = module.ImportReference(typeof(string).GetMethod("IsNullOrEmpty", new[] { typeof(string) }));
+        version.Body.GetILProcessor().InsertBefore(branch, Instruction.Create(OpCodes.Call, empty));
+        branch.OpCode = OpCodes.Brtrue;
+        changed.Add(version);
     }
 
     // A minute change animates the terminal clock. Its text scramble consumes
