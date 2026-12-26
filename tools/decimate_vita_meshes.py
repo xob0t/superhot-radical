@@ -33,8 +33,8 @@ any .resS stream file:
 
     python -I tools/decimate_vita_meshes.py [--game <SUPERHOT folder>]
         [--pack work/textures/pack | --out work/decimated]
-        [--min-tris 250] [--target-tris 200] [--target-cap 2500]
-        [--min-ratio 0.18] [--max-error 0.015] [--lock-border]
+        [--min-tris 250] [--target-tris 150] [--target-cap 1800]
+        [--min-ratio 0.12] [--max-error 0.015] [--lock-border]
 """
 
 import argparse
@@ -60,6 +60,7 @@ sys.path.insert(0, str(HERE))
 import port  # noqa: E402
 
 ALIGN_FLAG = 0x4000
+DECIMATION_VERSION = 2
 QEM_MAGIC = 0x4D455152
 QEM_VERSION = 1
 FLAG_HAS_NORMAL = 1 << 0
@@ -68,10 +69,20 @@ FLAG_HAS_UV1 = 1 << 2
 FLAG_LOCK_BORDER = 1 << 3
 
 DEFAULT_MIN_TRIS = 250
-DEFAULT_TARGET_TRIS = 200
-DEFAULT_TARGET_CAP = 2500
-DEFAULT_MIN_RATIO = 0.18
+DEFAULT_TARGET_TRIS = 150
+DEFAULT_TARGET_CAP = 1800
+DEFAULT_MIN_RATIO = 0.12
 DEFAULT_MAX_ERROR = 0.015
+
+# Repeated high-instance static prop decimation thresholds: catches repeated
+# corridor walls, lamps, and monitor casings (e.g. 55x 232-tri server walls,
+# 22x 146-tri fluorescent lamps) that fall below DEFAULT_MIN_TRIS individually
+# yet contribute thousands of scene triangles collectively.
+DEFAULT_REPEATED_MIN_TRIS = 120
+DEFAULT_REPEATED_MIN_INSTANCES = 8
+DEFAULT_REPEATED_MIN_TOTAL_TRIS = 1500
+DEFAULT_REPEATED_TARGET_FLOOR = 40
+_CLONE_SUFFIX_RE = re.compile(r"\s*\(\d+\)\s*$")
 
 # Hard post-decimation geometry quality guards (always enforced in Python).
 # Any decimated submesh whose total triangle surface area ratio falls outside
@@ -162,6 +173,39 @@ def file_sha256(path: Path) -> str:
         for chunk in iter(lambda: fh.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def decimation_rules_digest() -> str:
+    """Stable SHA-256 of decimation rules/defaults so stale decimated packs invalidate."""
+    qem_sha = file_sha256(QEM_SOURCE) if QEM_SOURCE.is_file() else ""
+    payload = {
+        "version": DECIMATION_VERSION,
+        "qem_source_sha256": qem_sha,
+        "min_tris": DEFAULT_MIN_TRIS,
+        "target_tris": DEFAULT_TARGET_TRIS,
+        "target_cap": DEFAULT_TARGET_CAP,
+        "min_ratio": DEFAULT_MIN_RATIO,
+        "max_error": DEFAULT_MAX_ERROR,
+        "repeated_min_tris": DEFAULT_REPEATED_MIN_TRIS,
+        "repeated_min_instances": DEFAULT_REPEATED_MIN_INSTANCES,
+        "repeated_min_total_tris": DEFAULT_REPEATED_MIN_TOTAL_TRIS,
+        "repeated_target_floor": DEFAULT_REPEATED_TARGET_FLOOR,
+        "min_area_ratio": MIN_AREA_RATIO,
+        "max_area_ratio": MAX_AREA_RATIO,
+        "max_edge_ratio": MAX_EDGE_RATIO,
+        "max_edge_diag_ratio": MAX_EDGE_DIAG_RATIO,
+        "max_chord_edge_ratio": MAX_CHORD_EDGE_RATIO,
+        "max_chord_area_ratio": MAX_CHORD_AREA_RATIO,
+        "max_chord_diag_ratio": MAX_CHORD_DIAG_RATIO,
+        "dynamic_ancestor_components": sorted(DYNAMIC_ANCESTOR_COMPONENTS),
+        "safe_static_readable_scripts": sorted(SAFE_STATIC_READABLE_SCRIPTS),
+        "excluded_submesh_scripts": sorted(EXCLUDED_SUBMESH_SCRIPTS),
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+DECIMATION_RULES_DIGEST = decimation_rules_digest()
 
 
 def _align4(pos: int) -> int:
@@ -1129,6 +1173,88 @@ def compute_target_tris(orig_tris: int, target_tris: int, min_ratio: float,
     return max(target_tris, prop)
 
 
+def find_repeated_static_submeshes(
+    assets_file,
+    *,
+    repeated_min_tris: int = DEFAULT_REPEATED_MIN_TRIS,
+    repeated_min_instances: int = DEFAULT_REPEATED_MIN_INSTANCES,
+    repeated_min_total_tris: int = DEFAULT_REPEATED_MIN_TOTAL_TRIS,
+    min_tris: int = DEFAULT_MIN_TRIS,
+) -> set[tuple[int, int]]:
+    """Return `(mesh_pid, submesh_idx)` pairs for high-instance repeated static-batched props.
+
+    Finds static-batched submeshes in `Combined Mesh` assets whose individual
+    triangle count is in `[repeated_min_tris, min_tris)` but whose normalized
+    GameObject name + triangle count repeats at least `repeated_min_instances`
+    times or totals at least `repeated_min_total_tris` triangles in the scene.
+    """
+    if repeated_min_tris >= min_tris or repeated_min_tris < 4:
+        return set()
+
+    go_names: dict[int, str] = {}
+    mf_mesh: dict[int, int] = {}
+    mr_list: list[dict] = []
+    mesh_sms: dict[int, list[dict]] = {}
+
+    for pid, obj in assets_file.objects.items():
+        tname = obj.type.name
+        if tname == "GameObject":
+            d = obj.parse_as_dict()
+            go_names[pid] = str(d.get("m_Name", ""))
+        elif tname == "MeshFilter":
+            d = obj.parse_as_dict()
+            g = d.get("m_GameObject") or {}
+            m = d.get("m_Mesh") or {}
+            if (int(g.get("m_FileID", 0)) == 0 and int(g.get("m_PathID", 0)) != 0
+                    and int(m.get("m_FileID", 0)) == 0 and int(m.get("m_PathID", 0)) != 0):
+                mf_mesh[int(g["m_PathID"])] = int(m["m_PathID"])
+        elif tname == "MeshRenderer":
+            d = obj.parse_as_dict()
+            sb = d.get("m_StaticBatchInfo") or {}
+            if int(sb.get("subMeshCount", 0)) > 0 and d.get("m_Enabled", False):
+                mr_list.append(d)
+        elif tname == "Mesh":
+            d = obj.parse_as_dict()
+            if "Combined Mesh" in str(d.get("m_Name", "")):
+                mesh_sms[pid] = d.get("m_SubMeshes") or []
+
+    if not mesh_sms or not mr_list:
+        return set()
+
+    buckets: dict[tuple[str, int], list[tuple[int, int]]] = {}
+    for mr in mr_list:
+        g = mr.get("m_GameObject") or {}
+        if int(g.get("m_FileID", 0)) != 0:
+            continue
+        gpid = int(g.get("m_PathID", 0))
+        mpid = mf_mesh.get(gpid)
+        if mpid is None or mpid not in mesh_sms:
+            continue
+        sms = mesh_sms[mpid]
+        sb = mr.get("m_StaticBatchInfo") or {}
+        fs = int(sb.get("firstSubMesh", 0))
+        sc = int(sb.get("subMeshCount", 0))
+        base_name = _CLONE_SUFFIX_RE.sub("", go_names.get(gpid, "").strip())
+        if not base_name:
+            continue
+        for slot in range(sc):
+            si = fs + slot
+            if si < 0 or si >= len(sms):
+                continue
+            sm = sms[si]
+            if int(sm.get("topology", 0)) != 0:
+                continue
+            tris = int(sm.get("indexCount", 0)) // 3
+            if repeated_min_tris <= tris < min_tris:
+                buckets.setdefault((base_name, tris), []).append((mpid, si))
+
+    out: set[tuple[int, int]] = set()
+    for (_, tris), entries in buckets.items():
+        if len(entries) >= repeated_min_instances or (len(entries) * tris) >= repeated_min_total_tris:
+            out.update(entries)
+    return out
+
+
 def _run_decimation(
     data_dir: Path,
     out_dir: Path,
@@ -1139,6 +1265,9 @@ def _run_decimation(
     min_ratio: float = DEFAULT_MIN_RATIO,
     max_error: float = DEFAULT_MAX_ERROR,
     lock_border: bool = False,
+    repeated_min_tris: int = DEFAULT_REPEATED_MIN_TRIS,
+    repeated_min_instances: int = DEFAULT_REPEATED_MIN_INSTANCES,
+    repeated_min_total_tris: int = DEFAULT_REPEATED_MIN_TOTAL_TRIS,
     min_area_ratio: float = MIN_AREA_RATIO,
     max_area_ratio: float = MAX_AREA_RATIO,
     max_edge_ratio: float = MAX_EDGE_RATIO,
@@ -1202,6 +1331,17 @@ def _run_decimation(
 
             fname = src_orig.name
             fkey = fname.lower()
+            repeated_sms = (
+                find_repeated_static_submeshes(
+                    af,
+                    repeated_min_tris=repeated_min_tris,
+                    repeated_min_instances=repeated_min_instances,
+                    repeated_min_total_tris=repeated_min_total_tris,
+                    min_tris=min_tris,
+                )
+                if fkey.startswith("level")
+                else set()
+            )
             mesh_patches: dict[int, dict[int, bytes]] = {}
             f_tris_before = 0
             f_tris_after = 0
@@ -1217,7 +1357,10 @@ def _run_decimation(
                 sms = d.get("m_SubMeshes") or []
                 dense_sms = [
                     (si, sm) for si, sm in enumerate(sms)
-                    if int(sm["topology"]) == 0 and int(sm["indexCount"]) // 3 >= min_tris
+                    if int(sm["topology"]) == 0 and (
+                        int(sm["indexCount"]) // 3 >= min_tris
+                        or (pid, si) in repeated_sms
+                    )
                 ]
                 if not dense_sms:
                     continue
@@ -1258,7 +1401,15 @@ def _run_decimation(
                     orig_tris = icount // 3
                     raw_idx = np.frombuffer(ib[first_byte:first_byte + icount * elem_size], dtype=idx_dtype)
                     eff_idx = raw_idx.astype(np.uint32) + np.uint32(base_v)
-                    tgt = compute_target_tris(orig_tris, target_tris, min_ratio, target_cap)
+                    if orig_tris < min_tris and (pid, si) in repeated_sms:
+                        tgt = compute_target_tris(
+                            orig_tris,
+                            min(target_tris, DEFAULT_REPEATED_TARGET_FLOOR),
+                            min_ratio,
+                            target_cap,
+                        )
+                    else:
+                        tgt = compute_target_tris(orig_tris, target_tris, min_ratio, target_cap)
                     new_eff, err_used = worker.decimate(
                         pos, eff_idx, tgt,
                         nrm=nrm, uv0=uv0, uv1=uv1,
@@ -1278,6 +1429,36 @@ def _run_decimation(
                         max_chord_area_ratio=max_chord_area_ratio,
                         max_chord_diag_ratio=max_chord_diag_ratio,
                     )
+                    # If an aggressive low triangle target caused AreaCollapse, retry with
+                    # progressively gentler proportional targets so thin props still simplify
+                    # cleanly without losing surface area (never retry explosion rejections).
+                    if not q_ok and q_reason == "AreaCollapse":
+                        for fb_floor, fb_ratio in ((200, 0.25), (250, 0.45), (300, 0.65)):
+                            gentle_tgt = max(tgt + 1, min(orig_tris - 1, max(fb_floor, int(orig_tris * fb_ratio))))
+                            if gentle_tgt >= orig_tris:
+                                continue
+                            fb_eff, fb_err = worker.decimate(
+                                pos, eff_idx, gentle_tgt,
+                                nrm=nrm, uv0=uv0, uv1=uv1,
+                                max_error=max_error,
+                                lock_border=lock_border,
+                            )
+                            fb_tris = len(fb_eff) // 3
+                            if 0 < fb_tris < orig_tris:
+                                fb_ok, fb_reason, _ = check_decimation_quality(
+                                    pos, eff_idx, fb_eff,
+                                    min_area_ratio=min_area_ratio,
+                                    max_area_ratio=max_area_ratio,
+                                    max_edge_ratio=max_edge_ratio,
+                                    max_edge_diag_ratio=max_edge_diag_ratio,
+                                    max_chord_edge_ratio=max_chord_edge_ratio,
+                                    max_chord_area_ratio=max_chord_area_ratio,
+                                    max_chord_diag_ratio=max_chord_diag_ratio,
+                                )
+                                if fb_ok:
+                                    new_eff, err_used, new_tris = fb_eff, fb_err, fb_tris
+                                    q_ok, q_reason = True, None
+                                    break
                     if not q_ok:
                         quality_rejected[q_reason] = quality_rejected.get(q_reason, 0) + 1
                         continue
@@ -1331,6 +1512,7 @@ def _run_decimation(
                 "sha256": orig_sha,
                 "decimated_size": len(patched_bytes),
                 "decimated_sha256": patched_sha,
+                "rules_sha256": DECIMATION_RULES_DIGEST,
                 "base": base_kind,
                 "base_sha256": base_sha,
                 "meshes": len(mesh_patches),
@@ -1362,11 +1544,17 @@ def _run_decimation(
 
     decimated_entries.sort(key=lambda e: e["name"].lower())
     summary = {
+        "version": DECIMATION_VERSION,
+        "rules_sha256": DECIMATION_RULES_DIGEST,
         "min_tris": min_tris,
         "target_tris": target_tris,
         "target_cap": target_cap,
         "min_ratio": min_ratio,
         "max_error": max_error,
+        "repeated_min_tris": DEFAULT_REPEATED_MIN_TRIS,
+        "repeated_min_instances": DEFAULT_REPEATED_MIN_INSTANCES,
+        "repeated_min_total_tris": DEFAULT_REPEATED_MIN_TOTAL_TRIS,
+        "repeated_target_floor": DEFAULT_REPEATED_TARGET_FLOOR,
         "lock_border": lock_border,
         "min_area_ratio": min_area_ratio,
         "max_area_ratio": max_area_ratio,

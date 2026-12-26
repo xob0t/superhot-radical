@@ -52,6 +52,7 @@ REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tools"))
 import consolidate_vita_static_batches  # noqa: E402
+import decimate_vita_meshes  # noqa: E402
 import port  # noqa: E402
 import stream_audio  # noqa: E402
 
@@ -459,11 +460,22 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
         sys.exit(f"staging.json compacted streams/assets mismatch ({', '.join(unpaired[:5])}): run compact_vita_streams.py")
 
     # Apply decimated mesh overlays (either on original files or composed on top of compacted .assets).
+    decimated_entries = staging.get("decimated", ())
+    if decimated_entries:
+        want_dec_sha = decimate_vita_meshes.DECIMATION_RULES_DIGEST
+        dec_meta = staging.get("mesh_decimate")
+        if not isinstance(dec_meta, dict) or dec_meta.get("rules_sha256") != want_dec_sha:
+            sys.exit(
+                "staging.json decimated meshes are stale or missing mesh_decimate.rules_sha256: "
+                "run tools/decimate_vita_meshes.py"
+            )
     decimated_seen = set()
-    for entry in staging.get("decimated", ()):
+    for entry in decimated_entries:
         name = entry.get("name")
         if not _plain_name(name):
             sys.exit(f"staging.json decimated has an invalid file name: {name!r}")
+        if entry.get("rules_sha256") != decimate_vita_meshes.DECIMATION_RULES_DIGEST:
+            sys.exit(f"{name}: decimated entry rules_sha256 is stale: run tools/decimate_vita_meshes.py")
         key = name.lower()
         if key in decimated_seen:
             sys.exit(f"{name}: listed more than once in staging.json decimated: run decimate_vita_meshes.py")
@@ -567,6 +579,7 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
     trimmed_files, compacted_streams, compacted_assets = 0, 0, 0
     decimated_files, decimated_tris_before, decimated_tris_after = 0, 0, 0
     consolidated_files, consolidated_draws_saved = 0, 0
+    consolidated_cross_cm_draws_saved, consolidated_shattered_shards_disabled = 0, 0
     for f, name in files:
         key = name.lower()
         if "/" not in name and key in leave:
@@ -609,6 +622,8 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
         elif folder == "consolidated":
             consolidated_files += 1
             consolidated_draws_saved += int(entry.get("draws_saved", 0))
+            consolidated_cross_cm_draws_saved += int(entry.get("cross_cm_draws_saved", 0))
+            consolidated_shattered_shards_disabled += int(entry.get("shattered_shards_disabled", 0))
         else:
             trimmed_files += 1
             trimmed_saved += entry["size"] - entry[size_key]
@@ -642,6 +657,8 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
         "decimated_tris_after": decimated_tris_after,
         "consolidated_files": consolidated_files,
         "consolidated_draws_saved": consolidated_draws_saved,
+        "consolidated_cross_cm_draws_saved": consolidated_cross_cm_draws_saved,
+        "consolidated_shattered_shards_disabled": consolidated_shattered_shards_disabled,
         "pack": total_of(pack),
         "textures": len(m.textures),
         "audio_overlay_applied": audio_overlay_applied,
@@ -947,9 +964,15 @@ def main(argv=None):
                     f"({info['decimated_tris_before']:,} -> {info['decimated_tris_after']:,} tris)"
                 )
             if info["consolidated_files"]:
+                extra = []
+                if info["consolidated_cross_cm_draws_saved"]:
+                    extra.append(f"{info['consolidated_cross_cm_draws_saved']:,} cross-CM")
+                if info["consolidated_shattered_shards_disabled"]:
+                    extra.append(f"-{info['consolidated_shattered_shards_disabled']:,} shattered shards")
+                extra_s = f"; {', '.join(extra)}" if extra else ""
                 notes.append(
                     f"consolidated {info['consolidated_files']} level(s) "
-                    f"(-{info['consolidated_draws_saved']:,} draws)"
+                    f"(-{info['consolidated_draws_saved']:,} draws{extra_s})"
                 )
             notes.append(f"added {info['pack']/2**20:.1f} MiB pack ({info['textures']} textures)")
             print(f"slim data: {info['before']/2**20:.1f} -> {info['after']/2**20:.1f} MiB "

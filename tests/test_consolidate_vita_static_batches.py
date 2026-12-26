@@ -98,11 +98,18 @@ class ConsolidateVitaStaticBatchesUnitTests(unittest.TestCase):
         )
 
     def test_rules_digest_is_deterministic_sha256(self):
+        self.assertGreaterEqual(consol.CONSOLIDATION_VERSION, 5)
         d1 = consol.CONSOLIDATION_RULES_DIGEST
         d2 = consol.consolidation_rules_digest()
         self.assertEqual(d1, d2)
         self.assertEqual(len(d1), 64)
         self.assertTrue(all(c in "0123456789abcdef" for c in d1))
+
+    def test_is_unlit_no_lightmap_shader(self):
+        self.assertTrue(consol.is_unlit_no_lightmap_shader("XULM/Emissive (ColorCorrected) 0.2"))
+        self.assertTrue(consol.is_unlit_no_lightmap_shader("XULM/Monitor screen (from custom texture)"))
+        self.assertFalse(consol.is_unlit_no_lightmap_shader("XULM/Concrete (ColorCorrected + ScreenSpaceStripes) 0.86 POSTBETA"))
+        self.assertFalse(consol.is_unlit_no_lightmap_shader(""))
 
     def test_extract_local_target_go_ids(self):
         go_ids = {100, 1082, 2000}
@@ -428,12 +435,44 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
         self.assertEqual(enabled_consoles, 5)
         self.assertEqual(new_screen_total, orig_screen_total)
 
-        # level33 (TowerTop3): MonitorScreenDistributor pure concrete props + MonitorScreenController
-        # concrete casings + cross-controller monitor screens save >= 310 draws cleanly.
+        # level33 (TowerTop3):
+        # - On raw level33 (zero index-buffer slack), Stage-1 + unlit no-lightmap + shattered ashtray
+        #   deactivation cleanly saves >= 315 draws and 26 crystal shards without growing the file.
         lv33_bytes = (sh_data / "level33").read_bytes()
-        _, sum33 = consol.consolidate_level_bytes(lv33_bytes, sh_data, "level33")
-        self.assertGreaterEqual(sum33["monitor_draws_saved"], 30)
-        self.assertGreaterEqual(sum33["draws_saved"], 310)
+        patched33_raw, sum33_raw = consol.consolidate_level_bytes(lv33_bytes, sh_data, "level33")
+        self.assertEqual(len(patched33_raw), len(lv33_bytes))
+        self.assertGreaterEqual(sum33_raw["monitor_draws_saved"], 33)
+        self.assertGreaterEqual(sum33_raw["draws_saved"], 315)
+        self.assertEqual(sum33_raw["shattered_gos_deactivated"], 1)
+        self.assertEqual(sum33_raw["shattered_shards_disabled"], 26)
+
+        # - Composed on decimated level33 (real Vita pack order), Stage-2 cross-Combined-Mesh
+        #   consolidation packs merged vertex+index chunks into freed Mesh Arena space, saving
+        #   >= 12 cross-CM draws (>= 40 monitor draws, >= 330 total draws) with exact file size
+        #   and bit-identical RSHP round-trip.
+        import tempfile
+        sys.path.insert(0, str(REPO / "tools"))
+        import asset_patches
+        import decimate_vita_meshes as dvm
+        with tempfile.TemporaryDirectory() as tmp:
+            dvm.decimate_dir(sh_data, Path(tmp), only_files={"level33"})
+            dec33_bytes = (Path(tmp) / "level33").read_bytes()
+        patched33, sum33 = consol.consolidate_level_bytes(dec33_bytes, sh_data, "level33")
+        self.assertEqual(len(patched33), len(lv33_bytes))
+        self.assertGreaterEqual(sum33["host_meshes"], 2)
+        self.assertGreaterEqual(sum33["cross_cm_draws_saved"], 12)
+        self.assertGreaterEqual(sum33["monitor_draws_saved"], 40)
+        self.assertGreaterEqual(sum33["draws_saved"], 330)
+        self.assertEqual(sum33["shattered_gos_deactivated"], 1)
+        self.assertEqual(sum33["shattered_shards_disabled"], 26)
+
+        # Verify patched level33 re-reads with GO 964 (Shattered Instance) deactivated and exact RSHP round-trip.
+        rshp = asset_patches.encode_patch(lv33_bytes, patched33)
+        self.assertEqual(asset_patches.apply_patch_bytes(lv33_bytes, rshp), patched33)
+        env33_after = UnityPy.load(io.BytesIO(patched33))
+        self.assertFalse(env33_after.file.objects[964].parse_as_dict()["m_IsActive"])
+        plan33_after = consol.plan_level_consolidation(patched33, sh_data, "level33")
+        self.assertEqual(plan33_after["shattered_gos_to_deactivate"], [])
 
         # level23 (HackerRoom): MonitorScreenDistributorSwitcher blocks cross-controller screen merge
         # on its 22 ending monitors while still consolidating all 30 concrete monitor casings.
@@ -455,6 +494,43 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
         lv32_bytes = (sh_data / "level32").read_bytes()
         _, sum32 = consol.consolidate_level_bytes(lv32_bytes, sh_data, "level32")
         self.assertGreaterEqual(sum32["draws_saved"], 400)
+
+    def test_all_39_scenes_broken_active_shattered_instances_sweep(self):
+        if UnityPy is None:
+            self.skipTest("UnityPy is not installed")
+        sh_data = batch_scenes.locate_sh_data()
+        if sh_data is None:
+            self.skipTest("SUPERHOT SH_Data directory not available")
+
+        levels = sorted(
+            (p.name for p in sh_data.iterdir() if p.is_file() and p.name.startswith("level") and p.name[5:].isdigit()),
+            key=lambda n: int(n[5:]),
+        )
+        found = {}
+        for lv in levels:
+            src_bytes = (sh_data / lv).read_bytes()
+            plan = consol.plan_level_consolidation(src_bytes, sh_data, lv)
+            gos = plan["shattered_gos_to_deactivate"]
+            if gos:
+                found[lv] = (len(gos), plan["shattered_shards_disabled"])
+                patched, summary = consol.consolidate_level_bytes(src_bytes, sh_data, lv)
+                self.assertEqual(len(patched), len(src_bytes))
+                self.assertEqual(summary["shattered_gos_deactivated"], len(gos))
+                self.assertEqual(summary["shattered_shards_disabled"], plan["shattered_shards_disabled"])
+                env_after = UnityPy.load(io.BytesIO(patched))
+                for gpid in gos:
+                    self.assertFalse(env_after.file.objects[gpid].parse_as_dict()["m_IsActive"])
+
+        self.assertEqual(
+            found,
+            {
+                "level12": (2, 52),
+                "level26": (2, 52),
+                "level27": (1, 26),
+                "level31": (2, 52),
+                "level33": (1, 26),
+            },
+        )
 
 
 if __name__ == "__main__":
