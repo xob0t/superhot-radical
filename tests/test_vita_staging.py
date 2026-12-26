@@ -256,6 +256,12 @@ class VitaStagingTests(unittest.TestCase):
             dec_res.write_bytes(b"DECI_RES_ASSETS_DATA")
             comp_res_entry = [e for e in staging["compacted"] if e["name"] == "resources.assets"][0]
 
+            dec_rules_sha = stage_data.decimate_vita_meshes.DECIMATION_RULES_DIGEST
+            staging["mesh_decimate"] = {
+                "version": stage_data.decimate_vita_meshes.DECIMATION_VERSION,
+                "rules_sha256": dec_rules_sha,
+                "files_patched": 2,
+            }
             staging["decimated"] = [
                 {
                     "name": "level3",
@@ -263,6 +269,7 @@ class VitaStagingTests(unittest.TestCase):
                     "sha256": staging["files"]["level3"]["sha256"],
                     "decimated_size": dec_lvl3.stat().st_size,
                     "decimated_sha256": stage_data.file_sha256(dec_lvl3),
+                    "rules_sha256": dec_rules_sha,
                     "base": "original",
                     "base_sha256": staging["files"]["level3"]["sha256"],
                     "meshes": 9,
@@ -276,6 +283,7 @@ class VitaStagingTests(unittest.TestCase):
                     "sha256": staging["files"]["resources.assets"]["sha256"],
                     "decimated_size": dec_res.stat().st_size,
                     "decimated_sha256": stage_data.file_sha256(dec_res),
+                    "rules_sha256": dec_rules_sha,
                     "base": "compacted",
                     "base_sha256": comp_res_entry["compacted_sha256"],
                     "streams": comp_res_entry["streams"],
@@ -304,6 +312,20 @@ class VitaStagingTests(unittest.TestCase):
                     stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
                 dec_lvl3.write_bytes(b"DECI_LEVEL3_MESH_DATA")
 
+                # Stale per-entry decimated rules_sha256 must fail loudly.
+                staging["decimated"][0]["rules_sha256"] = "0" * 64
+                (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+                staging["decimated"][0]["rules_sha256"] = dec_rules_sha
+
+                # Stale or missing mesh_decimate.rules_sha256 must fail loudly.
+                staging["mesh_decimate"]["rules_sha256"] = "f" * 64
+                (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+                staging["mesh_decimate"]["rules_sha256"] = dec_rules_sha
+
                 # Stale base_sha256 (after compacted was rebuilt) must fail loudly.
                 staging["decimated"][1]["base_sha256"] = "0" * 64
                 (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
@@ -328,12 +350,19 @@ class VitaStagingTests(unittest.TestCase):
             (pack / "decimated").mkdir(parents=True)
             dec_lvl15 = pack / "decimated" / "level15"
             dec_lvl15.write_bytes(b"DECI_LEVEL15_STATIC")
+            dec_rules_sha = stage_data.decimate_vita_meshes.DECIMATION_RULES_DIGEST
+            staging["mesh_decimate"] = {
+                "version": stage_data.decimate_vita_meshes.DECIMATION_VERSION,
+                "rules_sha256": dec_rules_sha,
+                "files_patched": 1,
+            }
             staging["decimated"] = [{
                 "name": "level15",
                 "size": staging["files"]["level15"]["size"],
                 "sha256": staging["files"]["level15"]["sha256"],
                 "decimated_size": dec_lvl15.stat().st_size,
                 "decimated_sha256": stage_data.file_sha256(dec_lvl15),
+                "rules_sha256": dec_rules_sha,
                 "base": "original",
                 "base_sha256": staging["files"]["level15"]["sha256"],
             }]
@@ -348,6 +377,9 @@ class VitaStagingTests(unittest.TestCase):
                 "levels_patched": 1,
                 "renderers_disabled": 100,
                 "draws_saved": 553,
+                "cross_cm_draws_saved": 12,
+                "shattered_gos_deactivated": 1,
+                "shattered_shards_disabled": 26,
             }
             staging["consolidated"] = [{
                 "name": "level15",
@@ -359,6 +391,9 @@ class VitaStagingTests(unittest.TestCase):
                 "consolidated_sha256": stage_data.file_sha256(con_lvl15),
                 "rules_sha256": rules_sha,
                 "draws_saved": 553,
+                "cross_cm_draws_saved": 12,
+                "shattered_gos_deactivated": 1,
+                "shattered_shards_disabled": 26,
             }]
             (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
 
@@ -368,6 +403,8 @@ class VitaStagingTests(unittest.TestCase):
                 self.assertEqual(by_name["level15"], con_lvl15.resolve())
                 self.assertEqual(info["consolidated_files"], 1)
                 self.assertEqual(info["consolidated_draws_saved"], 553)
+                self.assertEqual(info["consolidated_cross_cm_draws_saved"], 12)
+                self.assertEqual(info["consolidated_shattered_shards_disabled"], 26)
 
                 # Tampered consolidated file must fail verification.
                 con_lvl15.write_bytes(b"TAMPERED_LEVEL15!!!")

@@ -716,6 +716,53 @@ class DecimateVitaMeshesTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "degenerate"):
                         dvm.patch_assets_meshes(src_path, {6: {0: deg_ib0}})
 
+    def test_decimation_version_and_rules_digest(self):
+        self.assertGreaterEqual(dvm.DECIMATION_VERSION, 2)
+        d1 = dvm.DECIMATION_RULES_DIGEST
+        d2 = dvm.decimation_rules_digest()
+        self.assertEqual(d1, d2)
+        self.assertEqual(len(d1), 64)
+        self.assertTrue(all(c in "0123456789abcdef" for c in d1))
+
+    def test_qem_micro_uv1_chart_bridging_vs_large_chart_lock(self):
+        # Build a flat strip split into 16 tiny UV1 charts (each span 0.01 <= 0.04)
+        # spread across total UV1 range [0.05, 0.35] (tot_span = 0.30 > 0.06, so
+        # compact_uv1 is False). Per-chart micro-UV1 bridging must simplify the
+        # micro-charts cleanly while preserving total area and zero degenerates.
+        pos, nrm, uv1, tris = [], [], [], []
+        n_strips = 16
+        for i in range(n_strips):
+            x0, x1 = i / n_strips, (i + 1) / n_strips
+            # Keep adjacent strip charts within 0.02 UV1 distance (each chart span 0.01)
+            # while total UV1 span across all 16 strips is 16 * 0.02 = 0.32 > 0.06!
+            u0 = 0.05 + i * 0.02
+            u1 = u0 + 0.01
+            base = len(pos)
+            for j in range(4):
+                y0, y1 = j / 4.0, (j + 1) / 4.0
+                v0, v1 = 0.1 + j * 0.0025, 0.1 + (j + 1) * 0.0025
+                b = len(pos)
+                pos.extend([(x0, y0, 0.0), (x1, y0, 0.0), (x1, y1, 0.0), (x0, y1, 0.0)])
+                nrm.extend([(0.0, 0.0, 1.0)] * 4)
+                uv1.extend([(u0, v0), (u1, v0), (u1, v1), (u0, v1)])
+                tris.extend([b, b + 1, b + 2, b, b + 2, b + 3])
+        pos_a = np.array(pos, dtype="<f4")
+        nrm_a = np.array(nrm, dtype="<f4")
+        uv1_a = np.array(uv1, dtype="<f4")
+        tris_a = np.array(tris, dtype=np.uint32)
+        orig_tris = len(tris_a) // 3
+        self.assertEqual(orig_tris, 128)
+
+        exe = dvm.ensure_qem_helper()
+        with dvm.QemWorker(exe) as worker:
+            out, err = worker.decimate(pos_a, tris_a, target_tris=12, nrm=nrm_a, uv1=uv1_a, max_error=0.015)
+        out_tris = out.reshape(-1, 3)
+        self.assertLess(len(out_tris), orig_tris // 3)
+        self.assertLess(err, 1e-4)
+        p0, p1, p2 = pos_a[out_tris[:, 0]], pos_a[out_tris[:, 1]], pos_a[out_tris[:, 2]]
+        area = 0.5 * np.linalg.norm(np.cross(p1 - p0, p2 - p0), axis=1).sum()
+        self.assertAlmostEqual(float(area), 1.0, places=3)
+
     def test_real_scenes_level30_level32_level38_decimation_and_chord_guards(self):
         try:
             import UnityPy  # noqa: F401
@@ -754,6 +801,68 @@ class DecimateVitaMeshesTests(unittest.TestCase):
         self.assertGreaterEqual(summary["quality_rejected"].get("AreaExplosion", 0), 16)
         self.assertGreaterEqual(summary["quality_rejected"].get("ChordExplosion", 0), 12)
         self.assertGreaterEqual(summary["dense_meshes_excluded"].get("WireSubMesh", 0), 8)
+
+    def test_real_scenes_level33_and_level28_repeated_props_and_area_fallback(self):
+        try:
+            import UnityPy
+        except ImportError:
+            self.skipTest("UnityPy is not installed")
+        sys.path.insert(0, str(REPO / "tests"))
+        import test_vita_static_batch_scenes as batch_scenes
+
+        sh_data = batch_scenes.locate_sh_data()
+        if sh_data is None:
+            self.skipTest("SUPERHOT SH_Data directory not available")
+
+        # Verify find_repeated_static_submeshes catches level33's 55x server walls + 22x lamps.
+        env33 = UnityPy.load(str(sh_data / "level33"))
+        rep33 = dvm.find_repeated_static_submeshes(env33.file)
+        self.assertGreaterEqual(len(rep33), 75)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = dvm.decimate_dir(
+                sh_data,
+                Path(tmp),
+                only_files={"level28", "level33"},
+            )
+            by_file = {f["file"]: f for f in summary["files"]}
+            self.assertIn("level33", by_file)
+            self.assertIn("level28", by_file)
+
+            # level33 (TowerTop3): server consoles + repeated walls/lamps save >= 185k tris,
+            # bringing total active static-batched triangles well below 60k.
+            lv33_saved = by_file["level33"]["tris_before"] - by_file["level33"]["tris_after"]
+            self.assertGreaterEqual(lv33_saved, 185_000)
+
+            dec33_env = UnityPy.load(io.BytesIO((Path(tmp) / "level33").read_bytes()))
+            mf_mesh = {}
+            sms_by_mesh = {}
+            for pid, obj in dec33_env.file.objects.items():
+                if obj.type.name == "MeshFilter":
+                    d = obj.parse_as_dict()
+                    if d["m_Mesh"]["m_FileID"] == 0:
+                        mf_mesh[d["m_GameObject"]["m_PathID"]] = d["m_Mesh"]["m_PathID"]
+                elif obj.type.name == "Mesh":
+                    sms_by_mesh[pid] = obj.parse_as_dict().get("m_SubMeshes") or []
+            active_static_tris = 0
+            for obj in dec33_env.file.objects.values():
+                if obj.type.name != "MeshRenderer":
+                    continue
+                d = obj.parse_as_dict()
+                sbi = d.get("m_StaticBatchInfo") or {}
+                if not d.get("m_Enabled", True) or sbi.get("subMeshCount", 0) <= 0:
+                    continue
+                mpid = mf_mesh.get(d["m_GameObject"]["m_PathID"], 0)
+                sms = sms_by_mesh.get(mpid, [])
+                fs = int(sbi["firstSubMesh"])
+                sc = int(sbi["subMeshCount"])
+                for si in range(fs, min(fs + sc, len(sms))):
+                    active_static_tris += int(sms[si]["indexCount"]) // 3
+            self.assertLessEqual(active_static_tris, 58_000)
+
+            # level28: progressive AreaCollapse fallback saves >= 13k tris without AreaCollapse regression.
+            lv28_saved = by_file["level28"]["tris_before"] - by_file["level28"]["tris_after"]
+            self.assertGreaterEqual(lv28_saved, 13_000)
 
 
 if __name__ == "__main__":

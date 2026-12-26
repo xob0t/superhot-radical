@@ -332,6 +332,7 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
     // 4. Compute connected UV1 lightmap charts (and optionally UV0 charts).
     double uv1_span = 0.0;
     std::vector<uint32_t> uv1_chart(nv, 0);
+    std::vector<uint8_t> is_micro_uv1_chart(nv, 0);
     if (has_uv1) {
         double umin = std::numeric_limits<double>::infinity();
         double umax = -std::numeric_limits<double>::infinity();
@@ -360,7 +361,30 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
                 }
             }
         }
-        for (uint32_t i = 0; i < nv; ++i) uv1_chart[i] = ds.find(i);
+        std::vector<double> c_umin(nv, std::numeric_limits<double>::infinity());
+        std::vector<double> c_umax(nv, -std::numeric_limits<double>::infinity());
+        std::vector<double> c_vmin(nv, std::numeric_limits<double>::infinity());
+        std::vector<double> c_vmax(nv, -std::numeric_limits<double>::infinity());
+        for (uint32_t i = 0; i < nv; ++i) {
+            uint32_t c = ds.find(i);
+            uv1_chart[i] = c;
+            c_umin[c] = std::min(c_umin[c], vuv1[i].x);
+            c_umax[c] = std::max(c_umax[c], vuv1[i].x);
+            c_vmin[c] = std::min(c_vmin[c], vuv1[i].y);
+            c_vmax[c] = std::max(c_vmax[c], vuv1[i].y);
+        }
+        // Micro-charts (<= 4% of lightmap atlas span, e.g. sub-pixel bevel strips on dense
+        // mechanical props like server racks and consoles) may bridge to adjacent local UV1
+        // charts on the same prop, while large architectural charts stay strictly locked.
+        for (uint32_t i = 0; i < nv; ++i) {
+            uint32_t c = uv1_chart[i];
+            if (c == i && c_umax[c] >= c_umin[c]) {
+                double cspan = std::max(c_umax[c] - c_umin[c], c_vmax[c] - c_vmin[c]);
+                if (cspan <= 0.04) {
+                    is_micro_uv1_chart[c] = 1;
+                }
+            }
+        }
     }
     // Small props packed inside a tiny lightmap patch (<= 6% of atlas) can safely bridge
     // adjacent micro-charts within the patch without cross-atlas lightmap bleeding.
@@ -522,7 +546,11 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
 
             if (has_uv1 && (dist_sq(vuv1[e0.va], vuv1[e1.va]) > 1e-6 ||
                             dist_sq(vuv1[e0.vb], vuv1[e1.vb]) > 1e-6)) {
-                add_edge_wall(Q_wall, wall_weight, sa, sb, wall_fn, compact_uv1 ? 0.5 : 4.0);
+                const bool micro_edge =
+                    compact_uv1 ||
+                    is_micro_uv1_chart[uv1_chart[e0.va]] || is_micro_uv1_chart[uv1_chart[e1.va]] ||
+                    is_micro_uv1_chart[uv1_chart[e0.vb]] || is_micro_uv1_chart[uv1_chart[e1.vb]];
+                add_edge_wall(Q_wall, wall_weight, sa, sb, wall_fn, micro_edge ? 0.5 : 4.0);
             }
             if (dot(fn0, fn1) < 0.707) {
                 add_edge_wall(Q_wall, wall_weight, sa, sb, wall_fn, 2.0);
@@ -547,6 +575,7 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
 
     auto find_best_vert_at_b = [&](uint32_t vi_a, uint32_t sp_a, uint32_t sp_b,
                                    double tri_uv1_len_sq, double tri_uv0_len_sq,
+                                   double geom_err_sq,
                                    double& out_attr_pen) -> uint32_t {
         const auto& cand = sp_verts[sp_b];
         uint32_t best_v = UINT32_MAX;
@@ -555,6 +584,10 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
 
         const double uv1_limit_sq = std::max(0.03 * 0.03, 16.0 * tri_uv1_len_sq);
         const double uv0_limit_sq = std::max(0.08 * 0.08, 16.0 * tri_uv0_len_sq);
+        // Micro-chart cross-chart collapses target sub-centimeter bevels only (<= 0.55x max_error)
+        // so real structural slats/shelves (e.g. 4cm server rack bays) stay razor-sharp.
+        const double micro_err_limit_sq = (0.55 * static_cast<double>(in.max_error)) *
+                                          (0.55 * static_cast<double>(in.max_error));
 
         for (uint32_t vi_b : cand) {
             double score = 0.0;
@@ -562,9 +595,17 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
 
             if (has_uv1) {
                 const bool same_chart = (uv1_chart[vi_b] == uv1_chart[vi_a]);
-                if (!same_chart && !compact_uv1) continue;
+                const bool micro_a = is_micro_uv1_chart[uv1_chart[vi_a]] != 0;
+                if (!same_chart) {
+                    if (!compact_uv1) {
+                        if (!micro_a || geom_err_sq > micro_err_limit_sq) continue;
+                    }
+                }
                 double d1 = dist_sq(vuv1[vi_b], vuv1[vi_a]);
-                if (d1 > uv1_limit_sq) continue;
+                const double limit_sq = (!same_chart && micro_a)
+                    ? std::max(uv1_limit_sq, 0.08 * 0.08)
+                    : uv1_limit_sq;
+                if (d1 > limit_sq) continue;
                 score += 1000.0 * d1 + (same_chart ? 0.0 : 25.0);
                 pen += (same_chart ? 1e-3 : 5e-3) * d1;
             }
@@ -729,7 +770,7 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
             }
 
             double pen = 0.0;
-            uint32_t best_vb = find_best_vert_at_b(tr.v[ka], a, b, tri_uv1_len_sq, tri_uv0_len_sq, pen);
+            uint32_t best_vb = find_best_vert_at_b(tr.v[ka], a, b, tri_uv1_len_sq, tri_uv0_len_sq, geom_err_sq, pen);
             if (best_vb == UINT32_MAX) return false;
             if (best_vb == tr.v[k1] || best_vb == tr.v[k2]) return false;
             max_attr_pen = std::max(max_attr_pen, pen);
