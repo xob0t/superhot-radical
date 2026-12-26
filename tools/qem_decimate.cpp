@@ -864,59 +864,86 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    FILE* in_file = stdin;
+    FILE* out_file = stdout;
+    if (argc == 3) {
+        in_file = std::fopen(argv[1], "rb");
+        if (!in_file) {
+            std::fprintf(stderr, "qem_decimate: cannot open input %s\n", argv[1]);
+            return 2;
+        }
+        out_file = std::fopen(argv[2], "wb");
+        if (!out_file) {
+            std::fclose(in_file);
+            std::fprintf(stderr, "qem_decimate: cannot open output %s\n", argv[2]);
+            return 3;
+        }
+    } else if (argc != 1) {
+        std::fprintf(stderr, "usage: qem_decimate [<in.rqem> <out.rqem>]\n");
+        return 2;
+    } else {
 #ifdef _WIN32
-    _setmode(_fileno(stdin), _O_BINARY);
-    _setmode(_fileno(stdout), _O_BINARY);
+        _setmode(_fileno(stdin), _O_BINARY);
+        _setmode(_fileno(stdout), _O_BINARY);
 #endif
+    }
 
+    int exit_code = 0;
     while (true) {
         uint32_t hdr[6];
-        size_t got = std::fread(hdr, sizeof(uint32_t), 6, stdin);
+        size_t got = std::fread(hdr, sizeof(uint32_t), 6, in_file);
         if (got == 0) break;  // clean EOF
         if (got != 6 || hdr[0] != kMagic || hdr[1] != kVersion) {
             std::fprintf(stderr, "qem_decimate: invalid header (got=%zu magic=0x%x ver=%u)\n",
                          got, hdr[0], hdr[1]);
-            return 2;
+            exit_code = 2;
+            break;
         }
         SubmeshInput in;
         in.num_verts = hdr[2];
         in.num_tris = hdr[3];
         in.target_tris = hdr[4];
         in.flags = hdr[5];
-        if (!read_exact(stdin, &in.max_error, sizeof(float))) {
+        if (!read_exact(in_file, &in.max_error, sizeof(float))) {
             std::fprintf(stderr, "qem_decimate: truncated max_error\n");
-            return 2;
+            exit_code = 2;
+            break;
         }
 
         in.pos.resize(static_cast<size_t>(in.num_verts) * 3);
-        if (!read_exact(stdin, in.pos.data(), in.pos.size() * sizeof(float))) return 2;
+        if (!read_exact(in_file, in.pos.data(), in.pos.size() * sizeof(float))) { exit_code = 2; break; }
 
         if (in.flags & kFlagHasNormal) {
             in.nrm.resize(static_cast<size_t>(in.num_verts) * 3);
-            if (!read_exact(stdin, in.nrm.data(), in.nrm.size() * sizeof(float))) return 2;
+            if (!read_exact(in_file, in.nrm.data(), in.nrm.size() * sizeof(float))) { exit_code = 2; break; }
         }
         if (in.flags & kFlagHasUV0) {
             in.uv0.resize(static_cast<size_t>(in.num_verts) * 2);
-            if (!read_exact(stdin, in.uv0.data(), in.uv0.size() * sizeof(float))) return 2;
+            if (!read_exact(in_file, in.uv0.data(), in.uv0.size() * sizeof(float))) { exit_code = 2; break; }
         }
         if (in.flags & kFlagHasUV1) {
             in.uv1.resize(static_cast<size_t>(in.num_verts) * 2);
-            if (!read_exact(stdin, in.uv1.data(), in.uv1.size() * sizeof(float))) return 2;
+            if (!read_exact(in_file, in.uv1.data(), in.uv1.size() * sizeof(float))) { exit_code = 2; break; }
         }
 
         in.tris.resize(static_cast<size_t>(in.num_tris) * 3);
-        if (!read_exact(stdin, in.tris.data(), in.tris.size() * sizeof(uint32_t))) return 2;
+        if (!read_exact(in_file, in.tris.data(), in.tris.size() * sizeof(uint32_t))) { exit_code = 2; break; }
 
         SubmeshOutput out = decimate_submesh(in);
         uint32_t out_hdr[2] = {kMagic, static_cast<uint32_t>(out.indices.size() / 3)};
-        if (!write_exact(stdout, out_hdr, sizeof(out_hdr)) ||
-            !write_exact(stdout, &out.max_err_used, sizeof(float)) ||
-            !write_exact(stdout, out.indices.data(), out.indices.size() * sizeof(uint32_t))) {
+        if (!write_exact(out_file, out_hdr, sizeof(out_hdr)) ||
+            !write_exact(out_file, &out.max_err_used, sizeof(float)) ||
+            !write_exact(out_file, out.indices.data(), out.indices.size() * sizeof(uint32_t))) {
             std::fprintf(stderr, "qem_decimate: write failed\n");
-            return 3;
+            exit_code = 3;
+            break;
         }
-        std::fflush(stdout);
+        std::fflush(out_file);
     }
-    return 0;
+    if (argc == 3) {
+        if (std::fclose(out_file) != 0 && exit_code == 0) exit_code = 3;
+        std::fclose(in_file);
+    }
+    return exit_code;
 }

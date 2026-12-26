@@ -1,8 +1,10 @@
 using System;
+#if !SH_TEMPLATES_ONLY
 using System.Collections.Generic;
 using System.Linq;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
+#endif
 
 // These two methods pin strings and do arithmetic on Mono's object layout. Keep their managed
 // signatures and the callers' formatting and line-breaking logic on both 32- and 64-bit targets.
@@ -56,9 +58,13 @@ static class StringCompat
         }
     }
 
+#if !SH_TEMPLATES_ONLY
     static void InstallTemplate(ModuleDefinition module, MethodDefinition target, List<string> errors)
     {
-        using (var driver = ModuleDefinition.ReadModule(typeof(StringCompat).Assembly.Location))
+        string driverPath = typeof(StringCompat).Assembly.Location;
+        if (string.IsNullOrEmpty(driverPath))
+            driverPath = Environment.GetEnvironmentVariable("RADICAL_PASS_DRIVER_DLL");
+        using (var driver = ModuleDefinition.ReadModule(driverPath))
         {
             var template = driver.GetType(typeof(StringCompat).FullName).Methods.Single(m => m.Name == target.Name);
             if (!target.IsStatic || template.ReturnType.FullName != target.ReturnType.FullName ||
@@ -129,4 +135,5 @@ static class StringCompat
         foreach (var m in changed) log.Add("StringCompat: managed " + m.FullName);
         return changed.Count;
     }
+#endif
 }

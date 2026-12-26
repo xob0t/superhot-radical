@@ -1,26 +1,28 @@
 # Layout after xob0t/mrb-radical's web/builder.py and xob0t/rubinite-radical's web/builder.py (MIT, (c) 2026 xob0t).
-"""Builds SUPERHOT's PS Vita data, texture pack, LiveArea art, and 25-trophy TRP in the browser
-from the player's own Steam copy of the game (docs/web-builder.md).
+"""Builds SUPERHOT's PS Vita data, texture pack, cg-jobs.bin, LiveArea art, and 25-trophy TRP
+100% client-side in the browser from the player's own Steam copy of the game (zero encryption,
+zero hosted plan.json / asset-patches.bin / cg-jobs.bin / eboot.bin).
 
 web/worker.js runs this under Pyodide next to:
 - tools/build_vita_textures.py, tools/texture_codecs.py, tools/asset_patches.py
+- tools/stream_audio.py, tools/compact_vita_streams.py, tools/decimate_vita_meshes.py,
+  tools/consolidate_vita_static_batches.py
 - tools/superhot_livearea.py, tools/superhot_trophies.py
-- Radical's tools/texture-subst/subst.py and tools/web-builder/{livearea, trp}.py
+- Radical's tools/texture-subst/subst.py, tools/web-builder/{cg_jobs, livearea, trp}.py,
+  and tools/recovered/{unityfs, engine_classes}.py
 - UnityPy's pure-Python reader + tpk_ar (unpacked from py/packages.zip)
 
-What it produces matches scripts/vita/stage_data.py for the self-contained VPK's app0:/data:
-- "game": untouched SH_Data files verified by SHA-256 and streamed straight from player disk;
-- "trimmed": video-tail-trimmed audio stream (resources.resource) verified in a single sequential pass
-  and streamed directly via zero-copy File.slice();
-- "compact-stream": Cubemap-compacted .resS streams built on demand by slicing only the kept Cubemap
-  byte ranges from the mounted WORKERFS .resS files (never loading 2.8 GiB into browser RAM);
-- "patched": same-size in-place patched .assets/level* files (streaming audio overlay, Cubemap offset
-  compaction, QEM static mesh decimation, static-batch consolidation) verified in streaming 4 MiB chunks
-  against encrypted base/asset-patches.bin and streamed into the VPK via zero-copy composite Blobs;
-- "pack": the Vita texture substitution pack (radical-textures/manifest.bin + textures.bin), checked
-  texture-by-texture against plan.json;
-- "required": radical-textures.required (the manifest's SHA-256).
-Every generated, patched, trimmed, and copied file is verified by size and SHA-256 against plan.json.
+What it produces matches scripts/vita/stage_data.py + scripts/vita/build.py for app0:/data:
+- "pack": Vita texture substitution pack (radical-textures/manifest.bin + textures.bin) + required marker;
+- "compact-stream": Cubemap-compacted .resS streams built on demand by slicing only kept Cubemap byte ranges
+  from WORKERFS (never loading 3 GiB into browser RAM);
+- "trimmed": video-tail-trimmed resources.resource streamed as a zero-copy File.slice();
+- "game-patch": same-size in-place sparse RSHP patches computed client-side (36 streaming audio clips,
+  Cubemap m_StreamData.offset compaction, QEM mesh decimation via qem_decimate.wasm, and level* static
+  batch consolidation) without buffering 334 MiB resources.assets in browser RAM;
+- "game": untouched SH_Data files streamed straight from player disk;
+- "cg-jobs.bin": first-launch shader compilation jobs (1,907 jobs) generated client-side from SH_Data;
+- LiveArea art and 25-trophy TROPHY.TRP.
 """
 
 import collections
@@ -29,12 +31,13 @@ import hashlib
 import json
 import os
 import re
+import struct
 import sys
 import time
 from pathlib import Path
 
 DATA_DIR = "SH_Data"
-PLAN_FORMAT = 1
+LEFT_OUT_DIRS = ("Managed", "Plugins", "FFMPEGEncoding")
 STORE_DIR = "store"
 HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
 REQUIRED_PACK_MARKER = "radical-textures.required"
@@ -66,13 +69,6 @@ def sha256_file(path, chunk=4 << 20):
         for block in iter(lambda: f.read(chunk), b""):
             h.update(block)
     return h.hexdigest()
-
-
-def load_plan(base_dir):
-    plan = json.loads((Path(base_dir) / "plan.json").read_text(encoding="utf-8"))
-    if plan.get("format") != PLAN_FORMAT:
-        raise Refused(f"plan.json format {plan.get('format')!r}, this builder reads {PLAN_FORMAT}")
-    return plan
 
 
 def _index_game_files(root: Path) -> dict[str, Path]:
@@ -160,77 +156,38 @@ def inspect(game_dir, game_pack_path, site_build):
     return {"ok": True, "build": site_build}
 
 
-def _texture_records(plan):
-    keys = plan["texture_pack"]["fields"]
-    return {(r[0], r[1]): dict(zip(keys, r)) for r in plan["texture_pack"]["records"]}
+def scan_aot_hints(game_dir):
+    """Scans SH_Data for RadicalDn2Cpp's engine-classes.txt (~0.04s)."""
+    import engine_classes
 
-
-def _check_texture(key, rec, fmt, w, h, mips, texels, info, subst_mod):
-    got = {
-        "name": info["name"],
-        "format": fmt,
-        "width": w,
-        "height": h,
-        "mips": mips,
-        "texels_sha256": hashlib.sha256(texels).hexdigest(),
-        "source_sha256": info["source_sha256"].hex(),
-        "data_size": info["data_size"],
-        "inline": info["data_kind"] == subst_mod.INLINE,
-        "asset_width": info["width"],
-        "asset_height": info["height"],
-        "texture_format": info["texture_format"],
-        "mip_count": info["mip_count"],
-        "complete_image_size": info["complete_image_size"],
-        "stream_path": info["stream_path"],
-        "data_offset": info["data_offset"],
-        "readable": bool(info["readable"]),
+    steam_data = Path(game_dir) / DATA_DIR
+    names, unreadable = engine_classes.scan(steam_data)
+    if unreadable:
+        first_name, why = unreadable[0]
+        raise Refused(f"failed to read {first_name} while scanning engine classes: {why}")
+    ec_text = "\n".join(sorted(names)) + ("\n" if names else "")
+    return {
+        "engine_classes": ec_text.encode("utf-8"),
+        "engine_class_count": len(names),
     }
-    missing_fields = [k for k in got if k not in rec]
-    if missing_fields:
-        raise Refused(f"{key[0]} {key[1]} ({rec.get('name', '?')}): plan.json missing fields {missing_fields}")
-    diff = [f"{k} {got[k]!r} (want {rec.get(k)!r})" for k in got if got[k] != rec[k]]
-    if diff:
-        raise Refused(f"{key[0]} {key[1]} ({rec['name']}): " + ", ".join(diff))
 
 
-def _write_checked(path, data, entry):
-    sha = hashlib.sha256(data).hexdigest()
-    if len(data) != entry["size"] or sha != entry["sha256"]:
-        raise Refused(
-            f"{entry['path']}: made {len(data)} bytes, SHA-256 {sha[:12]}..., the command-line build has "
-            f"{entry['size']} bytes, {entry['sha256'][:12]}..."
-        )
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(data)
-
-
-def _verify_trimmed_stream(src: Path, keep_size: int, chunk: int = 4 << 20) -> tuple[int, str, str]:
-    """Computes `(orig_size, orig_sha256, prefix_sha256)` in one sequential streaming read."""
-    orig_size = src.stat().st_size
-    if not (0 < keep_size < orig_size):
-        raise Refused(f"{src.name}: invalid trimmed size {keep_size} for {orig_size}-byte file")
-    h_orig = hashlib.sha256()
-    h_pref = hashlib.sha256()
-    seen = 0
-    with open(src, "rb") as fh:
-        for block in iter(lambda: fh.read(chunk), b""):
-            h_orig.update(block)
-            if seen < keep_size:
-                take = block[:keep_size - seen]
-                h_pref.update(take)
-                seen += len(take)
-    return orig_size, h_orig.hexdigest(), h_pref.hexdigest()
+def _eligible_texture_entry(entry) -> bool:
+    info = entry.get("info") or {}
+    return (
+        not bool(info.get("readable", False))
+        and int(info.get("width", 0)) > 0
+        and int(info.get("height", 0)) > 0
+    )
 
 
 def _write_compacted_stream(src: Path, dst: Path, ranges: list) -> bytes:
-    """Packs `ranges` `[[old_off, size, new_off], ...]` from `src` into `dst` and returns output bytes."""
+    """Packs `ranges` `[(old_off, size, new_off), ...]` from `src` into `dst` and returns output bytes."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     pos = 0
     out = bytearray()
     with open(src, "rb") as fin:
         for item in ranges:
-            if not isinstance(item, (list, tuple)) or len(item) != 3:
-                raise Refused(f"{src.name}: malformed compact-stream range {item!r}")
             old_off, size, new_off = int(item[0]), int(item[1]), int(item[2])
             if old_off < 0 or size <= 0 or new_off < pos:
                 raise Refused(f"{src.name}: invalid compact-stream range {(old_off, size, new_off)!r}")
@@ -248,36 +205,25 @@ def _write_compacted_stream(src: Path, dst: Path, ranges: list) -> bytes:
     return data
 
 
-def build_texture_pack(data_dir, plan, out_dir, log, progress, frac=(0.18, 0.88), only_files=None):
-    """Builds SUPERHOT's Vita texture substitution pack from `data_dir` (`SH_Data`), checking every texture
-    against `plan.json`."""
+def build_texture_pack(data_dir, build_name, inv, out_dir, log, progress, frac=(0.04, 0.56), only_files=None):
+    """Builds SUPERHOT's Vita texture substitution pack directly from `SH_Data` (zero plan.json needed)."""
     import build_vita_textures as bvt
     import subst
-
-    want = _texture_records(plan)
-    pack_spec = plan.get("texture_pack") or {}
-    pack_build = pack_spec.get("build")
-    if not isinstance(pack_build, str) or not pack_build:
-        raise Refused("plan.json is missing texture_pack.build; reload the page")
-    want_containers = pack_spec.get("containers")
-    if not isinstance(want_containers, list) or not want_containers or not all(isinstance(c, str) and c for c in want_containers):
-        raise Refused("plan.json is missing texture_pack.containers; reload the page")
-    max_size = int(pack_spec.get("max_size", bvt.VITA_MAX_TEXTURE))
-    lightmap_cap = int(pack_spec.get("lightmap_cap", bvt.VITA_MAX_LIGHTMAP))
-    alpha8_cap = int(pack_spec.get("alpha8_cap", bvt.VITA_MAX_ALPHA8))
 
     formats = {
         "DXT1": subst.DXT1, "DXT1A": subst.DXT1A, "DXT5": subst.DXT5,
         "RGBA4444": subst.RGBA4444, "RGBA8": subst.RGBA8, "A8": subst.A8, "R8": subst.R8,
     }
     textures = [
-        {"file": f, "path_id": pid, "info": {"data_size": r["data_size"], "readable": False}}
-        for (f, pid), r in sorted(want.items())
-        if only_files is None or f in only_files
+        t for t in inv.get("textures", ())
+        if _eligible_texture_entry(t) and (only_files is None or t["file"] in only_files)
     ]
-    jobs = bvt.plan_jobs(textures, Path(data_dir), None, None, max_size, lightmap_cap, alpha8_cap)
-    writer = subst.Writer(pack_build, lz4=True)
-    total = sum(t["info"]["data_size"] for t in textures) or 1
+    jobs = bvt.plan_jobs(
+        textures, Path(data_dir), None, None,
+        bvt.VITA_MAX_TEXTURE, bvt.VITA_MAX_LIGHTMAP, bvt.VITA_MAX_ALPHA8,
+    )
+    writer = subst.Writer(build_name, lz4=True)
+    total = sum(int(t["info"].get("data_size", 0)) for t in textures) or 1
     done_bytes = 0
     t0 = time.time()
     seen = set()
@@ -285,40 +231,50 @@ def build_texture_pack(data_dir, plan, out_dir, log, progress, frac=(0.18, 0.88)
     lo, hi = frac
     for i, job in enumerate(jobs):
         for key, info, fmt, w, h, mips, texels, decision in bvt.build_file(job):
-            rec = want.get(key)
             if info is None:
-                raise Refused(f"{key[0]} {key[1]} ({decision['name']}): not decoded: {decision['error']}")
-            if rec is None:
-                raise Refused(f"{key[0]} {key[1]} ({decision['name']}): not in the command-line pack")
-            _check_texture(key, rec, fmt, w, h, mips, texels, info, subst)
+                raise Refused(f"{key[0]} {key[1]} ({decision.get('name', '?')}): not decoded: {decision.get('error')}")
             asset = subst.AssetInfo(**info)
             writer.add(key[0], key[1], asset, formats[fmt], w, h, mips, texels, approved_readable=False)
             seen.add(key)
             by_format[fmt] += len(texels)
-            done_bytes += rec["data_size"]
+            done_bytes += int(info.get("data_size", 0))
         gc.collect()
-        progress(lo + (hi - lo) * done_bytes / total, f"Textures: {len(seen)} of {len(textures)}")
+        progress(lo + (hi - lo) * min(1.0, done_bytes / total), f"Textures: {len(seen)} of {len(textures)}")
         if i % 4 == 0 or i == len(jobs) - 1:
             log(f"  {i + 1}/{len(jobs)} jobs, {len(seen)} textures ({time.time() - t0:.0f} s)")
-    missing = sorted({(t["file"], t["path_id"]) for t in textures} - seen)
-    if missing:
-        raise Refused(f"{len(missing)} textures of the command-line pack weren't made, first {missing[0]}")
-    order = {(r[0], r[1]): i for i, r in enumerate(plan["texture_pack"]["records"])}
-    writer.items.sort(key=lambda it: order[(it[0], it[1])])
-    manifest = writer.write(out_dir)
-    m, digests = subst.verify_pack(manifest)
-    if m.build != pack_build:
-        raise Refused(f"rebuilt pack build {m.build!r} != expected {pack_build!r}")
-    got_containers = [cname for cname, _ in m.containers]
-    if got_containers != want_containers:
-        raise Refused(f"rebuilt pack containers {got_containers!r} != expected {want_containers!r}")
-    return digests[manifest.name], {
+
+    writer.items.sort(key=lambda it: (it[0], it[1]))
+    manifest_path = writer.write(out_dir)
+    m, digests = subst.verify_pack(manifest_path)
+    return m, digests[manifest_path.name], {
         "textures": len(m.textures),
-        "containers": got_containers,
+        "containers": [cname for cname, _ in m.containers],
         "seconds": round(time.time() - t0, 1),
         "texel_bytes": dict(by_format),
         "stored": sum(s for _, s in m.containers),
     }
+
+
+def make_cg_jobs(data_dir, base_dir, out_dir, log=print):
+    """Generates app0:cg-jobs.bin client-side from SH_Data + base/builtin-cg.json + base/cg/cg-programs.txt."""
+    import cg_jobs
+
+    t0 = time.time()
+    base = Path(base_dir)
+    builtin_path = base / "builtin-cg.json"
+    cg_manifest = base / "cg" / "cg-programs.txt"
+    if not builtin_path.is_file():
+        raise Refused("the site has no builtin-cg.json; reload the page")
+    if not cg_manifest.is_file():
+        raise Refused("the site has no cg/cg-programs.txt; reload the page")
+    catalog = cg_jobs.load_builtin_cg(json.loads(builtin_path.read_text(encoding="utf-8")))
+    jobs = cg_jobs.generate_cg_jobs_from_data_dir(Path(data_dir), builtin_cg=catalog, cg_manifest=cg_manifest)
+    blob = cg_jobs.encode_cg_jobs(jobs)
+    dst = Path(out_dir) / "cg-jobs.bin"
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    dst.write_bytes(blob)
+    log(f"cg-jobs.bin: {len(jobs)} shader jobs, {len(blob) / 2**20:.2f} MiB ({time.time() - t0:.1f} s)")
+    return [["cg-jobs.bin", "out", str(dst)]], {"jobs": len(jobs), "bytes": len(blob)}
 
 
 def make_livearea(base_dir, out_dir, log=print):
@@ -362,12 +318,46 @@ def make_trophies(base_dir, out_dir, log=print):
     return [[vpk_name, "out", str(dst)]]
 
 
-def build(game_dir, base_dir, out_dir, log=print, progress=lambda f, t: None, only_textures=None):
-    """Builds all VPK data, LiveArea art, and trophy entries from the mounted Steam install + decrypted base.
+def _list_sh_data_files(steam_data: Path) -> list[tuple[str, Path]]:
+    """Lists all SH_Data files matching scripts/vita/stage_data.py exclusions (Managed/Plugins/FFMPEG/mp4)."""
+    out = []
+    for dirpath, dirnames, filenames in os.walk(steam_data):
+        d = Path(dirpath)
+        if d == steam_data:
+            dirnames[:] = [n for n in dirnames if n not in LEFT_OUT_DIRS]
+        dirnames.sort()
+        for n in sorted(filenames):
+            rel = (d / n).relative_to(steam_data).as_posix()
+            low = rel.lower()
+            if low.startswith("streamingassets/") and low.endswith(".mp4"):
+                continue
+            out.append((rel, d / n))
+    return out
+
+
+def build(
+    game_dir,
+    base_dir,
+    out_dir,
+    log=print,
+    progress=lambda f, t: None,
+    only_textures=None,
+    qem_runner=None,
+    build_name=None,
+    run_mesh_decimation=True,
+    run_static_batch=True,
+    run_cg_jobs=True,
+):
+    """Builds all VPK data, cg-jobs.bin, LiveArea art, and trophy entries client-side from SH_Data.
 
     Returns {"entries": [...], "summary": {...}}.
     """
     import asset_patches
+    import compact_vita_streams
+    import consolidate_vita_static_batches
+    import decimate_vita_meshes
+    import stream_audio
+    import subst
 
     t_start = time.time()
     game = Path(game_dir)
@@ -375,179 +365,187 @@ def build(game_dir, base_dir, out_dir, log=print, progress=lambda f, t: None, on
     base = Path(base_dir)
     out = Path(out_dir)
     out_data = out / "data"
-    plan = load_plan(base)
-
-    entries_by_how = collections.defaultdict(list)
-    for e in plan["data"]:
-        entries_by_how[e["how"]].append(e)
-    allowed = {"game", "trimmed", "compact-stream", "patched", "pack", "required"}
-    unknown = set(entries_by_how) - allowed
-    if unknown:
-        raise Refused(f"plan.json names files this builder can't make ({sorted(unknown)}); reload the page")
-
-    copies = entries_by_how["game"]
-    if not copies:
-        raise Refused("plan.json has no game entries; reload the page")
-    req_paths = [e["path"].lower() for e in entries_by_how["required"]]
-    if req_paths != [REQUIRED_PACK_MARKER]:
-        raise Refused(f"plan.json must list exactly [{REQUIRED_PACK_MARKER!r}] for required, got {req_paths!r}")
+    if not build_name:
+        gp = json.loads((base / "game-pack.json").read_text(encoding="utf-8"))
+        build_name = gp["game"]["builds"][-1]["name"]
 
     vpk = []
-    summary = {"build": plan["build"]}
-    steam_index = _index_game_files(steam_data)
+    summary = {"build": build_name}
 
-    # 1. Verify untouched SH_Data files in place (streamed directly from disk into VPK).
-    progress(0.01, "Checking game files")
-    total_copies = sum(e["size"] for e in copies) or 1
-    done = 0
+    # 1. Scan SH_Data inventory once (shared by texture pack + stream compaction).
+    progress(0.01, "Scanning SH_Data texture & stream inventory")
     t0 = time.time()
-    for e in copies:
-        src = _resolve_game_file(steam_index, steam_data, e["path"])
-        if src is None or not src.is_file():
-            raise Refused(f"{DATA_DIR}/{e['path']} is missing")
-        if src.stat().st_size != e["size"] or sha256_file(src) != e["sha256"]:
-            raise Refused(f"{DATA_DIR}/{e['path']} doesn't match {plan['build']}")
-        done += e["size"]
-        progress(0.01 + 0.05 * done / total_copies, "Checking game files")
-        rel_in_game = src.relative_to(game).as_posix()
-        vpk.append([f"data/{e['path']}", "game", rel_in_game])
-    log(f"{len(copies)} untouched game files verified, {total_copies / 2**20:.1f} MiB ({time.time() - t0:.0f} s)")
+    inv = subst.inventory(steam_data)
+    log(f"inventory: {len(inv.get('textures', ()))} textures scanned ({time.time() - t0:.1f} s)")
 
-    # 2. Verify video-tail-trimmed stream files (resources.resource) via single-pass hash; stream as zero-copy slice.
-    trimmed = entries_by_how["trimmed"]
-    if trimmed:
-        progress(0.06, "Checking audio stream")
-        t0 = time.time()
-        for e in trimmed:
-            src = _resolve_game_file(steam_index, steam_data, e["path"])
-            if src is None or not src.is_file():
-                raise Refused(f"{DATA_DIR}/{e['path']} is missing")
-            orig_sz, orig_sha, pref_sha = _verify_trimmed_stream(src, int(e["size"]))
-            if orig_sz != e["source_size"] or orig_sha != e["source_sha256"]:
-                raise Refused(f"{DATA_DIR}/{e['path']} doesn't match {plan['build']}")
-            if pref_sha != e["sha256"]:
-                raise Refused(f"{DATA_DIR}/{e['path']}: trimmed prefix hash mismatch")
-            rel_in_game = src.relative_to(game).as_posix()
-            vpk.append([f"data/{e['path']}", "game-slice", rel_in_game, 0, int(e["size"])])
-        log(
-            f"{len(trimmed)} trimmed stream(s) verified, "
-            f"{sum(e['size'] for e in trimmed) / 2**20:.1f} MiB ({time.time() - t0:.0f} s)"
-        )
-
-    # 3. Build Cubemap-compacted .resS streams by reading only kept byte ranges from WORKERFS.
-    comp_streams = entries_by_how["compact-stream"]
-    if comp_streams:
-        progress(0.09, "Compacting cubemap streams")
-        t0 = time.time()
-        for idx, e in enumerate(comp_streams):
-            src = _resolve_game_file(steam_index, steam_data, e["path"])
-            if src is None or not src.is_file():
-                raise Refused(f"{DATA_DIR}/{e['path']} is missing")
-            if src.stat().st_size != e["source_size"]:
-                raise Refused(f"{DATA_DIR}/{e['path']} doesn't match {plan['build']} (size mismatch)")
-            if e.get("verify_source_sha256", False) and sha256_file(src) != e["source_sha256"]:
-                raise Refused(f"{DATA_DIR}/{e['path']} doesn't match {plan['build']}")
-            dst = out_data / e["path"]
-            data = _write_compacted_stream(src, dst, e.get("ranges") or [])
-            if len(data) != e["size"] or hashlib.sha256(data).hexdigest() != e["sha256"]:
-                raise Refused(f"compacted {e['path']} doesn't match command-line output")
-            vpk.append([f"data/{e['path']}", "out", str(dst)])
-            progress(0.09 + 0.04 * (idx + 1) / len(comp_streams), f"Compacting streams: {idx + 1} of {len(comp_streams)}")
-        log(
-            f"{len(comp_streams)} cubemap streams compacted, "
-            f"{sum(e['size'] for e in comp_streams) / 2**20:.1f} MiB ({time.time() - t0:.0f} s)"
-        )
-
-    # 4. Verify in-place patched .assets / level* files in streaming 4 MiB chunks (zero full-file RAM copy).
-    patched_entries = entries_by_how["patched"]
-    patches_archive_path = base / "asset-patches.bin"
-    if not patches_archive_path.is_file():
-        raise Refused("the site has no asset-patches.bin; reload the page")
-    try:
-        patches_map = asset_patches.unpack_patches_archive(patches_archive_path.read_bytes())
-    except asset_patches.PatchError as exc:
-        raise Refused(f"base/asset-patches.bin is damaged: {exc}") from None
-    patches_by_lower = {k.lower(): v for k, v in patches_map.items()}
-    want_patched_lower = {e["path"].lower() for e in patched_entries}
-    if set(patches_by_lower) != want_patched_lower:
-        raise Refused("plan.json patched entries do not match base/asset-patches.bin; reload the page")
-
-    if patched_entries:
-        progress(0.13, "Verifying asset patches")
-        t0 = time.time()
-        patch_dir = out / "patches"
-        patch_dir.mkdir(parents=True, exist_ok=True)
-        total_patched = sum(e["size"] for e in patched_entries) or 1
-        done_patched = 0
-        for idx, e in enumerate(patched_entries):
-            rel = e["path"]
-            src = _resolve_game_file(steam_index, steam_data, rel)
-            if src is None or not src.is_file():
-                raise Refused(f"{DATA_DIR}/{rel} is missing")
-            patch_bytes = patches_by_lower[rel.lower()]
-            try:
-                fsize, src_sha, dst_sha = asset_patches.verify_and_hash_patched_file(src, patch_bytes)
-            except asset_patches.PatchError as exc:
-                raise Refused(f"{DATA_DIR}/{rel}: {exc}") from None
-            if fsize != e["source_size"] or src_sha != e["source_sha256"]:
-                raise Refused(f"{DATA_DIR}/{rel} doesn't match {plan['build']}")
-            if fsize != e["size"] or dst_sha != e["sha256"]:
-                raise Refused(
-                    f"patched {rel}: SHA-256 {dst_sha[:12]}... != expected {e['sha256'][:12]}..."
-                )
-            p_dst = patch_dir / f"{rel}.rshp"
-            p_dst.parent.mkdir(parents=True, exist_ok=True)
-            p_dst.write_bytes(patch_bytes)
-            rel_in_game = src.relative_to(game).as_posix()
-            vpk.append([f"data/{rel}", "game-patch", rel_in_game, str(p_dst)])
-            done_patched += fsize
-            progress(0.13 + 0.05 * done_patched / total_patched, f"Verifying patches: {idx + 1} of {len(patched_entries)}")
-        log(
-            f"{len(patched_entries)} patched assets verified in stream, "
-            f"{total_patched / 2**20:.1f} MiB ({time.time() - t0:.0f} s)"
-        )
-
-    # 5. Build Vita texture substitution pack (DXT/A8/RGBA8, 512px lightmaps, 1024px cap).
-    pack_dir = out_data / "radical-textures"
-    manifest_sha, stats = build_texture_pack(
-        steam_data, plan, pack_dir, log, progress, (0.18, 0.94), only_files=only_textures,
+    # 2. Build Vita texture substitution pack (DXT/A8/RGBA8, 512px lightmaps, 1024px cap).
+    pack_dir = out_data / subst.DEFAULT_FOLDER
+    manifest, manifest_sha, tex_stats = build_texture_pack(
+        steam_data, build_name, inv, pack_dir, log, progress, (0.04, 0.56), only_files=only_textures,
     )
-    same_manifest = manifest_sha == plan["texture_pack"]["manifest_sha256"]
-    summary["texture_pack"] = stats | {"manifest_sha256": manifest_sha, "same_as_command_line": same_manifest}
+    summary["texture_pack"] = tex_stats | {"manifest_sha256": manifest_sha}
     log(
-        f"texture pack: {stats['textures']} textures, {stats['stored'] / 2**20:.1f} MiB stored, "
-        f"manifest {manifest_sha[:12]}... ({'exact match' if same_manifest else 'matching texels & metadata, different LZ4 framing'}; "
-        f"{stats['seconds']:.0f} s)"
+        f"texture pack: {tex_stats['textures']} textures, {tex_stats['stored'] / 2**20:.1f} MiB stored, "
+        f"manifest {manifest_sha[:12]}... ({tex_stats['seconds']:.0f} s)"
     )
-    expected_pack_paths = {"radical-textures/manifest.bin"} | {f"radical-textures/{c}".lower() for c in stats["containers"]}
-    listed_pack_paths = {e["path"].lower() for e in entries_by_how["pack"]}
-    if listed_pack_paths != expected_pack_paths:
-        raise Refused(
-            f"plan.json texture pack entries {sorted(listed_pack_paths)!r} != expected {sorted(expected_pack_paths)!r}"
-        )
-    for e in entries_by_how["pack"]:
-        p = out_data / e["path"]
-        if not p.is_file():
-            raise Refused(f"the texture pack has no {e['path']}")
-        if same_manifest and sha256_file(p) != e["sha256"]:
-            raise Refused(f"{e['path']}: doesn't match the command-line pack")
-        vpk.append([f"data/{e['path']}", "out", str(p)])
-    for e in entries_by_how["required"]:
-        p = out_data / e["path"]
-        req_bytes = (manifest_sha + "\n").encode("ascii")
-        if same_manifest:
-            _write_checked(p, req_bytes, e)
-        else:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_bytes(req_bytes)
-        vpk.append([f"data/{e['path']}", "out", str(p)])
+    vpk.append([f"data/{subst.DEFAULT_FOLDER}/manifest.bin", "out", str(pack_dir / "manifest.bin")])
+    for cname in tex_stats["containers"]:
+        vpk.append([f"data/{subst.DEFAULT_FOLDER}/{cname}", "out", str(pack_dir / cname)])
+    req_path = out_data / REQUIRED_PACK_MARKER
+    req_path.parent.mkdir(parents=True, exist_ok=True)
+    req_path.write_bytes((manifest_sha + "\n").encode("ascii"))
+    vpk.append([f"data/{REQUIRED_PACK_MARKER}", "out", str(req_path)])
 
-    # 6. LiveArea artwork from pinned store images.
-    progress(0.95, "LiveArea art")
+    # 3. Plan Cubemap .resS compaction + resources.resource video-tail trimming.
+    progress(0.57, "Compacting cubemap streams")
+    t0 = time.time()
+    skippable = subst.skippable_streams(manifest, inv)
+    skip_lower = {s.lower() for s in skippable}
+    cplan, tplan = compact_vita_streams.plan_compaction(manifest, inv, steam_data, skippable)
+    del inv
+    gc.collect()
+
+    compacted_streams_lower = set()
+    for idx, item in enumerate(cplan):
+        sname = item["stream_name"]
+        compacted_streams_lower.add(sname.lower())
+        src = steam_data / sname
+        dst = out_data / sname
+        _write_compacted_stream(src, dst, item["ranges"])
+        vpk.append([f"data/{sname}", "out", str(dst)])
+        progress(0.57 + 0.04 * (idx + 1) / max(1, len(cplan)), f"Compacting streams: {idx + 1} of {len(cplan)}")
+
+    trimmed_by_lower = {}
+    for item in tplan:
+        sname = item["stream_name"]
+        trimmed_by_lower[sname.lower()] = int(item["keep_size"])
+        src = steam_data / sname
+        rel_in_game = src.relative_to(game).as_posix()
+        vpk.append([f"data/{sname}", "game-slice", rel_in_game, 0, int(item["keep_size"])])
+    log(
+        f"streams: {len(skip_lower)} skipped, {len(compacted_streams_lower)} compacted, "
+        f"{len(trimmed_by_lower)} trimmed ({time.time() - t0:.1f} s)"
+    )
+
+    # 4. Compose sparse in-place RSHP patches in O(file) RAM (never buffering 334 MiB resources.assets).
+    sparse_by_file: dict[str, dict[int, bytes]] = {}
+
+    # 4a. Streaming audio overlay on resources.assets (36 large AudioClips -> Streaming).
+    res_path = steam_data / "resources.assets"
+    if res_path.is_file():
+        audio_offs = stream_audio.read_offsets(res_path)
+        if audio_offs:
+            sparse_by_file["resources.assets"] = {off: struct.pack("<i", 2) for off in audio_offs}
+            log(f"audio overlay: {len(audio_offs)} clips set to streaming in resources.assets")
+
+    # 4b. Cubemap m_StreamData.offset sparse edits.
+    cubemaps_by_file: dict[str, list[dict]] = {}
+    for item in cplan:
+        for c in item["cubemaps"]:
+            cubemaps_by_file.setdefault(c["file"], []).append(c)
+    for fname, cbs in sorted(cubemaps_by_file.items()):
+        edits = compact_vita_streams.compute_cubemap_sparse_edits(steam_data / fname, cbs)
+        sparse_by_file.setdefault(fname, {}).update(edits)
+
+    # 4c. QEM static mesh decimation via qem_decimate.wasm (or native helper in desktop tests).
+    if run_mesh_decimation:
+        progress(0.62, "Decimating static meshes (QEM)")
+        t0 = time.time()
+        dec_edits, dec_stats = decimate_vita_meshes.plan_decimation_sparse(
+            steam_data,
+            qem_runner=qem_runner,
+            on_file=lambda idx_f, total_f, fn: progress(
+                0.62 + 0.16 * idx_f / max(1, total_f),
+                f"Decimating meshes ({idx_f + 1}/{total_f}): {fn}",
+            ),
+        )
+        for fname, edits in dec_edits.items():
+            sparse_by_file.setdefault(fname, {}).update(edits)
+        summary["decimation"] = dec_stats
+        log(
+            f"mesh decimation: {dec_stats['files']} files, {dec_stats['meshes']} meshes, "
+            f"{dec_stats['tris_before']} -> {dec_stats['tris_after']} tris ({time.time() - t0:.1f} s)"
+        )
+        gc.collect()
+
+    # 4d. Static-batch consolidation on level* files (each <= 9 MiB) + emit RSHP patch files.
+    progress(0.79, "Consolidating level static batches")
+    t0 = time.time()
+    patch_dir = out / "patches"
+    patch_dir.mkdir(parents=True, exist_ok=True)
+    raw_patches: dict[str, bytes] = {}
+    con_levels = 0
+    con_draws_saved = 0
+
+    if run_static_batch:
+        level_files = sorted(
+            p for p in steam_data.iterdir()
+            if p.is_file() and p.name.startswith("level") and "." not in p.name
+        )
+        for idx_l, p in enumerate(level_files):
+            orig = p.read_bytes()
+            cur = orig
+            if p.name in sparse_by_file:
+                p0 = asset_patches.encode_sparse_edits(len(orig), sparse_by_file[p.name])
+                cur = asset_patches.apply_patch_bytes(orig, p0)
+            patched_lvl, lsum = consolidate_vita_static_batches.consolidate_level_bytes(cur, steam_data, p.name)
+            if lsum["draws_saved"] > 0:
+                raw_patches[p.name] = asset_patches.encode_patch(orig, patched_lvl)
+                con_levels += 1
+                con_draws_saved += int(lsum["draws_saved"])
+            progress(
+                0.79 + 0.08 * (idx_l + 1) / max(1, len(level_files)),
+                f"Consolidating static batches ({idx_l + 1}/{len(level_files)})",
+            )
+        summary["consolidation"] = {"levels": con_levels, "draws_saved": con_draws_saved}
+        log(f"static batch consolidation: {con_levels} levels, {con_draws_saved} draws saved ({time.time() - t0:.1f} s)")
+        gc.collect()
+
+    patched_lower = set()
+    all_patched_names = sorted(set(sparse_by_file) | set(raw_patches))
+    for fname in all_patched_names:
+        src = steam_data / fname
+        if fname in raw_patches:
+            patch_bytes = raw_patches[fname]
+        else:
+            patch_bytes = asset_patches.encode_sparse_edits(src.stat().st_size, sparse_by_file[fname])
+        p_dst = patch_dir / f"{fname}.rshp"
+        p_dst.parent.mkdir(parents=True, exist_ok=True)
+        p_dst.write_bytes(patch_bytes)
+        rel_in_game = src.relative_to(game).as_posix()
+        vpk.append([f"data/{fname}", "game-patch", rel_in_game, str(p_dst)])
+        patched_lower.add(fname.lower())
+    log(f"sparse asset patches: {len(all_patched_names)} files prepared in stream")
+
+    # 5. Add all remaining untouched SH_Data files as direct zero-copy disk streams.
+    untouched = 0
+    for rel, src in _list_sh_data_files(steam_data):
+        low = rel.lower()
+        if "/" not in rel and (
+            low in skip_lower
+            or low in compacted_streams_lower
+            or low in trimmed_by_lower
+            or low in patched_lower
+        ):
+            continue
+        rel_in_game = src.relative_to(game).as_posix()
+        vpk.append([f"data/{rel}", "game", rel_in_game])
+        untouched += 1
+    summary["untouched_files"] = untouched
+
+    # 6. First-launch shader jobs (cg-jobs.bin) generated client-side.
+    if run_cg_jobs:
+        progress(0.88, "Preparing shader compilation jobs (cg-jobs.bin)")
+        cg_entries, cg_stats = make_cg_jobs(steam_data, base, out, log=log)
+        vpk += cg_entries
+        summary["cg_jobs"] = cg_stats
+
+    # 7. LiveArea artwork from pinned store images.
+    progress(0.94, "LiveArea art")
     vpk += make_livearea(base, out, log)
 
-    # 7. Native PS Vita trophies (TROPHY.TRP).
-    progress(0.98, "PS Vita trophies")
+    # 8. Native PS Vita trophies (TROPHY.TRP).
+    progress(0.97, "PS Vita trophies")
     trophy_entries = make_trophies(base, out, log)
     vpk += trophy_entries
     summary["trophies"] = {

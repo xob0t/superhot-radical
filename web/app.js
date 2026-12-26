@@ -1,6 +1,7 @@
-// SUPERHOT PS Vita browser builder (Chrome / Edge / Chromium File System Access API).
-// Modern card UI flow adapted from xob0t/mrb-radical's web/app.js and encrypted-base pipeline from
-// xob0t/rubinite-radical's web/app.js (MIT, (c) 2026 xob0t).
+// SUPERHOT PS Vita zero-encryption browser builder (Chrome / Edge / Chromium File System Access API).
+// Compiles eboot.bin locally via .NET 11 Browser WASM + llvm.wasm + sdk-3d, prepares Vita textures,
+// Cubemap streams, QEM decimation, static-batch consolidation, cg-jobs.bin, LiveArea art, and 25 trophies,
+// and streams SUPERHOT.vpk directly to disk with zero encrypted base assets.
 import { ZipStreamWriter } from './zip_stream.js';
 import { readBaseChecked } from './pyrun.js';
 import { readBaseManifest, writeVpk } from './vpk.js';
@@ -11,9 +12,9 @@ const EXE_NAME = 'SH.exe';
 const UNITY_PLAYER_NAME = 'UnityPlayer.dll';
 const DATA_DIR = 'SH_Data';
 const VPK_NAME = 'SUPERHOT.vpk';
-// Subfolders of SH_Data never read by the Vita builder (desktop Mono/FFMPEG/native plugins).
+// Subfolders of SH_Data never read by the Vita builder (desktop Mono runtime/FFMPEG/native plugins).
 const EXCLUDED_DATA_DIRS = new Set(['mono', 'monobleedingedge', 'plugins', 'ffmpegencoding']);
-const CHROMIUM_SUPPORTED = typeof window.showSaveFilePicker === 'function';
+const CHROMIUM_SUPPORTED = typeof window !== 'undefined' && typeof window.showSaveFilePicker === 'function';
 
 // state: idle -> scanning -> (rejected | building -> (ready -> saving -> saved | failed))
 const ui = {
@@ -24,9 +25,9 @@ const ui = {
   step: [0, ''],
   started: 0,
   base: null,
-  key: null,    // Uint8Array base key derived from the player's Steam Managed/*.dll files
-  files: null,  // Map<lowerRelPath, File> of the selected SUPERHOT folder
-  result: null, // { summary, outputs, game, gameSlices, patched }
+  files: null,      // Map<lowerRelPath, File> of the selected SUPERHOT folder
+  ebootBytes: null, // Uint8Array compiled in-browser
+  result: null,     // { summary, outputs, game, gameSlices, patched }
   log: [],
 };
 
@@ -51,20 +52,6 @@ function setNote(node, value) {
   }
 }
 
-function updateShaderGuide(base) {
-  if (!base) return;
-  if (base.hasShaderCache && !base.hasCgJobs) {
-    if (el['shader-req']) {
-      el['shader-req'].innerHTML = "You'll need HENkaku or Ensō, VitaShell and <strong>2.5 GB</strong> of free space. "
-        + 'This VPK includes precompiled shaders.';
-    }
-    if (el['shader-launch']) {
-      el['shader-launch'].innerHTML = 'Delete the VPK after installation to bring storage use down to about '
-        + '<strong>1.22 GB</strong>.';
-    }
-  }
-}
-
 function renderProgress() {
   el.meter.value = ui.step[0];
   el.step.textContent = ui.step[1];
@@ -75,7 +62,7 @@ function renderProgress() {
 function render() {
   const { state } = ui;
   const working = state === 'building' || state === 'saving';
-  const icon = working ? 'favicon-rec.svg?v=2' : 'favicon.svg?v=2';
+  const icon = working ? 'favicon-rec.svg?v=3' : 'favicon.svg?v=3';
   if (!el.favicon.href.endsWith(icon)) el.favicon.href = icon;
 
   el.heading.textContent = {
@@ -105,7 +92,7 @@ function render() {
   el.log.textContent = ui.log.join('\n');
 }
 
-// --- worker bridge -----------------------------------------------------------------------------------------------
+// --- Pyodide data worker bridge ----------------------------------------------------------------------------------
 
 let worker = null;
 const waiting = new Map();
@@ -115,7 +102,8 @@ function onWorkerMessage({ data }) {
   if (data.event === 'line') {
     ui.log.push(data.text);
   } else if (data.event === 'step') {
-    ui.step = [data.fraction, data.text];
+    // Data preparation occupies progress [0.55, 1.00] after browser AOT [0.02, 0.55].
+    ui.step = [0.55 + 0.45 * data.fraction, data.text];
   } else {
     const entry = waiting.get(data.id);
     waiting.delete(data.id);
@@ -135,9 +123,9 @@ function onWorkerCrash(event) {
   worker = null;
 }
 
-function call(fn, ...args) {
+function callPy(fn, ...args) {
   if (!worker) {
-    worker = new Worker('worker.js?v=2', { type: 'module' });
+    worker = new Worker('worker.js?v=3', { type: 'module' });
     worker.addEventListener('message', onWorkerMessage);
     worker.addEventListener('error', onWorkerCrash);
   }
@@ -148,8 +136,53 @@ function call(fn, ...args) {
   });
 }
 
+// --- Browser AOT worker bridge (always terminated after each build to free WASM memory) --------------------------
+
+let aotWorker = null;
+const aotWaiting = new Map();
+let aotLastId = 0;
+
+function terminateAotWorker(reason = null) {
+  if (aotWorker) {
+    try { aotWorker.terminate(); } catch { /* ignore */ }
+    aotWorker = null;
+  }
+  if (reason && aotWaiting.size > 0) {
+    for (const { reject } of aotWaiting.values()) reject(new Error(reason));
+    aotWaiting.clear();
+  }
+}
+
+function onAotMessage({ data }) {
+  if (data.event === 'line') {
+    ui.log.push(data.text);
+  } else if (data.event === 'step') {
+    ui.step = [0.02 + 0.53 * data.fraction, data.text];
+  } else {
+    const entry = aotWaiting.get(data.id);
+    aotWaiting.delete(data.id);
+    if ('failure' in data) entry.reject(new Error(data.failure));
+    else entry.resolve(data.result);
+    return;
+  }
+  render();
+}
+
+function callAot(fn, payload, transfer = []) {
+  terminateAotWorker('Replaced by a new AOT build');
+  aotWorker = new Worker('aot_sh_worker.js?v=3', { type: 'module' });
+  aotWorker.addEventListener('message', onAotMessage);
+  aotWorker.addEventListener('error', (event) => {
+    terminateAotWorker(`The AOT compiler worker stopped (${event.message || 'out of memory?'}). Close other tabs and try again.`);
+  });
+  const id = ++aotLastId;
+  return new Promise((resolve, reject) => {
+    aotWaiting.set(id, { resolve, reject });
+    aotWorker.postMessage({ id, fn, args: [payload] }, transfer);
+  });
+}
+
 // --- folder scanning (webkitdirectory FileList + drag-and-drop FileSystemEntry) ----------------------------------
-// Both APIs work on C:\Program Files (x86)\Steam\... without hitting showDirectoryPicker()'s system-files block.
 
 function canonicalDataInner(inner) {
   const slash = inner.indexOf('/');
@@ -267,8 +300,8 @@ async function loadBase() {
   const res = await fetch('base/base-manifest.json', { cache: 'no-cache' });
   if (!res.ok) {
     throw new Error(
-      `Prebuilt Vita base manifest is missing (base/base-manifest.json HTTP ${res.status}). `
-      + 'Stage the site with: python -I scripts/vita/stage_web.py',
+      `Open-source Vita base manifest is missing (base/base-manifest.json HTTP ${res.status}). `
+      + 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base',
     );
   }
   let manifest;
@@ -286,11 +319,11 @@ async function startFromEntries(rootName, fileEntries) {
   if (!fileEntries || !fileEntries.length || !accepting()) return;
   Object.assign(ui, {
     state: 'scanning',
-    note: ['', `Scanning "${rootName}". The first build also loads Pyodide (~30 MB).`],
+    note: ['', `Scanning "${rootName}". The first build also downloads open-source AOT and Python tools.`],
     step: [0, ''],
     base: null,
-    key: null,
     files: null,
+    ebootBytes: null,
     result: null,
     log: [],
   });
@@ -300,7 +333,6 @@ async function startFromEntries(rootName, fileEntries) {
   let picked;
   try {
     base = await loadBase();
-    updateShaderGuide(base);
     picked = scanFileEntries(rootName, fileEntries);
   } catch (e) {
     Object.assign(ui, { state: 'rejected', note: ['err', e.message] });
@@ -308,15 +340,14 @@ async function startFromEntries(rootName, fileEntries) {
     return;
   }
 
-  ui.log.push(`Vita base: ${base.titleId} · dn2cpp · ${base.build} (VPK ${base.vpkSha256.slice(0, 12)}..., Radical ${base.radicalSources.slice(0, 12)}...)`
-    + (base.stale ? ' [test site: stale Radical sources]' : ''));
+  ui.log.push(`Vita base: ${base.titleId} · dn2cpp browser AOT · ${base.build} (Radical ${base.radicalSources.slice(0, 12)}...)`);
   ui.log.push(`Folder "${rootName}": ${picked.length} files mounted via WORKERFS`);
-  ui.note = ['', 'Verifying Steam build SHA-256 and unlocking Vita base…'];
+  ui.note = ['', 'Verifying Steam build SHA-256…'];
   render();
 
   let verdict;
   try {
-    verdict = await call('check', picked, base.raw);
+    verdict = await callPy('check', picked, base.raw);
   } catch (e) {
     verdict = { ok: false, error: e.message };
   }
@@ -327,22 +358,49 @@ async function startFromEntries(rootName, fileEntries) {
   }
 
   ui.base = base;
-  ui.key = new Uint8Array(verdict.key);
   ui.files = new Map(picked.map((e) => [e.relPath.toLowerCase(), e.file]));
-  ui.log.push(`Verified ${verdict.build}; Vita base unlocked`);
+  ui.log.push(`Verified ${verdict.build} (${verdict.engineClassCount} Unity engine classes scanned)`);
   if (base.version) el.version.textContent = base.version;
 
   Object.assign(ui, {
     state: 'building',
-    note: ['', `${verdict.build} verified. Packing Vita textures, compacting streams, and verifying patches locally…`],
-    step: [0.01, 'Starting Pyodide'],
+    note: ['', `${verdict.build} verified. Compiling eboot.bin and preparing Vita data locally…`],
+    step: [0.02, 'Reading managed assemblies'],
     started: Date.now(),
   });
   const tick = setInterval(renderProgress, 250);
   render();
 
   try {
-    ui.result = await call('build');
+    // 1. Read player's SH_Data/Managed/*.dll fresh for browser AOT compilation.
+    const managedPrefix = `${DATA_DIR.toLowerCase()}/managed/`;
+    const managedEntries = picked
+      .filter((e) => e.relPath.toLowerCase().startsWith(managedPrefix) && e.relPath.toLowerCase().endsWith('.dll'))
+      .sort((a, b) => a.relPath.localeCompare(b.relPath));
+    const managedDlls = [];
+    const aotTransfer = [];
+    for (const entry of managedEntries) {
+      const dllName = entry.relPath.slice(entry.relPath.lastIndexOf('/') + 1);
+      const buf = await entry.file.arrayBuffer();
+      managedDlls.push([dllName, buf]);
+      aotTransfer.push(buf);
+    }
+    if (verdict.engineClassesBytes) aotTransfer.push(verdict.engineClassesBytes);
+
+    let aotRes;
+    try {
+      aotRes = await callAot('buildEboot', {
+        baseManifest: base.raw,
+        managedDlls,
+        engineClassesBytes: verdict.engineClassesBytes || null,
+      }, aotTransfer);
+    } finally {
+      terminateAotWorker();
+    }
+    ui.ebootBytes = new Uint8Array(aotRes.ebootBytes);
+
+    // 2. Run Pyodide data preparation (textures, Cubemap compaction, QEM decimation, static batches, cg-jobs.bin, LiveArea, trophies).
+    ui.result = await callPy('build');
     const baseTotal = base.vpkEntries.reduce((n, [, rel]) => n + base.files[rel].size, 0);
     const outTotal = ui.result.outputs.reduce((n, [, buf]) => n + buf.byteLength, 0);
     const gameTotal = ui.result.game.reduce((n, [, rel]) => {
@@ -354,15 +412,17 @@ async function startFromEntries(rootName, fileEntries) {
       const f = ui.files.get(rel.toLowerCase());
       return n + (f ? f.size : 0);
     }, 0);
-    const estBytes = baseTotal + outTotal + gameTotal + sliceTotal + patchedTotal;
+    const estBytes = ui.ebootBytes.byteLength + baseTotal + outTotal + gameTotal + sliceTotal + patchedTotal;
     const texCount = ui.result.summary.texture_pack.textures;
-    ui.log.push(`Build verified (${texCount} textures, LiveArea and 25 trophies)`);
+    const cgJobs = ui.result.summary.cg_jobs ? ui.result.summary.cg_jobs.jobs : 0;
+    ui.log.push(`Build verified (eboot ${MB(ui.ebootBytes.byteLength)}, ${texCount} textures, ${cgJobs} shader jobs, LiveArea and 25 trophies)`);
     Object.assign(ui, {
       state: 'ready',
       step: [1, 'VPK ready'],
       note: ['ok', `${VPK_NAME} · About ${MB(estBytes)}`],
     });
   } catch (e) {
+    terminateAotWorker();
     Object.assign(ui, {
       state: 'failed',
       note: ['err', `${e.message} Select the game folder again to retry.`],
@@ -379,10 +439,10 @@ async function fetchBase(path) {
   return new Uint8Array(await res.arrayBuffer());
 }
 
-const readBase = (rel) => readBaseChecked(fetchBase, ui.base.files[rel], ui.key);
+const readBase = (rel) => readBaseChecked(fetchBase, ui.base.files[rel]);
 
 async function saveVpk() {
-  if (!ui.result || !ui.base || !ui.files || ui.state === 'saving') return;
+  if (!ui.result || !ui.base || !ui.files || !ui.ebootBytes || ui.state === 'saving') return;
   let fileHandle;
   try {
     fileHandle = await window.showSaveFilePicker({
@@ -419,6 +479,7 @@ async function saveVpk() {
     const patchedFiles = ui.result.patched.map(([dst, rel, buf]) => [dst, getFile(rel), new Uint8Array(buf)]);
     const totalSize = await writeVpk(zip, {
       base: ui.base,
+      ebootBytes: ui.ebootBytes,
       readBase,
       outputs: ui.result.outputs.map(([dst, buf]) => [dst, new Uint8Array(buf)]),
       gameFiles,
@@ -429,15 +490,10 @@ async function saveVpk() {
     writable = null;
 
     ui.log.push(`Wrote ${fileHandle.name}: ${MB(totalSize)} (${zip.entries.length} entries)`);
-    const shaderMsg = ui.base.hasCgJobs
-      ? 'Install libshacccg.suprx before playing. The first launch prepares shaders.'
-      : ui.base.hasShaderCache
-        ? 'Shaders are already compiled.'
-        : 'This build needs libshacccg.suprx.';
     Object.assign(ui, {
       state: 'saved',
       step: [1, 'Done'],
-      note: ['ok', `${fileHandle.name} saved (${MB(totalSize)}). Copy it to ux0:VPK/ and install in VitaShell. ${shaderMsg}`],
+      note: ['ok', `${fileHandle.name} saved (${MB(totalSize)}). Copy it to ux0:VPK/ and install in VitaShell. Install libshacccg.suprx before playing; the first launch prepares shaders.`],
     });
   } catch (e) {
     if (writable) {
@@ -512,7 +568,6 @@ render();
 
 loadBase()
   .then((b) => {
-    updateShaderGuide(b);
     if (!ui.base && b.version) el.version.textContent = b.version;
   })
   .catch(() => {});

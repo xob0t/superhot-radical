@@ -1,76 +1,58 @@
-# Tests the SUPERHOT browser VPK builder against Radical's tools/web-builder and publishes the GitHub Pages site
-# (fetching and verifying the encrypted clean-room dn2cpp web/base/ bundle from GitHub Releases so zero
-# game binaries or game data stay in git).
+# Tests SUPERHOT's 100% open-source, zero-encryption browser VPK builder and automatically publishes
+# GitHub Pages on push to main (zero encrypted game files or hosted game binaries).
 name: Web builder
 
 on:
   push:
     branches: ['main']
-    paths: ['web/**', 'scripts/vita/stage_web.py', 'port.py',
+    paths: ['web/**', 'tools/web-aot/**', 'scripts/vita/stage_web.py', 'port.py',
             'tools/build_vita_textures.py', 'tools/texture_codecs.py', 'tools/asset_patches.py',
-            'tools/compact_vita_streams.py', 'tools/superhot_livearea.py', 'tools/superhot_trophies.py',
-            'tests/test_web_builder.py', 'recovered/livearea.json', 'recovered/game-pack.json',
+            'tools/stream_audio.py', 'tools/compact_vita_streams.py', 'tools/decimate_vita_meshes.py',
+            'tools/consolidate_vita_static_batches.py', 'tools/qem_decimate.cpp',
+            'tools/superhot_livearea.py', 'tools/superhot_trophies.py',
+            'tests/test_web_builder.py', 'recovered/cg/**', 'recovered/compat/**', 'recovered/passes/**',
+            'recovered/livearea.json', 'recovered/game-pack.json',
             'trophies.lock', '.github/workflows/web-builder.yml']
   pull_request:
-    paths: ['web/**', 'scripts/vita/stage_web.py', 'port.py',
+    paths: ['web/**', 'tools/web-aot/**', 'scripts/vita/stage_web.py', 'port.py',
             'tools/build_vita_textures.py', 'tools/texture_codecs.py', 'tools/asset_patches.py',
-            'tools/compact_vita_streams.py', 'tools/superhot_livearea.py', 'tools/superhot_trophies.py',
-            'tests/test_web_builder.py', 'recovered/livearea.json', 'recovered/game-pack.json',
+            'tools/stream_audio.py', 'tools/compact_vita_streams.py', 'tools/decimate_vita_meshes.py',
+            'tools/consolidate_vita_static_batches.py', 'tools/qem_decimate.cpp',
+            'tools/superhot_livearea.py', 'tools/superhot_trophies.py',
+            'tests/test_web_builder.py', 'recovered/cg/**', 'recovered/compat/**', 'recovered/passes/**',
+            'recovered/livearea.json', 'recovered/game-pack.json',
             'trophies.lock', '.github/workflows/web-builder.yml']
-  release:
-    types: [published]
   workflow_dispatch:
-    inputs:
-      base_release_tag:
-        description: 'Optional Steam release tag holding superhot-web-base.tar.gz (blank = the one web/base-release.txt names)'
-        required: false
-        default: ''
 
 permissions:
   contents: read
 
 jobs:
-  release-pin:
-    if: github.event_name == 'release'
-    runs-on: ubuntu-latest
-    outputs:
-      revision: ${{ steps.pins.outputs.revision }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          sparse-checkout: web
-      - id: pins
-        name: Check whether main uses this release
-        env:
-          TAG: ${{ github.event.release.tag_name }}
-        run: |
-          set -euo pipefail
-          if [[ -f web/base-release.txt && "$(tr -d '[:space:]' < web/base-release.txt)" == "$TAG" ]]; then
-            echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          echo "main does not pin $TAG in web/base-release.txt. A pin change on main will deploy it."
-
   build:
-    needs: release-pin
-    # Non-release events skip release-pin. A release must build the exact main revision checked above.
-    if: >-
-      !cancelled() && (github.event_name != 'release' ||
-      (needs.release-pin.result == 'success' && needs.release-pin.outputs.revision != ''))
     runs-on: ubuntu-latest
     steps:
       - name: Checkout superhot-radical
         uses: actions/checkout@v4
         with:
           path: superhot-radical
-          ref: ${{ needs.release-pin.outputs.revision || '' }}
 
-      - name: Checkout radical
+      - name: Checkout radical (pinned)
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
+          ref: 61fbff2ff6a1d8347f2ac862266b7542255a7b4f
           path: radical
+
+      - name: Checkout pinned dn2cpp + apply Radical patch
+        uses: actions/checkout@v4
+        with:
+          repository: takuma-komatsu/dn2cpp
+          ref: 8c1bb5ac8ea9f3ff2e1105a7b20361c97f513c78
+          path: dn2cpp
+
+      - name: Apply Radical dn2cpp patch
+        working-directory: dn2cpp
+        run: git apply ../radical/tools/dn2cpp-radical/dn2cpp-radical.patch
 
       - uses: actions/setup-python@v5
         with:
@@ -79,6 +61,15 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Setup .NET 11 Preview SDK + wasm-tools
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '11.0.x'
+          dotnet-quality: 'preview'
+
+      - name: Install wasm-tools workload
+        run: dotnet workload install wasm-tools --skip-manifest-update || dotnet workload install wasm-tools
 
       - name: Install Python dependencies
         run: python -m pip install --upgrade pip cryptography Pillow numpy lz4 UnityPy tpk-ar
@@ -89,7 +80,13 @@ jobs:
           python -I -B -m unittest discover -v -s tools/web-builder/tests
           node --check tools/web-builder/zip_stream.js
           node --check tools/web-builder/worker_helpers.js
-          node --check tools/web-builder/base_crypto.js
+          node --check tools/web-builder/aot_tar.js
+          node --check tools/web-builder/aot_compile.js
+          node --check tools/web-builder/aot_pool.js
+          node --check tools/web-builder/aot_worker.js
+          node --check tools/web-builder/wasi_vfs.js
+          node --check tools/web-builder/relpack.js
+          node --check tools/web-builder/fself.js
 
       - name: Run SUPERHOT web-builder tests
         working-directory: superhot-radical
@@ -99,8 +96,60 @@ jobs:
           python -I -B -m unittest discover -v -s tests -p test_web_builder.py
           node --check web/app.js
           node --check web/worker.js
+          node --check web/aot_sh_worker.js
           node --check web/pyrun.js
           node --check web/vpk.js
+          node --check tools/web-aot/sh_aot_wasm.mjs
+
+      - name: Publish ShAotWasm (.NET 11 Browser WASM)
+        run: |
+          dotnet publish superhot-radical/tools/web-aot/ShAotWasm.csproj \
+            -c Release \
+            -p:RadicalRoot="${{ github.workspace }}/radical" \
+            -p:Dn2CppRoot="${{ github.workspace }}/dn2cpp" \
+            -o "${{ github.workspace }}/sh-aot-wasm-out"
+
+      - name: Cache wasi-sdk-29.0
+        id: wasi-sdk-cache
+        uses: actions/cache@v4
+        with:
+          path: wasi-sdk
+          key: wasi-sdk-29.0-x86_64-linux-87d1d1a2
+
+      - name: Install verified wasi-sdk-29.0 and compile qem_decimate.wasm
+        run: |
+          set -euo pipefail
+          if [ ! -x "${{ github.workspace }}/wasi-sdk/bin/clang++" ]; then
+            mkdir -p "${{ github.workspace }}/wasi-sdk"
+            curl -fsSL -o wasi-sdk.tar.gz \
+              "https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-29/wasi-sdk-29.0-x86_64-linux.tar.gz"
+            echo "87d1d1a2879d139cdc624b968efad3d4a97b8078cdff95e63ac88ecafd1a0171  wasi-sdk.tar.gz" | sha256sum -c -
+            tar -xzf wasi-sdk.tar.gz --strip-components=1 -C "${{ github.workspace }}/wasi-sdk"
+            rm -f wasi-sdk.tar.gz
+          fi
+          "${{ github.workspace }}/wasi-sdk/bin/clang++" \
+            --target=wasm32-wasi -O2 -std=c++17 -fno-exceptions \
+            -Wl,--strip-all \
+            superhot-radical/tools/qem_decimate.cpp \
+            -o "${{ github.workspace }}/qem_decimate.wasm"
+
+      - name: Download pinned open-source AOT toolchain (xob0t/radical aot-toolchain-v1, sdk-3d)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${{ github.workspace }}/aot-tc"
+          gh release download aot-toolchain-v1 --repo xob0t/radical \
+            --pattern "llvm.wasm.gz" \
+            --pattern "vita-elf-create.wasm" \
+            --pattern "headers.tar.gz" \
+            --pattern "sdk-3d.tar.gz" \
+            --pattern "bcl-win-11.tar.gz" \
+            --dir "${{ github.workspace }}/aot-tc"
+
+      - name: Generate Unity type-tree schemas
+        working-directory: radical
+        run: python -I tools/typetrees/gen_schema.py 2020.3.24f1 2020.3.22f1
 
       - name: Assemble clean static UI site
         working-directory: superhot-radical
@@ -111,35 +160,25 @@ jobs:
             --assemble-site "${{ github.workspace }}/site" \
             --radical "${{ github.workspace }}/radical"
 
-      - name: Fetch and verify encrypted dn2cpp web/base/ from GitHub Release
-        if: github.event_name != 'pull_request'
+      - name: Stage and verify 100% open-source zero-encryption web/base/
+        working-directory: superhot-radical
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          INPUT_TAG: ${{ inputs.base_release_tag }}
           RADICAL_ROOT: ${{ github.workspace }}/radical
         run: |
           set -euo pipefail
-          TAG="$INPUT_TAG"
-          if [ -z "$TAG" ]; then
-            TAG=$(tr -d '[:space:]' < superhot-radical/web/base-release.txt)
-          fi
-          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
-            echo "::error::web/base-release.txt names '$TAG', not a vMAJOR.MINOR.PATCH release tag"
-            exit 1
-          fi
-          gh api "repos/$REPO/releases/tags/$TAG" --jq '.draft == false' | grep -qx true
-          mkdir -p base-dl
-          gh release download "$TAG" --repo "$REPO" \
-            --pattern "superhot-web-base.tar.gz" \
-            --pattern "superhot-web-base.tar.gz.sha256" \
-            --dir base-dl
-          python -I superhot-radical/scripts/vita/stage_web.py \
-            --verify-bundle base-dl/superhot-web-base.tar.gz \
-            --sha256-file base-dl/superhot-web-base.tar.gz.sha256 \
-            --extract-to site/web/base
+          python -I scripts/vita/stage_web.py \
+            --stage-open-base "${{ github.workspace }}/site/web/base" \
+            --radical "${{ github.workspace }}/radical" \
+            --schemas "${{ github.workspace }}/radical/work/typetrees" \
+            --aot-toolchain-dir "${{ github.workspace }}/aot-tc" \
+            --sh-aot-wasm-dir "${{ github.workspace }}/sh-aot-wasm-out" \
+            --qem-wasm "${{ github.workspace }}/qem_decimate.wasm"
+          python -I scripts/vita/stage_web.py \
+            --verify-base "${{ github.workspace }}/site/web/base" \
+            --radical "${{ github.workspace }}/radical"
 
       - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
         with:
           path: site
 
@@ -147,7 +186,7 @@ jobs:
     if: >-
       !cancelled() && needs.build.result == 'success' &&
       ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
-      github.event_name == 'release' || github.event_name == 'workflow_dispatch')
+      github.event_name == 'workflow_dispatch')
     needs: build
     runs-on: ubuntu-latest
     permissions:

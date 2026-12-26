@@ -92,6 +92,70 @@ def encode_patch(orig: bytes, target: bytes) -> bytes:
     return bytes(out)
 
 
+def encode_sparse_edits(file_size: int, edits: dict[int, bytes] | list[tuple[int, bytes]]) -> bytes:
+    """Encodes non-overlapping `{offset: new_bytes}` edits directly into an `RSHP` v1 patch in O(edits) RAM.
+
+    Never reads or allocates the full `file_size` file, so huge serialized files like `resources.assets`
+    (334 MiB) can be patched client-side inside 32-bit browser WASM memory.
+    """
+    if not isinstance(file_size, int) or file_size < 0 or file_size >= (1 << 32):
+        raise PatchError(f"invalid file_size {file_size!r} for 32-bit RSHP patch")
+    items = list(edits.items()) if isinstance(edits, dict) else list(edits)
+    cleaned: list[tuple[int, bytes]] = []
+    for off, raw in items:
+        if not isinstance(off, int) or off < 0:
+            raise PatchError(f"invalid edit offset {off!r}")
+        data = bytes(raw)
+        if not data:
+            continue
+        if off + len(data) > file_size:
+            raise PatchError(f"edit [{off}, {off + len(data)}) exceeds file_size {file_size}")
+        cleaned.append((off, data))
+    cleaned.sort(key=lambda kv: kv[0])
+
+    # Validate non-overlapping and merge adjacent spans before zero-run splitting.
+    merged: list[tuple[int, bytearray]] = []
+    for off, data in cleaned:
+        if merged:
+            prev_off, prev_buf = merged[-1]
+            prev_end = prev_off + len(prev_buf)
+            if off < prev_end:
+                raise PatchError(f"overlapping sparse edits at offset {off} < {prev_end}")
+            if off == prev_end:
+                prev_buf.extend(data)
+                continue
+        merged.append((off, bytearray(data)))
+
+    ops: list[tuple[int, int, int | bytes]] = []
+    zero_run = b"\x00" * _ZERO_SPLIT_MIN
+    for st, buf in merged:
+        chunk = bytes(buf)
+        pos = 0
+        clen = len(chunk)
+        while pos < clen:
+            zpos = chunk.find(zero_run, pos)
+            if zpos < 0:
+                ops.append((OP_LITERAL, st + pos, chunk[pos:]))
+                break
+            if zpos > pos:
+                ops.append((OP_LITERAL, st + pos, chunk[pos:zpos]))
+            zend = zpos + _ZERO_SPLIT_MIN
+            while zend < clen and chunk[zend] == 0:
+                zend += 1
+            ops.append((OP_ZERO, st + zpos, zend - zpos))
+            pos = zend
+
+    out = bytearray(PATCH_HEADER.pack(PATCH_MAGIC, PATCH_VERSION, file_size, len(ops)))
+    for op in ops:
+        if op[0] == OP_ZERO:
+            out += OP_HEADER.pack(OP_ZERO, op[1], op[2])
+        else:
+            lit = op[2]
+            out += OP_HEADER.pack(OP_LITERAL, op[1], len(lit))
+            out += lit
+    return bytes(out)
+
+
 def decode_patch_ops(patch: bytes) -> tuple[int, list[tuple[int, int, int, bytes | None]]]:
     """Validates and decodes an `RSHP` v1 blob into `(file_size, [(op, offset, length, lit_or_None), ...])`."""
     mv = memoryview(patch)

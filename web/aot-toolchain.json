@@ -1,0 +1,35 @@
+{
+  "format": 1,
+  "repo": "xob0t/radical",
+  "tag": "aot-toolchain-v1",
+  "sdk_variant": "3d",
+  "artifacts": {
+    "llvm.wasm.gz": {
+      "asset": "llvm.wasm.gz",
+      "size": 18529630,
+      "sha256": "d3fe605e4eb67992ccc4d98f7507bc45df706ec5c17d0762e855344771f269e9",
+      "uncompressed_size": 53365223,
+      "uncompressed_sha256": "e2122c6f45fe5773fe958e9b86d8325238f6340ca819dbc5f8bc97a4ab1ade20"
+    },
+    "vita-elf-create.wasm": {
+      "asset": "vita-elf-create.wasm",
+      "size": 452244,
+      "sha256": "2f6eb72aa5a28287cdc754de7f3b32a9c256f405552dc43cdd5cadea5e3a2b47"
+    },
+    "headers.tar.gz": {
+      "asset": "headers.tar.gz",
+      "size": 4608102,
+      "sha256": "7ea33b5bb6034dc774ba010fd68b1ff231b237e645dd8b38399627ab8ce0f6fb"
+    },
+    "sdk.tar.gz": {
+      "asset": "sdk-3d.tar.gz",
+      "size": 17534393,
+      "sha256": "18f429eccf5a60634358bb5fc16a05d5a52a40405750d6429fe314a30dc506d0"
+    },
+    "bcl-win-11.tar.gz": {
+      "asset": "bcl-win-11.tar.gz",
+      "size": 29399986,
+      "sha256": "d8a8f555eecdbac59bb39dd5740573750b924af4ef06758d80163d2e84dc746a"
+    }
+  }
+}

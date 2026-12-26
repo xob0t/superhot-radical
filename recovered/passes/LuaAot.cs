@@ -1,8 +1,10 @@
 using System;
+#if !SH_TEMPLATES_ONLY
 using System.Collections.Generic;
 using System.Linq;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
+#endif
 
 // KopiLua serializes just four scalar types. The PC and Vita targets are both little-endian.
 // Its binary chunks use one byte per char and a 32-bit instruction and string length.
@@ -48,6 +50,7 @@ static class LuaAot
         throw new NotSupportedException();
     }
 
+#if !SH_TEMPLATES_ONLY
     static void Copy(MethodDefinition source, MethodDefinition target, MethodReference pointer)
     {
         var module = target.Module;
@@ -79,7 +82,10 @@ static class LuaAot
         var pointer = lua.NestedTypes.Single(t => t.Name == "CharPtr").Methods.Single(m =>
             m.Name == "op_Implicit" && m.Parameters[0].ParameterType.FullName == "System.Char[]");
         var changed = new List<MethodDefinition>();
-        using (var driver = ModuleDefinition.ReadModule(typeof(LuaAot).Assembly.Location))
+        string driverPath = typeof(LuaAot).Assembly.Location;
+        if (string.IsNullOrEmpty(driverPath))
+            driverPath = Environment.GetEnvironmentVariable("RADICAL_PASS_DRIVER_DLL");
+        using (var driver = ModuleDefinition.ReadModule(driverPath))
         {
             foreach (string name in new[] { "DumpMem", "LoadMem", "state_size" })
             {
@@ -123,4 +129,5 @@ static class LuaAot
         foreach (var method in changed) log.Add("LuaAot: managed " + method.FullName);
         return changed.Count;
     }
+#endif
 }
