@@ -23,6 +23,7 @@ using UnityEngine;
 using UnityEngine.AI;
 using UnityEngine.Audio;
 using UnityEngine.SceneManagement;
+using Utilities.CameraEffects;
 
 namespace SHCompat
 {
@@ -607,6 +608,8 @@ namespace SHCompat
             ReleaseFoldedWeaponMeshes();
             VitaPlayback.ClearTrackedRegistries(unloadedScene);
             VitaSpawnEffect.ClearForUnloadedScene(unloadedScene);
+            VitaEnemyCombine.OnSceneUnloaded(unloadedScene);
+            PruneWave10SceneCaches(unloadedScene, true);
             VitaPostFX.ReleaseAsciiGamePingPongRT();
             VitaPostFX.OnSceneUnloaded(unloadedScene);
         }
@@ -744,6 +747,8 @@ namespace SHCompat
             s_MeshMimicCache.Clear();
             s_LastMeshMimicMgr = null;
             s_ActiveBloodSplats.Clear();
+            VitaEnemyCombine.PruneDeadStates();
+            PruneWave10SceneCaches(default(Scene), false);
             VitaPlayback.PruneTrackedRegistries();
         }
 
@@ -7502,6 +7507,780 @@ namespace SHCompat
             IKSolver solver = ik.GetIKSolver();
             if (solver != null && solver.initiated && !solver.DoUpdate)
                 sm.enabled = false;
+        }
+
+        // =========================================================================
+        // Wave 10: Core Combat CPU Optimizations
+        //   - Buffered managed FinalIK solver (IKSolverAim + IKSolverCCD)
+        //   - Bullet.Update audio-volume dedup + localRotation fast spin
+        //   - AudioManager.Update zero-alloc null AudioSource compaction
+        //   - CameraEffectsInterpolator active-running list (avoids ticking 61 idle interpolators)
+        // =========================================================================
+
+        // --- Buffered Managed FinalIK Solver (zero per-iteration Transform icalls) ---
+        const int MaxBufferedIKBones = 16;
+        static bool s_BufferedIKConfigParsed;
+        static int s_BufferedIKEnvOverride = -1;
+
+        sealed class BufferedIKCache
+        {
+            public IKSolver.Bone[] CachedBones;
+            public Transform CachedAimTransform;
+            public RotationLimit[] Limits;
+            public bool HierarchyChecked;
+            public bool HierarchyValid;
+            public bool HasLastSolve;
+            public Vector3 LastTargetPos;
+            public Vector3 LastPolePos;
+            public float LastWeight;
+            public float LastPoleWeight;
+            public float LastClampWeight;
+            public Vector3 LastRootPos;
+            public Quaternion LastRootParentRot;
+            public Quaternion[] LastPreLocalRots;
+            public Quaternion[] LastSolvedLocalRots;
+            public Vector3 LastLocalDir;
+            public Vector3 LastAxis;
+            public bool LastUseLimits;
+        }
+
+        static readonly Dictionary<IKSolverHeuristic, BufferedIKCache> s_IKSolverCache =
+            new Dictionary<IKSolverHeuristic, BufferedIKCache>(32);
+
+        static readonly Vector3[] s_IkPos = new Vector3[MaxBufferedIKBones];
+        static readonly Quaternion[] s_IkRot = new Quaternion[MaxBufferedIKBones];
+        static readonly Quaternion[] s_IkLocalRot = new Quaternion[MaxBufferedIKBones];
+        static readonly Quaternion[] s_IkOrigLocalRot = new Quaternion[MaxBufferedIKBones];
+        static readonly Quaternion[] s_IkParentRot = new Quaternion[MaxBufferedIKBones];
+        static readonly bool[] s_IkDirty = new bool[MaxBufferedIKBones];
+
+        static bool IsBufferedIKEnabled()
+        {
+            if (!s_BufferedIKConfigParsed)
+            {
+                s_BufferedIKConfigParsed = true;
+                s_BufferedIKEnvOverride = VitaEnv.GetInt("SUPERHOT_VITA_BUFFERED_IK", -1, -1, 1);
+            }
+            if (s_BufferedIKEnvOverride >= 0)
+                return s_BufferedIKEnvOverride != 0;
+            return VitaPostFX.Enabled();
+        }
+
+        static bool IsUniformPositiveScale(Transform tf)
+        {
+            Vector3 s = tf.lossyScale;
+            if (s.x <= 1e-4f || s.y <= 1e-4f || s.z <= 1e-4f)
+                return false;
+            return Math.Abs(s.x - s.y) <= 1e-3f && Math.Abs(s.y - s.z) <= 1e-3f;
+        }
+
+        static BufferedIKCache GetOrInitIKCache(IKSolverHeuristic solver, Transform aimTransform)
+        {
+            IKSolver.Bone[] bones = solver.bones;
+            int n = bones.Length;
+            BufferedIKCache cache;
+            if (!s_IKSolverCache.TryGetValue(solver, out cache))
+            {
+                cache = new BufferedIKCache();
+                s_IKSolverCache[solver] = cache;
+            }
+
+            if (!object.ReferenceEquals(cache.CachedBones, bones) ||
+                !object.ReferenceEquals(cache.CachedAimTransform, aimTransform) ||
+                !cache.HierarchyChecked)
+            {
+                cache.CachedBones = bones;
+                cache.CachedAimTransform = aimTransform;
+                cache.HierarchyChecked = true;
+                cache.HasLastSolve = false;
+
+                bool valid = n > 0 && n <= MaxBufferedIKBones;
+                if (valid)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (bones[i] == null || bones[i].transform == null)
+                        {
+                            valid = false;
+                            break;
+                        }
+                        if (i > 0 && !bones[i].transform.IsChildOf(bones[i - 1].transform))
+                        {
+                            valid = false;
+                            break;
+                        }
+                    }
+                    if (valid && aimTransform != null && !aimTransform.IsChildOf(bones[n - 1].transform))
+                        valid = false;
+                }
+                cache.HierarchyValid = valid;
+
+                if (valid)
+                {
+                    if (cache.Limits == null || cache.Limits.Length != n)
+                        cache.Limits = new RotationLimit[n];
+                    if (cache.LastPreLocalRots == null || cache.LastPreLocalRots.Length != n)
+                        cache.LastPreLocalRots = new Quaternion[n];
+                    if (cache.LastSolvedLocalRots == null || cache.LastSolvedLocalRots.Length != n)
+                        cache.LastSolvedLocalRots = new Quaternion[n];
+                    for (int i = 0; i < n; i++)
+                        cache.Limits[i] = bones[i].rotationLimit;
+                }
+            }
+            return cache;
+        }
+
+        static bool QuatClose(Quaternion a, Quaternion b)
+        {
+            float d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+            return d > 0.999999f || d < -0.999999f;
+        }
+
+        static bool Vec3Close(Vector3 a, Vector3 b, float epsSqr)
+        {
+            float dx = a.x - b.x;
+            float dy = a.y - b.y;
+            float dz = a.z - b.z;
+            return (dx * dx + dy * dy + dz * dz) <= epsSqr;
+        }
+
+        static Vector3 ComputeClampedAimPosition(
+            Vector3 ikPosition,
+            Vector3 aimPos,
+            Vector3 aimAxisWorld,
+            float clampWeight,
+            int clampSmoothing)
+        {
+            if (clampWeight <= 0f)
+                return ikPosition;
+            Vector3 toTarget = ikPosition - aimPos;
+            if (clampWeight >= 1f)
+                return aimPos + aimAxisWorld * toTarget.magnitude;
+
+            float angle = Vector3.Angle(aimAxisWorld, toTarget);
+            float dot = 1f - (angle / 180f);
+            float targetClampMlp = clampWeight > 0f
+                ? Mathf.Clamp(1f - ((clampWeight - dot) / (1f - dot)), 0f, 1f)
+                : 1f;
+            float clampMlp = clampWeight > 0f
+                ? Mathf.Clamp(dot / clampWeight, 0f, 1f)
+                : 1f;
+            for (int i = 0; i < clampSmoothing; i++)
+                clampMlp = Mathf.Sin(clampMlp * Mathf.PI * 0.5f);
+            return aimPos + Vector3.Slerp(aimAxisWorld * 10f, toTarget, clampMlp * targetClampMlp);
+        }
+
+        public static bool TryFastSolveIKSolverAim(
+            IKSolverAim solver,
+            float step,
+            ref Vector3 clampedIKPosition,
+            ref RotationLimit transformLimit,
+            ref Transform lastTransform,
+            ref Vector3 lastLocalDirection)
+        {
+            if (solver == null || !IsBufferedIKEnabled())
+                return false;
+            if (solver.OnPreIteration != null)
+                return false;
+
+            Vector3 axis = solver.axis;
+            if (axis == Vector3.zero)
+                return false;
+            if (solver.poleAxis == Vector3.zero && solver.poleWeight > 0f)
+                return false;
+
+            if (solver.target != null)
+                solver.IKPosition = solver.target.position;
+            if (solver.poleTarget != null)
+                solver.polePosition = solver.poleTarget.position;
+            if (solver.IKPositionWeight <= 0f)
+                return true;
+
+            solver.IKPositionWeight = Mathf.Clamp(solver.IKPositionWeight, 0f, 1f);
+
+            Transform aimTf = solver.transform;
+            if (aimTf != lastTransform)
+            {
+                transformLimit = aimTf != null ? aimTf.GetComponent<RotationLimit>() : null;
+                if (transformLimit != null)
+                    transformLimit.enabled = false;
+                lastTransform = aimTf;
+            }
+            if (transformLimit != null)
+                transformLimit.Apply();
+            if (aimTf == null)
+                return false;
+
+            IKSolver.Bone[] bones = solver.bones;
+            if (bones == null || bones.Length == 0 || bones.Length > MaxBufferedIKBones)
+                return false;
+
+            BufferedIKCache cache = GetOrInitIKCache(solver, aimTf);
+            if (!cache.HierarchyValid)
+                return false;
+            if (!IsUniformPositiveScale(bones[0].transform))
+                return false;
+
+            int n = bones.Length;
+            float ikWeight = solver.IKPositionWeight;
+            float poleWeight = solver.poleWeight;
+            float clampWeight = Mathf.Clamp(solver.clampWeight, 0f, 1f);
+            solver.clampWeight = clampWeight;
+            int clampSmoothing = solver.clampSmoothing;
+            Vector3 ikPos = solver.IKPosition;
+            Vector3 polePos = solver.polePosition;
+            bool useLimits = solver.useRotationLimits;
+
+            // Snapshot bone transforms once (zero writes during iterations).
+            for (int i = 0; i < n; i++)
+            {
+                Transform btf = bones[i].transform;
+                Vector3 p = btf.position;
+                Quaternion r = btf.rotation;
+                Quaternion lr = btf.localRotation;
+                s_IkPos[i] = p;
+                s_IkRot[i] = r;
+                s_IkLocalRot[i] = lr;
+                s_IkOrigLocalRot[i] = lr;
+                s_IkParentRot[i] = r * Quaternion.Inverse(lr);
+                s_IkDirty[i] = false;
+            }
+
+            // Slow-mo idle solve skip: when Time.timeScale <= 0.05f and both target and root pose
+            // are unchanged within epsilon, either skip completely (if bones already hold last solved
+            // pose) or replay cached localRotations (if Animator re-applied the identical pre-IK pose).
+            bool canTrySlowMoReuse =
+                Time.timeScale <= 0.05f &&
+                cache.HasLastSolve &&
+                useLimits == cache.LastUseLimits &&
+                Vec3Close(axis, cache.LastAxis, 1e-6f) &&
+                Math.Abs(ikWeight - cache.LastWeight) <= 1e-4f &&
+                Math.Abs(poleWeight - cache.LastPoleWeight) <= 1e-4f &&
+                Math.Abs(clampWeight - cache.LastClampWeight) <= 1e-4f &&
+                Vec3Close(ikPos, cache.LastTargetPos, 1e-6f) &&
+                (poleWeight <= 0f || Vec3Close(polePos, cache.LastPolePos, 1e-6f)) &&
+                Vec3Close(s_IkPos[0], cache.LastRootPos, 1e-6f) &&
+                QuatClose(s_IkParentRot[0], cache.LastRootParentRot);
+
+            if (canTrySlowMoReuse)
+            {
+                bool alreadySolved = true;
+                for (int i = 0; i < n; i++)
+                {
+                    if (!QuatClose(s_IkOrigLocalRot[i], cache.LastSolvedLocalRots[i]))
+                    {
+                        alreadySolved = false;
+                        break;
+                    }
+                }
+                if (alreadySolved)
+                {
+                    lastLocalDirection = cache.LastLocalDir;
+                    return true;
+                }
+
+                bool samePrePose = true;
+                for (int i = 0; i < n; i++)
+                {
+                    if (!QuatClose(s_IkOrigLocalRot[i], cache.LastPreLocalRots[i]))
+                    {
+                        samePrePose = false;
+                        break;
+                    }
+                }
+                if (samePrePose)
+                {
+                    for (int i = 0; i < n; i++)
+                    {
+                        if (!QuatClose(s_IkOrigLocalRot[i], cache.LastSolvedLocalRots[i]))
+                            bones[i].transform.localRotation = cache.LastSolvedLocalRots[i];
+                    }
+                    lastLocalDirection = cache.LastLocalDir;
+                    return true;
+                }
+            }
+
+            Vector3 aimPos = aimTf.position;
+            Quaternion aimRot = aimTf.rotation;
+            Vector3 aimAxisW = aimRot * axis;
+
+            clampedIKPosition = ComputeClampedAimPosition(ikPos, aimPos, aimAxisW, clampWeight, clampSmoothing);
+            Vector3 dir = clampedIKPosition - aimPos;
+            dir = Vector3.Slerp(aimAxisW * dir.magnitude, dir, ikWeight);
+            clampedIKPosition = aimPos + dir;
+
+            int maxIter = EffectiveIKMaxIterations(solver.maxIterations);
+            float tol = EffectiveIKTolerance(solver.tolerance, 0.25f);
+            RotationLimit[] limits = cache.Limits;
+
+            for (int iter = 0; iter < maxIter; iter++)
+            {
+                if (iter >= 1 && tol > 0f)
+                {
+                    float ang = Vector3.Angle(aimRot * axis, ikPos - aimPos);
+                    if (ang < tol)
+                        break;
+                }
+
+                lastLocalDirection = Quaternion.Inverse(s_IkRot[0]) * (s_IkRot[n - 1] * Vector3.forward);
+
+                for (int k = 0; k < n; k++)
+                {
+                    float bw = (k < n - 1)
+                        ? (step * (float)(k + 1) * ikWeight * bones[k].weight)
+                        : (ikWeight * bones[k].weight);
+
+                    Quaternion prevWorld = s_IkRot[k];
+                    Vector3 pivot = s_IkPos[k];
+                    Quaternion netDelta = Quaternion.identity;
+
+                    if (bw >= 0f)
+                    {
+                        Quaternion rotOff = Quaternion.FromToRotation(aimRot * axis, clampedIKPosition - aimPos);
+                        Quaternion delta1 = Quaternion.Lerp(Quaternion.identity, rotOff, bw);
+                        s_IkRot[k] = delta1 * s_IkRot[k];
+                        aimPos = pivot + delta1 * (aimPos - pivot);
+                        aimRot = delta1 * aimRot;
+                        netDelta = delta1;
+                    }
+
+                    if (poleWeight > 0f)
+                    {
+                        Vector3 poleDir = polePos - aimPos;
+                        Vector3 normal = aimRot * axis;
+                        Vector3.OrthoNormalize(ref normal, ref poleDir);
+                        Quaternion toPole = Quaternion.FromToRotation(aimRot * Vector3.forward, poleDir);
+                        Quaternion delta2 = Quaternion.Lerp(Quaternion.identity, toPole, bw * poleWeight);
+                        s_IkRot[k] = delta2 * s_IkRot[k];
+                        aimPos = pivot + delta2 * (aimPos - pivot);
+                        aimRot = delta2 * aimRot;
+                        netDelta = delta2 * netDelta;
+                    }
+
+                    Quaternion localRot = Quaternion.Inverse(s_IkParentRot[k]) * s_IkRot[k];
+                    if (useLimits && limits[k] != null)
+                    {
+                        bool limitChanged;
+                        Quaternion limited = limits[k].GetLimitedLocalRotation(localRot, out limitChanged);
+                        if (limitChanged)
+                        {
+                            localRot = limited;
+                            Quaternion newWorld = s_IkParentRot[k] * localRot;
+                            Quaternion clampDelta = newWorld * Quaternion.Inverse(s_IkRot[k]);
+                            s_IkRot[k] = newWorld;
+                            aimPos = pivot + clampDelta * (aimPos - pivot);
+                            aimRot = clampDelta * aimRot;
+                            netDelta = newWorld * Quaternion.Inverse(prevWorld);
+                        }
+                    }
+
+                    s_IkLocalRot[k] = localRot;
+                    s_IkDirty[k] = true;
+
+                    for (int m = k + 1; m < n; m++)
+                    {
+                        s_IkPos[m] = pivot + netDelta * (s_IkPos[m] - pivot);
+                        s_IkRot[m] = netDelta * s_IkRot[m];
+                        s_IkParentRot[m] = netDelta * s_IkParentRot[m];
+                    }
+                }
+            }
+
+            lastLocalDirection = Quaternion.Inverse(s_IkRot[0]) * (s_IkRot[n - 1] * Vector3.forward);
+
+            // Commit final localRotations ONCE at the end (no intermediate world->local or dirty walks).
+            for (int i = 0; i < n; i++)
+            {
+                if (s_IkDirty[i] && !QuatClose(s_IkLocalRot[i], s_IkOrigLocalRot[i]))
+                    bones[i].transform.localRotation = s_IkLocalRot[i];
+                cache.LastPreLocalRots[i] = s_IkOrigLocalRot[i];
+                cache.LastSolvedLocalRots[i] = s_IkLocalRot[i];
+            }
+
+            cache.HasLastSolve = true;
+            cache.LastTargetPos = ikPos;
+            cache.LastPolePos = polePos;
+            cache.LastWeight = ikWeight;
+            cache.LastPoleWeight = poleWeight;
+            cache.LastClampWeight = clampWeight;
+            cache.LastRootPos = s_IkPos[0];
+            cache.LastRootParentRot = s_IkParentRot[0];
+            cache.LastLocalDir = lastLocalDirection;
+            cache.LastAxis = axis;
+            cache.LastUseLimits = useLimits;
+            return true;
+        }
+
+        static Vector3 ComputeBufferedSingularityOffset(
+            IKSolver.Bone[] bones,
+            RotationLimit[] limits,
+            int n,
+            float chainLength,
+            Vector3 ikPos,
+            bool useLimits)
+        {
+            Vector3 toLast = s_IkPos[n - 1] - s_IkPos[0];
+            Vector3 toTarget = ikPos - s_IkPos[0];
+            float toLastLen = toLast.magnitude;
+            float toTargetLen = toTarget.magnitude;
+            if (toLastLen < toTargetLen)
+                return Vector3.zero;
+            if (toLastLen < chainLength - bones[n - 2].length * 0.1f)
+                return Vector3.zero;
+            if (toLastLen == 0f || toTargetLen == 0f || toTargetLen > toLastLen)
+                return Vector3.zero;
+            if (Vector3.Dot(toLast / toLastLen, toTarget / toTargetLen) < 0.999f)
+                return Vector3.zero;
+
+            Vector3 dir = toTarget / toTargetLen;
+            Vector3 secondary = new Vector3(dir.y, dir.z, dir.x);
+            if (useLimits && limits[n - 2] != null)
+            {
+                RotationLimitHinge hinge = limits[n - 2] as RotationLimitHinge;
+                if (hinge != null)
+                    secondary = s_IkRot[n - 2] * hinge.axis;
+            }
+            return Vector3.Cross(dir, secondary) * bones[n - 2].length * 0.5f;
+        }
+
+        public static bool TryFastSolveIKSolverCCD(
+            IKSolverCCD solver,
+            float chainLength,
+            ref Vector3 lastLocalDirection)
+        {
+            if (solver == null || !IsBufferedIKEnabled())
+                return false;
+            if (solver.OnPreIteration != null)
+                return false;
+
+            if (solver.IKPositionWeight <= 0f)
+                return true;
+            solver.IKPositionWeight = Mathf.Clamp(solver.IKPositionWeight, 0f, 1f);
+            if (solver.target != null)
+                solver.IKPosition = solver.target.position;
+
+            IKSolver.Bone[] bones = solver.bones;
+            if (bones == null || bones.Length < 2 || bones.Length > MaxBufferedIKBones)
+                return false;
+
+            BufferedIKCache cache = GetOrInitIKCache(solver, null);
+            if (!cache.HierarchyValid)
+                return false;
+            if (!IsUniformPositiveScale(bones[0].transform))
+                return false;
+
+            int n = bones.Length;
+            float ikWeight = solver.IKPositionWeight;
+            Vector3 ikPos = solver.IKPosition;
+            bool useLimits = solver.useRotationLimits;
+
+            for (int i = 0; i < n; i++)
+            {
+                Transform btf = bones[i].transform;
+                Vector3 p = btf.position;
+                Quaternion r = btf.rotation;
+                Quaternion lr = btf.localRotation;
+                s_IkPos[i] = p;
+                s_IkRot[i] = r;
+                s_IkLocalRot[i] = lr;
+                s_IkOrigLocalRot[i] = lr;
+                s_IkParentRot[i] = r * Quaternion.Inverse(lr);
+                s_IkDirty[i] = false;
+            }
+
+            // Slow-mo idle solve skip.
+            bool canTrySlowMoReuse =
+                Time.timeScale <= 0.05f &&
+                cache.HasLastSolve &&
+                useLimits == cache.LastUseLimits &&
+                Math.Abs(ikWeight - cache.LastWeight) <= 1e-4f &&
+                Vec3Close(ikPos, cache.LastTargetPos, 1e-6f) &&
+                Vec3Close(s_IkPos[0], cache.LastRootPos, 1e-6f) &&
+                QuatClose(s_IkParentRot[0], cache.LastRootParentRot);
+
+            if (canTrySlowMoReuse)
+            {
+                bool alreadySolved = true;
+                for (int i = 0; i < n - 1; i++)
+                {
+                    if (!QuatClose(s_IkOrigLocalRot[i], cache.LastSolvedLocalRots[i]))
+                    {
+                        alreadySolved = false;
+                        break;
+                    }
+                }
+                if (alreadySolved)
+                {
+                    lastLocalDirection = cache.LastLocalDir;
+                    return true;
+                }
+
+                bool samePrePose = true;
+                for (int i = 0; i < n - 1; i++)
+                {
+                    if (!QuatClose(s_IkOrigLocalRot[i], cache.LastPreLocalRots[i]))
+                    {
+                        samePrePose = false;
+                        break;
+                    }
+                }
+                if (samePrePose)
+                {
+                    for (int i = 0; i < n - 1; i++)
+                    {
+                        if (!QuatClose(s_IkOrigLocalRot[i], cache.LastSolvedLocalRots[i]))
+                            bones[i].transform.localRotation = cache.LastSolvedLocalRots[i];
+                    }
+                    lastLocalDirection = cache.LastLocalDir;
+                    return true;
+                }
+            }
+
+            int maxIter = EffectiveIKMaxIterations(solver.maxIterations);
+            float tol = EffectiveIKTolerance(solver.tolerance, 0.01f);
+            float tolSqr = tol * tol;
+            RotationLimit[] limits = cache.Limits;
+
+            Vector3 singularityOffset = maxIter > 1
+                ? ComputeBufferedSingularityOffset(bones, limits, n, chainLength, ikPos, useLimits)
+                : Vector3.zero;
+            bool zeroSingularity = singularityOffset == Vector3.zero;
+
+            for (int iter = 0; iter < maxIter; iter++)
+            {
+                Vector3 curLocalDir = Quaternion.Inverse(s_IkRot[0]) * (s_IkPos[n - 1] - s_IkPos[0]);
+                if (zeroSingularity && iter >= 1 && tol > 0f)
+                {
+                    Vector3 diff = curLocalDir - lastLocalDirection;
+                    if (diff.sqrMagnitude < tolSqr)
+                        break;
+                }
+                lastLocalDirection = curLocalDir;
+
+                Vector3 targetPos = iter == 0 ? (ikPos + singularityOffset) : ikPos;
+
+                for (int j = n - 2; j >= 0; j--)
+                {
+                    Vector3 pivot = s_IkPos[j];
+                    Vector3 toLastBone = s_IkPos[n - 1] - pivot;
+                    Vector3 toTarget = targetPos - pivot;
+                    Quaternion targetRot = Quaternion.FromToRotation(toLastBone, toTarget) * s_IkRot[j];
+
+                    float w = bones[j].weight * ikWeight;
+                    Quaternion prevWorld = s_IkRot[j];
+                    Quaternion newWorld = w >= 1f ? targetRot : Quaternion.Lerp(prevWorld, targetRot, w);
+                    Quaternion localRot = Quaternion.Inverse(s_IkParentRot[j]) * newWorld;
+
+                    if (useLimits && limits[j] != null)
+                    {
+                        bool limitChanged;
+                        Quaternion limited = limits[j].GetLimitedLocalRotation(localRot, out limitChanged);
+                        if (limitChanged)
+                        {
+                            localRot = limited;
+                            newWorld = s_IkParentRot[j] * localRot;
+                        }
+                    }
+
+                    Quaternion deltaQ = newWorld * Quaternion.Inverse(prevWorld);
+                    s_IkRot[j] = newWorld;
+                    s_IkLocalRot[j] = localRot;
+                    s_IkDirty[j] = true;
+
+                    for (int m = j + 1; m < n; m++)
+                    {
+                        s_IkPos[m] = pivot + deltaQ * (s_IkPos[m] - pivot);
+                        s_IkRot[m] = deltaQ * s_IkRot[m];
+                        s_IkParentRot[m] = deltaQ * s_IkParentRot[m];
+                    }
+                }
+            }
+
+            lastLocalDirection = Quaternion.Inverse(s_IkRot[0]) * (s_IkPos[n - 1] - s_IkPos[0]);
+
+            for (int i = 0; i < n - 1; i++)
+            {
+                if (s_IkDirty[i] && !QuatClose(s_IkLocalRot[i], s_IkOrigLocalRot[i]))
+                    bones[i].transform.localRotation = s_IkLocalRot[i];
+                cache.LastPreLocalRots[i] = s_IkOrigLocalRot[i];
+                cache.LastSolvedLocalRots[i] = s_IkLocalRot[i];
+            }
+
+            cache.HasLastSolve = true;
+            cache.LastTargetPos = ikPos;
+            cache.LastWeight = ikWeight;
+            cache.LastRootPos = s_IkPos[0];
+            cache.LastRootParentRot = s_IkParentRot[0];
+            cache.LastLocalDir = lastLocalDirection;
+            cache.LastUseLimits = useLimits;
+            return true;
+        }
+
+        // --- Bullet.Update helpers ---
+
+        public static void UpdateBulletAudioVolume(AudioSource src, ref float lastTimeScale)
+        {
+            if (src == null)
+                return;
+            float ts = Time.timeScale;
+            if (Math.Abs(ts - lastTimeScale) <= 1e-3f)
+                return;
+            lastTimeScale = ts;
+            src.volume = 0.3f + 0.5f * ts;
+        }
+
+        public static void FastRotateBulletMesh(Transform bulletTf, MeshRenderer mr, float angleDeg)
+        {
+            if (mr == null || bulletTf == null || Math.Abs(angleDeg) < 1e-6f)
+                return;
+            Transform meshTf = mr.transform;
+            if (meshTf.parent == bulletTf)
+            {
+                float halfRad = angleDeg * (0.5f * Mathf.Deg2Rad);
+                Quaternion spin = new Quaternion(0f, 0f, Mathf.Sin(halfRad), Mathf.Cos(halfRad));
+                meshTf.localRotation = spin * meshTf.localRotation;
+                return;
+            }
+            meshTf.RotateAround(bulletTf.position, bulletTf.forward, angleDeg);
+        }
+
+        // --- AudioManager.Update zero-alloc null AudioSource compaction ---
+
+        public static void PruneNullAudioSources(List<AudioSource> audios)
+        {
+            if (audios == null)
+                return;
+            int count = audios.Count;
+            if (count == 0)
+                return;
+            int write = 0;
+            for (int i = 0; i < count; i++)
+            {
+                AudioSource src = audios[i];
+                if (src != null)
+                {
+                    if (write != i)
+                        audios[write] = src;
+                    write++;
+                }
+            }
+            if (write < count)
+                audios.RemoveRange(write, count - write);
+        }
+
+        // --- CameraEffectsInterpolator active-running list (avoids ticking 61 idle interpolators/frame) ---
+
+        static readonly List<CameraEffectsInterpolator> s_ActiveCameraInterps =
+            new List<CameraEffectsInterpolator>(8);
+        static readonly HashSet<int> s_ActiveCameraInterpIds = new HashSet<int>();
+
+        public static void OnCameraEffectInterpolatorStateChanged(CameraEffectsInterpolator interp, int state)
+        {
+            if (interp == null)
+                return;
+            if (state == 1)
+            {
+                EnsureSceneUnloadedHook();
+                int id = interp.GetInstanceID();
+                if (s_ActiveCameraInterpIds.Add(id))
+                    s_ActiveCameraInterps.Add(interp);
+            }
+        }
+
+        public static void TickActiveCameraInterpolators()
+        {
+            int count = s_ActiveCameraInterps.Count;
+            if (count == 0)
+                return;
+
+            bool hasDt = false;
+            bool hasUdt = false;
+            float dt = 0f;
+            float udt = 0f;
+            bool needCompact = false;
+
+            for (int i = 0; i < count; i++)
+            {
+                CameraEffectsInterpolator interp = s_ActiveCameraInterps[i];
+                if (interp == null || (int)interp.State != 1)
+                {
+                    needCompact = true;
+                    continue;
+                }
+                float step;
+                if (interp.UnscaledTime)
+                {
+                    if (!hasUdt)
+                    {
+                        udt = Time.unscaledDeltaTime;
+                        hasUdt = true;
+                    }
+                    step = udt;
+                }
+                else
+                {
+                    if (!hasDt)
+                    {
+                        dt = Time.deltaTime;
+                        hasDt = true;
+                    }
+                    step = dt;
+                }
+                interp.InterpolatorUpdate(step);
+                if (interp == null || (int)interp.State != 1)
+                    needCompact = true;
+            }
+
+            if (needCompact)
+            {
+                int total = s_ActiveCameraInterps.Count;
+                int write = 0;
+                for (int i = 0; i < total; i++)
+                {
+                    CameraEffectsInterpolator interp = s_ActiveCameraInterps[i];
+                    if (interp != null && (int)interp.State == 1)
+                    {
+                        if (write != i)
+                            s_ActiveCameraInterps[write] = interp;
+                        write++;
+                    }
+                    else if (interp != null)
+                    {
+                        s_ActiveCameraInterpIds.Remove(interp.GetInstanceID());
+                    }
+                }
+                if (write < total)
+                    s_ActiveCameraInterps.RemoveRange(write, total - write);
+                if (s_ActiveCameraInterps.Count == 0 && s_ActiveCameraInterpIds.Count != 0)
+                    s_ActiveCameraInterpIds.Clear();
+            }
+        }
+
+        static void PruneWave10SceneCaches(Scene unloadedScene, bool hasUnloadedScene)
+        {
+            if (s_IKSolverCache.Count > 0)
+                s_IKSolverCache.Clear();
+            if (s_ActiveCameraInterps.Count > 0)
+            {
+                int count = s_ActiveCameraInterps.Count;
+                int write = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    CameraEffectsInterpolator interp = s_ActiveCameraInterps[i];
+                    if (ShouldDropForScene(interp, unloadedScene, hasUnloadedScene))
+                        continue;
+                    if (write != i)
+                        s_ActiveCameraInterps[write] = interp;
+                    write++;
+                }
+                if (write < count)
+                {
+                    s_ActiveCameraInterps.RemoveRange(write, count - write);
+                    s_ActiveCameraInterpIds.Clear();
+                    for (int i = 0; i < write; i++)
+                        s_ActiveCameraInterpIds.Add(s_ActiveCameraInterps[i].GetInstanceID());
+                }
+            }
         }
     }
 }

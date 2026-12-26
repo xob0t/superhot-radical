@@ -34,6 +34,7 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertEqual(vita["env"]["RADICAL_VITA_GXM_PREWARM_LPDDR_MIB"], "36")
         self.assertEqual(vita["env"]["RADICAL_RENDER_SCALE"], "1.0")
         self.assertEqual(vita["env"]["RADICAL_SKIN_POSE_EPS"], "0.002")
+        self.assertEqual(vita["env"]["RADICAL_OPAQUE_FWDADD_BATCH"], "1")
 
         names = [a["name"] for a in doc["assemblies"]]
         self.assertIn("SHCompat", names)
@@ -712,6 +713,15 @@ class VitaPackAndPassTests(unittest.TestCase):
             "VitaScriptOpt: added null/min-knot guard to SplineTrailRenderer.LateUpdate()",
             "VitaScriptOpt: added null Material guard to TirAlleyFlowControl/<>c::<Start>b__7_13()",
             "VitaScriptOpt: stripped 3 empty no-op physics callbacks",
+            "VitaScriptOpt: wired unified intact enemy SMR combiner (VitaEnemyCombine) across 16 methods",
+            "VitaScriptOpt: wired buffered managed FinalIK solver into IKSolverAim.OnUpdate()",
+            "VitaScriptOpt: wired buffered managed FinalIK solver into IKSolverCCD.OnUpdate()",
+            "VitaScriptOpt: optimized Bullet.Update() (volume dedup, localRotation spin, dirty Reset guard)",
+            "VitaScriptOpt: auto-disabled idle EnemySpawnEffect after spawn completes or is skipped",
+            "VitaScriptOpt: auto-disabled idle MaterialSwitchEffectManager (re-enabled in Start/StopSwitchEffect)",
+            "VitaScriptOpt: eliminated per-frame float boxing in AppHotswitch.Update()",
+            "VitaScriptOpt: replaced AudioManager.Update() RemoveAll with PruneNullAudioSources and dropped redundant gameObject check",
+            "VitaScriptOpt: replaced CameraEffectsManager.Update() 61-interpolator scan with active-running TickActiveCameraInterpolators()",
         ):
             self.assertIn(line, acs_log)
         self.assertIn("ReflectionPreserve: Assembly-CSharp: preserved", acs_log)
