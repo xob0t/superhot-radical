@@ -10,10 +10,9 @@
 // - Coincident spatial vertices (split by normals/UVs) are welded topologically
 //   for QEM edge collapse while each surviving triangle remaps to the best
 //   attribute-compatible original vertex index at the target spatial position.
-// - Preserves open geometric borders, baked lightmap UV1 charts/seams, sharp
-//   normal creases, and (on non-fragmented meshes) UV0 texture charts/seams.
-// - Strict link condition and triangle-flip guards guarantee clean manifold
-//   output with zero degenerate or inverted triangles.
+// - Protects open borders during edge collapse. Checks for damage from tiny
+//   UV1 islands and retries with strict UV1 and normal constraints. On dense
+//   backed relief, the retry can omit shallow sides unless borders are locked.
 // - Fully deterministic: no unordered_map iteration or floating-point races;
 //   priority-queue ties break by (from_sp, to_sp).
 
@@ -42,6 +41,7 @@ constexpr uint32_t kFlagHasNormal = 1u << 0;
 constexpr uint32_t kFlagHasUV0 = 1u << 1;
 constexpr uint32_t kFlagHasUV1 = 1u << 2;
 constexpr uint32_t kFlagLockBorder = 1u << 3;
+constexpr uint32_t kFlagWorldSpace = 1u << 4;
 
 struct Vec3 {
     double x = 0.0, y = 0.0, z = 0.0;
@@ -182,7 +182,147 @@ struct SubmeshOutput {
     float max_err_used = 0.0f;
 };
 
-SubmeshOutput decimate_submesh(const SubmeshInput& in) {
+// A small, shallow open shell over a solid panel can be represented by its
+// front faces. The area vector cancels for closed shells and points away
+// from the opening for raised details. All distances below are Unity metres.
+using Face = std::array<uint32_t, 3>;
+
+static void simplify_relief(const std::vector<Face>& source, std::vector<Tri>& triangles,
+                            const std::vector<Vec3>& points, double scale, uint32_t target) {
+    struct Shell {
+        Vec3 area_vector;
+        double area = 0;
+        std::vector<Tri*> faces;
+    };
+    DisjointSet components(points.size());
+    for (const Face& f : source) {
+        components.unite(f[0], f[1]);
+        components.unite(f[1], f[2]);
+    }
+    std::vector<uint32_t> slot(points.size(), UINT32_MAX);
+    std::vector<Shell> shells;
+    double source_area = 0;
+    for (const Face& f : source) {
+        uint32_t& id = slot[components.find(f[0])];
+        if (id == UINT32_MAX) {
+            id = static_cast<uint32_t>(shells.size());
+            shells.emplace_back();
+        }
+        Shell& s = shells[id];
+        Vec3 p = points[f[0]];
+        Vec3 a = cross(points[f[1]] - p, points[f[2]] - p) * (0.5 * scale * scale);
+        s.area_vector = s.area_vector + a;
+        double area = length(a);
+        s.area += area;
+        source_area += area;
+    }
+    auto area_of = [&](const Tri& t) {
+        Vec3 p = points[t.sp[0]];
+        return 0.5 * scale * scale *
+               length(cross(points[t.sp[1]] - p, points[t.sp[2]] - p));
+    };
+    double remaining_area = 0;
+    size_t remaining_faces = 0;
+    std::vector<const Tri*> panels;
+    for (Tri& t : triangles) {
+        if (!t.alive) continue;
+        Shell& s = shells[slot[components.find(t.sp[0])]];
+        remaining_area += area_of(t);
+        ++remaining_faces;
+        if (s.area > 0.25) panels.push_back(&t);
+        if (s.area <= 0.02) s.faces.push_back(&t);
+    }
+    if (panels.empty() || remaining_faces <= target) return;
+    // Bound work even on meshes with many unrelated shells. Keeping all
+    // the detail is safe when the search would be too expensive.
+    if (panels.size() > 4000000 / shells.size()) return;
+    unsigned details = 0;
+    std::vector<Tri*> sides;
+    for (const Shell& s : shells) {
+        if (s.faces.size() <= 2) continue;
+        double projected = length(s.area_vector);
+        if (projected <= 0 || projected < 0.25 * s.area) continue;
+        Vec3 axis = s.area_vector * (1 / projected);
+        Vec3 lo{1, 1, 1}, hi{};
+        double back = 2, front = -2;
+        unsigned keep = 0;
+        for (const Tri* t : s.faces) {
+            if (dot(t->normal, axis) > 0.25) ++keep;
+            for (uint32_t i : t->sp) {
+                const Vec3& p = points[i];
+                lo = {std::min(lo.x, p.x), std::min(lo.y, p.y), std::min(lo.z, p.z)};
+                hi = {std::max(hi.x, p.x), std::max(hi.y, p.y), std::max(hi.z, p.z)};
+                front = std::max(front, dot(p, axis));
+                back = std::min(back, dot(p, axis));
+            }
+        }
+        if (keep < 2 || keep == s.faces.size() || (front - back) * scale > 0.05) continue;
+        // Test the surviving geometry, not an original panel that QEM removed.
+        Vec3 center = (lo + hi) * 0.5;
+        Vec3 start = center + axis * (front - dot(center, axis));
+        bool backed = false;
+        for (const Tri* t : panels) {
+            if (dot(t->normal, axis) < 0.7) continue;
+            Vec3 p = points[t->sp[0]];
+            Vec3 e1 = points[t->sp[1]] - p, e2 = points[t->sp[2]] - p;
+            Vec3 h = cross(e2, axis);
+            double det = dot(e1, h);
+            if (det <= 1e-14) continue;
+            Vec3 d = start - p;
+            double u = dot(d, h);
+            double eps = 1e-9 * det;
+            if (u < -eps || u > det + eps) continue;
+            Vec3 q = cross(d, e1);
+            double v = -dot(q, axis);
+            if (v < -eps || u + v > det + eps) continue;
+            double depth = scale * dot(q, e2) / det;
+            if (depth >= 0 && depth <= 0.05 && depth <= (front - back) * scale + 0.01) {
+                backed = true;
+                break;
+            }
+        }
+        if (backed) {
+            ++details;
+            for (Tri* t : s.faces)
+                if (dot(t->normal, axis) <= 0.25) sides.push_back(t);
+        }
+    }
+    // Only dense repeated detailing justifies losing side shading at grazing
+    // angles. Leave individual handles, ladder rungs and small groups intact.
+    if (details < 16 || remaining_faces - sides.size() < target) return;
+    for (Tri* t : sides) remaining_area -= area_of(*t);
+    if (remaining_area < 0.80 * source_area) return;
+    for (Tri* t : sides) t->alive = false;
+}
+
+// Count faces whose geometric normal disagrees with at least one authored
+// corner. Compare rates to the source so deliberate smooth shading is allowed.
+struct NormalDamage {
+    uint32_t faces = 0, oblique = 0, backwards = 0;
+
+    void add(const Tri& tr, const std::vector<Vec3>& normals) {
+        double alignment = 1.0;
+        for (auto v : tr.v) alignment = std::min(alignment, dot(tr.normal, normals[v]));
+        ++faces;
+        if (alignment < 0.7) ++oblique;
+        if (alignment < -0.2) ++backwards;
+    }
+
+    bool severe_since(const NormalDamage& source) const {
+        if (!faces || !source.faces) return false;
+        // An additional quarter of the faces off by >45 degrees, including
+        // at least one in twenty facing away, indicates systematic damage.
+        const uint64_t denom = uint64_t(faces) * source.faces;
+        auto increased = [&](uint64_t now, uint64_t before, unsigned divisor) {
+            uint64_t a = now * source.faces, b = before * faces;
+            return a > b && a - b >= denom / divisor + (denom % divisor != 0);
+        };
+        return increased(oblique, source.oblique, 4) && increased(backwards, source.backwards, 20);
+    }
+};
+
+SubmeshOutput decimate_submesh(const SubmeshInput& in, bool protect_faces, bool& retry) {
+    retry = false;
     SubmeshOutput out;
     const uint32_t nv = in.num_verts;
     const uint32_t nt = in.num_tris;
@@ -329,6 +469,16 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
         return out;
     }
 
+    std::vector<Face> source;
+    if (protect_faces && (in.flags & kFlagWorldSpace) && !lock_border) {
+        source.reserve(tris.size());
+        for (const Tri& t : tris) source.push_back({t.sp[0], t.sp[1], t.sp[2]});
+    }
+    NormalDamage source_damage;
+    if (has_uv1 && has_nrm && !protect_faces) {
+        for (const Tri& tr : tris) source_damage.add(tr, vnrm);
+    }
+
     // 4. Compute connected UV1 lightmap charts (and optionally UV0 charts).
     double uv1_span = 0.0;
     std::vector<uint32_t> uv1_chart(nv, 0);
@@ -386,8 +536,8 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
             }
         }
     }
-    // Small props packed inside a tiny lightmap patch (<= 6% of atlas) can safely bridge
-    // adjacent micro-charts within the patch without cross-atlas lightmap bleeding.
+    // The budget pass permits local shortcuts in a small atlas patch. The
+    // protected pass always respects chart boundaries.
     const bool compact_uv1 = has_uv1 && (uv1_span <= 0.06);
 
     // 5. Build spatial edge list for border/non-manifold/crease/seam analysis.
@@ -550,7 +700,7 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
                     compact_uv1 ||
                     is_micro_uv1_chart[uv1_chart[e0.va]] || is_micro_uv1_chart[uv1_chart[e1.va]] ||
                     is_micro_uv1_chart[uv1_chart[e0.vb]] || is_micro_uv1_chart[uv1_chart[e1.vb]];
-                add_edge_wall(Q_wall, wall_weight, sa, sb, wall_fn, micro_edge ? 0.5 : 4.0);
+                add_edge_wall(Q_wall, wall_weight, sa, sb, wall_fn, micro_edge && !protect_faces ? 0.5 : 4.0);
             }
             if (dot(fn0, fn1) < 0.707) {
                 add_edge_wall(Q_wall, wall_weight, sa, sb, wall_fn, 2.0);
@@ -568,7 +718,8 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
     std::vector<uint32_t> sp_gen(num_sp, 0);
 
     // Scratch buffers reused across evaluations to avoid heap churn.
-    std::vector<uint32_t> nb_a, nb_b, opp;
+    std::vector<uint32_t> neighbor_stamp(num_sp, 0);
+    uint32_t stamp = 0;
     std::vector<std::pair<uint32_t, uint32_t>> remap_plan;  // (tri_idx, new_vi_at_b)
 
     const double max_err_sq = static_cast<double>(in.max_error) * static_cast<double>(in.max_error);
@@ -597,6 +748,7 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
                 const bool same_chart = (uv1_chart[vi_b] == uv1_chart[vi_a]);
                 const bool micro_a = is_micro_uv1_chart[uv1_chart[vi_a]] != 0;
                 if (!same_chart) {
+                    if (protect_faces) continue;
                     if (!compact_uv1) {
                         if (!micro_a || geom_err_sq > micro_err_limit_sq) continue;
                     }
@@ -667,63 +819,39 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
             wall_pen = 0.5 * (werr / ww);
         }
 
-        // Collect 1-ring of a and opposite vertices of edge (a, b).
-        nb_a.clear();
-        opp.clear();
+        // The only legal shared neighbors are the opposite corners of the
+        // edge's incident faces. Stamp a's ring, exempt those corners, then
+        // probe it directly from b. No sorting or clearing per candidate.
+        if (++stamp == 0) {
+            std::fill(neighbor_stamp.begin(), neighbor_stamp.end(), 0);
+            ++stamp;
+        }
+        uint32_t opposite[2];
+        unsigned count = 0;
         for (uint32_t ti : sp_tris[a]) {
             const Tri& tr = tris[ti];
             if (!tr.alive) continue;
             bool has_b = false;
             uint32_t third = UINT32_MAX;
-            for (int k = 0; k < 3; ++k) {
-                uint32_t s = tr.sp[k];
-                if (s == b) {
-                    has_b = true;
-                } else if (s != a) {
-                    nb_a.push_back(s);
+            for (uint32_t s : tr.sp) {
+                if (s == b) has_b = true;
+                else if (s != a) {
+                    neighbor_stamp[s] = stamp;
                     third = s;
                 }
             }
             if (has_b && third != UINT32_MAX) {
-                opp.push_back(third);
+                if (count == 2) return false;
+                opposite[count++] = third;
             }
         }
-        if (opp.empty() || opp.size() > 2) return false;
-
-        // Link condition: N(a) intersect N(b) must be subset of opp.
-        nb_b.clear();
+        if (!count) return false;
+        for (unsigned i = 0; i < count; ++i) neighbor_stamp[opposite[i]] = 0;
         for (uint32_t ti : sp_tris[b]) {
             const Tri& tr = tris[ti];
             if (!tr.alive) continue;
-            for (int k = 0; k < 3; ++k) {
-                uint32_t s = tr.sp[k];
-                if (s != b) nb_b.push_back(s);
-            }
-        }
-        std::sort(nb_a.begin(), nb_a.end());
-        nb_a.erase(std::unique(nb_a.begin(), nb_a.end()), nb_a.end());
-        std::sort(nb_b.begin(), nb_b.end());
-        nb_b.erase(std::unique(nb_b.begin(), nb_b.end()), nb_b.end());
-
-        size_t ia = 0, ib = 0;
-        while (ia < nb_a.size() && ib < nb_b.size()) {
-            if (nb_a[ia] < nb_b[ib]) {
-                ++ia;
-            } else if (nb_b[ib] < nb_a[ia]) {
-                ++ib;
-            } else {
-                uint32_t common = nb_a[ia];
-                bool in_opp = false;
-                for (uint32_t o : opp) {
-                    if (o == common) {
-                        in_opp = true;
-                        break;
-                    }
-                }
-                if (!in_opp) return false;
-                ++ia;
-                ++ib;
-            }
+            for (uint32_t s : tr.sp)
+                if (neighbor_stamp[s] == stamp) return false;
         }
 
         // Check triangle flips & attribute remapping for all surviving triangles incident to a.
@@ -772,6 +900,11 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
             double pen = 0.0;
             uint32_t best_vb = find_best_vert_at_b(tr.v[ka], a, b, tri_uv1_len_sq, tri_uv0_len_sq, geom_err_sq, pen);
             if (best_vb == UINT32_MAX) return false;
+            // Small sequential rotations can turn a shelf into a diagonal
+            // even if each step passed the incremental flip test.
+            if (protect_faces && has_nrm && (dot(new_n, vnrm[best_vb]) < 0.7 ||
+                                  dot(new_n, vnrm[tr.v[k1]]) < 0.7 ||
+                                  dot(new_n, vnrm[tr.v[k2]]) < 0.7)) return false;
             if (best_vb == tr.v[k1] || best_vb == tr.v[k2]) return false;
             max_attr_pen = std::max(max_attr_pen, pen);
             if (fill_plan) remap_plan.push_back({ti, best_vb});
@@ -890,15 +1023,27 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in) {
         }
     }
 
+    if (!source.empty()) simplify_relief(source, tris, sp_pos, diag, in.target_tris);
+
     // 10. Emit surviving triangles in deterministic order.
+    NormalDamage damage;
+    uint32_t mixed = 0;
     out.indices.reserve(active_tris * 3);
     for (const Tri& tr : tris) {
         if (!tr.alive) continue;
         if (tr.v[0] == tr.v[1] || tr.v[1] == tr.v[2] || tr.v[2] == tr.v[0]) continue;
+        if (has_uv1 && has_nrm && !protect_faces) {
+            damage.add(tr, vnrm);
+            if (uv1_chart[tr.v[0]] != uv1_chart[tr.v[1]] ||
+                uv1_chart[tr.v[1]] != uv1_chart[tr.v[2]]) ++mixed;
+        }
         out.indices.push_back(tr.v[0]);
         out.indices.push_back(tr.v[1]);
         out.indices.push_back(tr.v[2]);
     }
+    // Only pay for another pass when remapping crosses many chart
+    // boundaries as well. Smooth curved props do not need this repair.
+    retry = 10ULL * mixed >= damage.faces && damage.severe_since(source_damage);
     out.max_err_used = static_cast<float>(std::sqrt(max_geom_err_sq_used));
     return out;
 }
@@ -971,7 +1116,14 @@ int main(int argc, char** argv) {
         in.tris.resize(static_cast<size_t>(in.num_tris) * 3);
         if (!read_exact(in_file, in.tris.data(), in.tris.size() * sizeof(uint32_t))) { exit_code = 2; break; }
 
-        SubmeshOutput out = decimate_submesh(in);
+        bool retry = false;
+        SubmeshOutput out = decimate_submesh(in, false, retry);
+        // Re-run from the untouched source, keeping even tiny UV islands
+        // separate. Release the first pass's scratch buffers before retrying.
+        if (retry) {
+            out = {};
+            out = decimate_submesh(in, true, retry);
+        }
         uint32_t out_hdr[2] = {kMagic, static_cast<uint32_t>(out.indices.size() / 3)};
         if (!write_exact(out_file, out_hdr, sizeof(out_hdr)) ||
             !write_exact(out_file, &out.max_err_used, sizeof(float)) ||
