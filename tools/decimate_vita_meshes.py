@@ -57,7 +57,10 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(HERE))
-import port  # noqa: E402
+try:
+    import port  # noqa: E402
+except ImportError:  # Pyodide browser runtime only uses library helpers, never CLI main()
+    port = None
 
 ALIGN_FLAG = 0x4000
 DECIMATION_VERSION = 2
@@ -894,16 +897,22 @@ def ensure_qem_helper(cache_dir: Path | None = None) -> Path:
 
 
 class QemWorker:
-    """Persistent subprocess wrapper around qem_decimate for fast deterministic batching."""
+    """Persistent subprocess (or callback/WASI) wrapper around qem_decimate for deterministic batching."""
 
-    def __init__(self, exe: Path):
-        self.exe = Path(exe)
-        self._proc = subprocess.Popen(
-            [str(self.exe)],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
+    def __init__(self, exe: Path | None = None, *, runner=None):
+        self.exe = Path(exe) if exe is not None else None
+        self._runner = runner
+        if runner is not None:
+            self._proc = None
+        else:
+            if self.exe is None:
+                raise ValueError("QemWorker requires exe or runner")
+            self._proc = subprocess.Popen(
+                [str(self.exe)],
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
 
     def decimate(self, pos, indices, target_tris: int, *,
                  nrm=None, uv0=None, uv1=None,
@@ -939,8 +948,22 @@ class QemWorker:
         if uv1 is not None:
             chunks.append(np.ascontiguousarray(uv1[used], dtype="<f4").tobytes())
         chunks.append(np.ascontiguousarray(compact, dtype="<u4").tobytes())
+        payload = b"".join(chunks)
 
-        self._proc.stdin.write(b"".join(chunks))
+        if self._runner is not None:
+            resp = bytes(self._runner(payload))
+            if len(resp) < 12:
+                raise RuntimeError(f"qem_decimate callback returned truncated header ({len(resp)} bytes)")
+            magic, out_tris, err_used = struct.unpack_from("<IIf", resp, 0)
+            if magic != QEM_MAGIC:
+                raise RuntimeError(f"qem_decimate bad output magic 0x{magic:x}")
+            raw_out = resp[12:12 + out_tris * 12]
+            if len(raw_out) != out_tris * 12:
+                raise RuntimeError(f"qem_decimate truncated output indices ({len(raw_out)} != {out_tris * 12})")
+            compact_out = np.frombuffer(raw_out, dtype="<u4")
+            return used[compact_out], float(err_used)
+
+        self._proc.stdin.write(payload)
         self._proc.stdin.flush()
 
         ohdr = self._proc.stdout.read(12)
@@ -970,6 +993,230 @@ class QemWorker:
 
     def __exit__(self, exc_type, exc, tb):
         self.close()
+
+
+def compute_mesh_sparse_edits(src_assets: Path, mesh_patches: dict[int, dict[int, bytes]]) -> dict[int, bytes]:
+    """Compute exact `{abs_offset: new_bytes}` sparse edits for decimated Mesh submeshes.
+
+    Reads only each target Mesh object's bytes from `src_assets` (never buffering `resources.assets`).
+    """
+    import UnityPy
+
+    if not mesh_patches:
+        return {}
+    env = UnityPy.load(str(src_assets))
+    if env.file.header.endian != "<":
+        raise ValueError(f"{src_assets}: expected little-endian serialized file, got {env.file.header.endian!r}")
+
+    edits: dict[int, bytes] = {}
+    found_pids = set()
+    with open(src_assets, "rb") as fh:
+        for obj in env.file.objects.values():
+            if obj.path_id not in mesh_patches:
+                continue
+            if obj.type.name != "Mesh":
+                raise ValueError(f"{src_assets} pid={obj.path_id}: expected Mesh, got {obj.type.name}")
+            parsed = obj.parse_as_dict()
+            fh.seek(obj.byte_start)
+            blob = fh.read(obj.byte_size)
+            node = _typetree_node_for(obj)
+            fields = find_mesh_patch_fields(blob, parsed, node)
+
+            idx_fmt = fields["index_format"]
+            if idx_fmt not in (0, 1):
+                raise ValueError(f"{src_assets} pid={obj.path_id}: unsupported m_IndexFormat {idx_fmt}")
+            elem_size = 2 if idx_fmt == 0 else 4
+            ib_abs = obj.byte_start + fields["index_buf_pos"]
+            ib_len = fields["index_buf_len"]
+            sub_map = mesh_patches[obj.path_id]
+
+            for si, sm in enumerate(fields["submeshes"]):
+                if si not in sub_map:
+                    continue
+                first_byte = int(sm["firstByte"])
+                orig_icount = int(sm["indexCount"])
+                orig_bytes = orig_icount * elem_size
+                if first_byte + orig_bytes > ib_len:
+                    raise ValueError(f"{src_assets} pid={obj.path_id} sm={si}: slice exceeds m_IndexBuffer")
+                if int(sm["topology"]) != 0:
+                    raise ValueError(f"{src_assets} pid={obj.path_id} sm={si}: non-triangle topology {sm['topology']}")
+                new_idx_bytes = sub_map[si]
+                if len(new_idx_bytes) == 0 or len(new_idx_bytes) % (3 * elem_size) != 0:
+                    raise ValueError(f"{src_assets} pid={obj.path_id} sm={si}: invalid patched index byte length {len(new_idx_bytes)}")
+                if len(new_idx_bytes) > orig_bytes:
+                    raise ValueError(f"{src_assets} pid={obj.path_id} sm={si}: patched bytes {len(new_idx_bytes)} > original {orig_bytes}")
+                new_icount = len(new_idx_bytes) // elem_size
+                ic_abs = obj.byte_start + int(sm["indexCount_pos"])
+                edits[ic_abs] = struct.pack("<I", new_icount)
+                sl_start = ib_abs + first_byte
+                padded = new_idx_bytes + (b"\x00" * (orig_bytes - len(new_idx_bytes)))
+                edits[sl_start] = padded
+            found_pids.add(obj.path_id)
+
+    missing = sorted(set(mesh_patches) - found_pids)
+    if missing:
+        raise ValueError(f"{src_assets}: planned Mesh path_ids not found: {missing}")
+    return edits
+
+
+def plan_decimation_sparse(
+    data_dir: Path,
+    *,
+    qem_runner=None,
+    qem_exe: Path | None = None,
+    cache_dir: Path | None = None,
+    min_tris: int = DEFAULT_MIN_TRIS,
+    target_tris: int = DEFAULT_TARGET_TRIS,
+    target_cap: int = DEFAULT_TARGET_CAP,
+    min_ratio: float = DEFAULT_MIN_RATIO,
+    max_error: float = DEFAULT_MAX_ERROR,
+    lock_border: bool = False,
+    min_area_ratio: float = MIN_AREA_RATIO,
+    max_area_ratio: float = MAX_AREA_RATIO,
+    max_edge_ratio: float = MAX_EDGE_RATIO,
+    max_edge_diag_ratio: float = MAX_EDGE_DIAG_RATIO,
+    max_chord_edge_ratio: float = MAX_CHORD_EDGE_RATIO,
+    max_chord_area_ratio: float = MAX_CHORD_AREA_RATIO,
+    max_chord_diag_ratio: float = MAX_CHORD_DIAG_RATIO,
+    only_files: set[str] | None = None,
+    on_file=None,
+) -> tuple[dict[str, dict[int, bytes]], dict]:
+    """Computes sparse `{abs_offset: new_bytes}` mesh decimation edits per file in O(file) RAM.
+
+    Accepts either `qem_runner(req_bytes) -> resp_bytes` (for browser WASI `qem_decimate.wasm`)
+    or a native `qem_exe` binary.
+    """
+    import numpy as np
+    import UnityPy
+
+    if min_tris < 4 or target_tris < 4 or target_tris >= min_tris:
+        raise ValueError(f"invalid thresholds: min_tris={min_tris}, target_tris={target_tris}")
+    if not (0.0 <= min_ratio < 1.0):
+        raise ValueError(f"invalid min_ratio={min_ratio}")
+    if max_error <= 0.0:
+        raise ValueError(f"invalid max_error={max_error}")
+
+    if qem_runner is None and qem_exe is None:
+        qem_exe = ensure_qem_helper(cache_dir=cache_dir)
+
+    (
+        collider_meshes,
+        skinned_meshes,
+        particle_meshes,
+        static_readable_meshes,
+        non_lightmapped_meshes,
+        excluded_submeshes,
+    ) = scan_mesh_references(data_dir)
+
+    edits_by_file: dict[str, dict[int, bytes]] = {}
+    total_meshes = 0
+    total_submeshes = 0
+    total_tris_before = 0
+    total_tris_after = 0
+    only_keys = {f.lower() for f in only_files} if only_files is not None else None
+    ser_files = iter_serialized_files(data_dir)
+
+    with QemWorker(qem_exe, runner=qem_runner) as worker:
+        for idx_f, src_orig in enumerate(ser_files):
+            if only_keys is not None and src_orig.name.lower() not in only_keys:
+                continue
+            if on_file is not None:
+                on_file(idx_f, len(ser_files), src_orig.name)
+            try:
+                env = UnityPy.load(str(src_orig))
+            except Exception:  # noqa: BLE001
+                continue
+            af = getattr(env, "file", None)
+            if af is None or not hasattr(af, "objects"):
+                continue
+
+            fname = src_orig.name
+            fkey = fname.lower()
+            mesh_patches: dict[int, dict[int, bytes]] = {}
+            for pid in sorted(af.objects):
+                obj = af.objects[pid]
+                if obj.type.name != "Mesh":
+                    continue
+                d = obj.parse_as_dict()
+                sms = d.get("m_SubMeshes") or []
+                dense_sms = [
+                    (si, sm) for si, sm in enumerate(sms)
+                    if int(sm["topology"]) == 0 and int(sm["indexCount"]) // 3 >= min_tris
+                ]
+                if not dense_sms:
+                    continue
+                if (fkey, int(pid), None) in excluded_submeshes:
+                    continue
+                ok, _reason = is_mesh_eligible(
+                    fname, pid, d, collider_meshes, skinned_meshes,
+                    static_readable_meshes=static_readable_meshes,
+                    particle_meshes=particle_meshes,
+                )
+                if not ok:
+                    continue
+                idx_fmt = int(d.get("m_IndexFormat", 0))
+                if idx_fmt not in (0, 1):
+                    continue
+                elem_size = 2 if idx_fmt == 0 else 4
+                idx_dtype = "<u2" if idx_fmt == 0 else "<u4"
+
+                _vcount, pos, nrm, uv0, uv1 = decode_vertex_attributes(data_dir, d)
+                if (fkey, int(pid)) in non_lightmapped_meshes:
+                    uv1 = None
+                ib = bytes(d.get("m_IndexBuffer") or b"")
+
+                sub_patches: dict[int, bytes] = {}
+                for si, sm in dense_sms:
+                    if is_submesh_excluded(fname, pid, si, excluded_submeshes):
+                        continue
+                    first_byte = int(sm["firstByte"])
+                    icount = int(sm["indexCount"])
+                    base_v = int(sm.get("baseVertex", 0))
+                    orig_tris = icount // 3
+                    raw_idx = np.frombuffer(ib[first_byte:first_byte + icount * elem_size], dtype=idx_dtype)
+                    eff_idx = raw_idx.astype(np.uint32) + np.uint32(base_v)
+                    tgt = compute_target_tris(orig_tris, target_tris, min_ratio, target_cap)
+                    new_eff, _err_used = worker.decimate(
+                        pos, eff_idx, tgt,
+                        nrm=nrm, uv0=uv0, uv1=uv1,
+                        max_error=max_error,
+                        lock_border=lock_border,
+                    )
+                    new_tris = len(new_eff) // 3
+                    if new_tris == 0 or new_tris >= orig_tris:
+                        continue
+                    q_ok, _q_reason, _ = check_decimation_quality(
+                        pos, eff_idx, new_eff,
+                        min_area_ratio=min_area_ratio,
+                        max_area_ratio=max_area_ratio,
+                        max_edge_ratio=max_edge_ratio,
+                        max_edge_diag_ratio=max_edge_diag_ratio,
+                        max_chord_edge_ratio=max_chord_edge_ratio,
+                        max_chord_area_ratio=max_chord_area_ratio,
+                        max_chord_diag_ratio=max_chord_diag_ratio,
+                    )
+                    if not q_ok:
+                        continue
+                    new_raw = new_eff.astype(np.int64) - base_v
+                    if new_raw.min() < 0 or (idx_fmt == 0 and new_raw.max() > 65535):
+                        raise ValueError(f"{fname} pid={pid} sm={si}: remapped index out of index-format range")
+                    sub_patches[si] = np.ascontiguousarray(new_raw, dtype=idx_dtype).tobytes()
+                    total_tris_before += orig_tris
+                    total_tris_after += new_tris
+                    total_submeshes += 1
+                if sub_patches:
+                    mesh_patches[pid] = sub_patches
+                    total_meshes += 1
+            if mesh_patches:
+                edits_by_file[fname] = compute_mesh_sparse_edits(src_orig, mesh_patches)
+
+    return edits_by_file, {
+        "files": len(edits_by_file),
+        "meshes": total_meshes,
+        "submeshes": total_submeshes,
+        "tris_before": total_tris_before,
+        "tris_after": total_tris_after,
+    }
 
 
 def patch_assets_meshes(src_assets: Path, mesh_patches: dict[int, dict[int, bytes]],

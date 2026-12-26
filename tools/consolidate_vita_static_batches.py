@@ -63,7 +63,10 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(HERE))
-import port  # noqa: E402
+try:
+    import port  # noqa: E402
+except ImportError:  # Pyodide browser runtime only uses library helpers, never CLI main()
+    port = None
 
 ALIGN_FLAG = 0x4000
 CONSOLIDATION_VERSION = 5

@@ -44,7 +44,10 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parent
 sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(HERE))
-import port  # noqa: E402
+try:
+    import port  # noqa: E402
+except ImportError:  # Pyodide browser runtime only uses library helpers, never CLI main()
+    port = None
 import stream_audio  # noqa: E402
 
 ALIGN_FLAG = 0x4000
@@ -308,6 +311,52 @@ def write_compacted_stream(src_stream: Path, dst_stream: Path, ranges: list[tupl
             fout.write(chunk)
             pos += size
     return digests
+
+
+def compute_cubemap_sparse_edits(src_assets: Path, cubemaps: list[dict]) -> dict[int, bytes]:
+    """Compute exact `{abs_offset: new_offset_bytes}` sparse edits for `Cubemap.m_StreamData.offset`.
+
+    Reads only each target Cubemap object's bytes from `src_assets` (never buffering `resources.assets`).
+    """
+    import UnityPy
+
+    wanted = {int(c["path_id"]): c for c in cubemaps}
+    if not wanted:
+        return {}
+    env = UnityPy.load(str(src_assets))
+    if env.file.header.endian != "<":
+        raise ValueError(f"{src_assets}: expected little-endian serialized file, got {env.file.header.endian!r}")
+
+    edits: dict[int, bytes] = {}
+    found_ids = set()
+    with open(src_assets, "rb") as fh:
+        for obj in env.file.objects.values():
+            if obj.path_id not in wanted:
+                continue
+            if obj.type.name != "Cubemap":
+                raise ValueError(f"{src_assets} pid={obj.path_id}: expected Cubemap, got {obj.type.name}")
+            c = wanted[obj.path_id]
+            d = obj.parse_as_dict()
+            sd = d.get("m_StreamData")
+            if not isinstance(sd, dict):
+                raise ValueError(f"{src_assets} pid={obj.path_id}: Cubemap missing m_StreamData")
+            if int(sd["offset"]) != c["old_offset"] or int(sd["size"]) != c["size"] or sd["path"] != c["path"]:
+                raise ValueError(f"{src_assets} pid={obj.path_id}: m_StreamData {sd} != planned {c}")
+            fh.seek(obj.byte_start)
+            blob = fh.read(obj.byte_size)
+            node = _typetree_node_for(obj)
+            rel_pos, field_size = find_cubemap_stream_offset_field(blob, sd, node)
+            abs_pos = obj.byte_start + rel_pos
+            fmt = "<Q" if field_size == 8 else "<I"
+            if field_size == 4 and c["new_offset"] >= (1 << 32):
+                raise ValueError(f"{src_assets} pid={obj.path_id}: new offset {c['new_offset']} exceeds uint32")
+            edits[abs_pos] = struct.pack(fmt, c["new_offset"])
+            found_ids.add(obj.path_id)
+
+    missing = sorted(set(wanted) - found_ids)
+    if missing:
+        raise ValueError(f"{src_assets}: planned Cubemap path_ids not found: {missing}")
+    return edits
 
 
 def patch_assets_cubemaps(src_assets: Path, cubemaps: list[dict], *, orig_assets: Path | None = None,

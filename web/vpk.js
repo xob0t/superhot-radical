@@ -1,114 +1,254 @@
-// SUPERHOT browser builder: VPK manifest validation, sparse in-place Blob patching, and entry streaming.
-// Adapted from xob0t/mrb-radical's web/vpk.js and xob0t/rubinite-radical's web/vpk.js (MIT, (c) 2026 xob0t).
-// Nothing here touches the DOM.
+// SUPERHOT browser builder: format-3 open-source base validation, sparse in-place Blob patching, and VPK streaming.
+// Zero encrypted assets and zero hosted game binaries. Nothing here touches the DOM.
 'use strict';
 
-// Base files exported by Radical's tools/web-builder/export_base.py that go into the VPK as-is.
-// LiveArea (including template.xml) and TROPHY.TRP are generated in-browser; cg/, typetrees/,
-// cg-jobs.bin, and optional shader-cache* are discovered from base-manifest.json.
 const BASE_FIXED = [
-  ['eboot.bin', 'eboot.bin'],
   ['sce_sys/param.sfo', 'param.sfo'],
   ['radical-game.txt', 'radical-game.txt'],
 ];
 
-// Game-derived base files that must always be present and served encrypted.
-const REQUIRED_ENCRYPTED_BASE = [
-  'eboot.bin',
-  'plan.json',
-  'asset-patches.bin',
-];
+const SHA256_RE = /^[0-9a-f]{64}$/;
+const SAFE_PATH_RE = /^[A-Za-z0-9_.-]+(\/[A-Za-z0-9_.-]+)*$/;
+const FLAT_CG_RE = /^cg\/[A-Za-z0-9_.-]+\.cg$/;
+const FLAT_FW_RE = /^aot\/sh-aot-wasm\/_framework\/[A-Za-z0-9_.-]+\.(?:js|wasm)$/;
+const ALLOWED_STORE_PATHS = new Set([
+  'store/capsule.jpg',
+  'store/hero.jpg',
+  'store/logo_2x.png',
+]);
+const CG_KEYWORD_RE = /^[A-Za-z0-9_]{1,128}$/;
+const CG_MAX_MANIFEST_BYTES = 1 << 20;
+const CG_MAX_SOURCE_BYTES = 256 << 10;
+const CG_MAX_PROGRAMS = 4096;
+const CG_BLEND_FACTORS = new Set([
+  'Zero', 'One', 'DstColor', 'SrcColor', 'OneMinusDstColor', 'SrcAlpha', 'OneMinusSrcColor',
+  'DstAlpha', 'OneMinusDstAlpha', 'SrcAlphaSaturate', 'OneMinusSrcAlpha',
+]);
+const CG_BLEND_OPS = new Set(['Add', 'Subtract', 'ReverseSubtract', 'Min', 'Max']);
 
-const REQUIRED_ENCRYPTED_BASE_LOWER = new Set(REQUIRED_ENCRYPTED_BASE.map((p) => p.toLowerCase()));
+const REQUIRED_BASE_PATHS = new Set([
+  'param.sfo',
+  'radical-game.txt',
+  'version.txt',
+  'game-pack.json',
+  'livearea.json',
+  'trophies.json',
+  'trophy_icons.zip',
+  'builtin-cg.json',
+  'cg/cg-programs.txt',
+  'typetrees/2020.3.24f1.bin',
+  'typetrees/2020.3.22f1.bin',
+  'aot/sources.tar.gz',
+  'aot/bcl-win-11.tar.gz',
+  'aot/headers.tar.gz',
+  'aot/sdk.tar.gz',
+  'aot/llvm.wasm.gz',
+  'aot/vita-elf-create.wasm',
+  'aot/qem_decimate.wasm',
+  ...ALLOWED_STORE_PATHS,
+]);
+
+const FORBIDDEN_BASENAMES = new Set([
+  'eboot.bin',
+  'eboot.bin.enc',
+  'plan.json',
+  'plan.json.enc',
+  'asset-patches.bin',
+  'asset-patches.bin.enc',
+  'cg-jobs.bin',
+  'cg-jobs.bin.enc',
+  'shader-cache.bin',
+  'shader-cache.bin.enc',
+]);
+
 const RSHP_HEADER_SIZE = 16;
 const OP_HEADER_SIZE = 9;
 const OP_ZERO = 0;
 const OP_LITERAL = 1;
 const ZERO_CHUNK = new Uint8Array(65536);
 
-function mustBeEncrypted(path) {
-  const low = path.toLowerCase();
-  return REQUIRED_ENCRYPTED_BASE_LOWER.has(low)
-    || low === 'cg-jobs.bin'
-    || low.startsWith('shader-cache');
+function validateCgBlendField(field) {
+  const seen = new Set();
+  for (const item of field.split(' ')) {
+    const eq = item.indexOf('=');
+    if (eq <= 0) return `bad blend item ${JSON.stringify(item)} (blend=, blend_alpha=, op= or op_alpha=)`;
+    const k = item.slice(0, eq);
+    const v = item.slice(eq + 1);
+    if (k !== 'blend' && k !== 'blend_alpha' && k !== 'op' && k !== 'op_alpha') {
+      return `bad blend item ${JSON.stringify(item)} (blend=, blend_alpha=, op= or op_alpha=)`;
+    }
+    if (seen.has(k)) return `${k} given twice`;
+    seen.add(k);
+    if (k.startsWith('blend')) {
+      const colon = v.indexOf(':');
+      const src = colon > 0 ? v.slice(0, colon) : '';
+      const dst = colon > 0 ? v.slice(colon + 1) : '';
+      if (colon <= 0 || !CG_BLEND_FACTORS.has(src) || !CG_BLEND_FACTORS.has(dst)) {
+        return `bad ${k} ${JSON.stringify(v)}`;
+      }
+    } else if (!CG_BLEND_OPS.has(v)) {
+      return `bad ${k} ${JSON.stringify(v)}`;
+    }
+  }
+  if (!seen.has('blend')) return 'a blend field needs blend=<src>:<dst>';
+  return null;
+}
+
+export function parseDeclaredCgPrograms(text) {
+  const str = String(text || '');
+  if (new TextEncoder().encode(str).byteLength > CG_MAX_MANIFEST_BYTES) {
+    throw new Error('cg/cg-programs.txt exceeds 1 MiB limit');
+  }
+  const declared = new Set();
+  const seenPrograms = new Set();
+  let sawHeader = false;
+  let programs = 0;
+  for (const rawLine of str.replace(/\r\n/g, '\n').split('\n')) {
+    if (!rawLine || rawLine.startsWith('#')) continue;
+    for (let i = 0; i < rawLine.length; i += 1) {
+      const code = rawLine.charCodeAt(i);
+      if (code < 32 && code !== 9) {
+        throw new Error('Control character in cg/cg-programs.txt');
+      }
+    }
+    if (!sawHeader) {
+      if (rawLine !== 'radical-cg-programs 1') {
+        throw new Error(`Invalid cg/cg-programs.txt header: ${rawLine}`);
+      }
+      sawHeader = true;
+      continue;
+    }
+    const cols = rawLine.split('\t');
+    if ((cols.length !== 6 && cols.length !== 7) || cols[0] !== 'program') {
+      throw new Error(`Malformed cg/cg-programs.txt row: ${rawLine}`);
+    }
+    if (cols.length === 7) {
+      const why = validateCgBlendField(cols[6]);
+      if (why) throw new Error(`Invalid blend in cg/cg-programs.txt: ${why}`);
+    }
+    const shader = cols[1];
+    const passStr = cols[2];
+    const kwsStr = cols[3];
+    if (!shader || shader.length > 256 || shader.startsWith(' ') || shader.endsWith(' ')) {
+      throw new Error(`Invalid shader name in cg/cg-programs.txt: ${shader}`);
+    }
+    if (!/^(?:0|[1-9][0-9]{0,2})$/.test(passStr) || Number(passStr) > 255) {
+      throw new Error(`Invalid pass index in cg/cg-programs.txt: ${passStr}`);
+    }
+    let kwKey = '-';
+    if (kwsStr !== '-') {
+      const kws = kwsStr.split(' ');
+      if (kws.some((k) => !CG_KEYWORD_RE.test(k)) || new Set(kws).size !== kws.length) {
+        throw new Error(`Invalid keywords in cg/cg-programs.txt: ${kwsStr}`);
+      }
+      kwKey = [...kws].sort().join(' ');
+    }
+    const progKey = `${shader}\0${Number(passStr)}\0${kwKey}`;
+    if (seenPrograms.has(progKey)) {
+      throw new Error(`Duplicate program declaration in cg/cg-programs.txt: ${shader} pass ${passStr}`);
+    }
+    seenPrograms.add(progKey);
+    for (const fname of [cols[4], cols[5]]) {
+      const rel = `cg/${fname}`;
+      if (!FLAT_CG_RE.test(rel) || fname.length > 200) {
+        throw new Error(`Unsafe shader filename in cg/cg-programs.txt: ${fname}`);
+      }
+      declared.add(rel);
+    }
+    programs += 1;
+    if (programs > CG_MAX_PROGRAMS) {
+      throw new Error(`cg/cg-programs.txt exceeds ${CG_MAX_PROGRAMS} programs`);
+    }
+  }
+  if (!sawHeader) throw new Error('cg/cg-programs.txt is missing header "radical-cg-programs 1"');
+  if (seenPrograms.size === 0) throw new Error('cg/cg-programs.txt declares zero shader programs');
+  return declared;
 }
 
 export function readBaseManifest(manifest) {
   const prov = manifest && manifest.provenance;
-  if (!manifest || manifest.format !== 2 || !manifest.encryption || !prov || !prov.vpk_sha256
-    || !prov.radical_sources || !Array.isArray(manifest.files)) {
-    throw new Error('base/base-manifest.json is incomplete or not encrypted; re-stage the site with '
-      + 'python -I scripts/vita/stage_web.py.');
+  if (!manifest || manifest.format !== 3 || manifest.aot_mode !== 'browser') {
+    throw new Error('base/base-manifest.json must be format 3 with aot_mode="browser"; re-stage with '
+      + 'python -I scripts/vita/stage_web.py --stage-open-base.');
+  }
+  if (manifest.encryption) {
+    throw new Error('base/base-manifest.json must not declare encrypted assets.');
   }
   if (manifest.aot_backend !== 'dn2cpp' || manifest.layout !== 'app0') {
     throw new Error('base/base-manifest.json is not a dn2cpp base with app0 data.');
   }
+  if (manifest.title_id !== 'SPHT00001') {
+    throw new Error(`base/base-manifest.json has unexpected title_id "${manifest.title_id}".`);
+  }
+  if (!prov || typeof prov.radical_sources !== 'string' || !SHA256_RE.test(prov.radical_sources)) {
+    throw new Error('base/base-manifest.json is missing valid provenance.radical_sources.');
+  }
+  const tc = manifest.aot_toolchain;
+  const uncomp = tc && tc.llvm_uncompressed;
+  if (!tc || tc.sdk_variant !== '3d' || !uncomp || !Number.isSafeInteger(uncomp.size) || uncomp.size <= 0
+    || typeof uncomp.sha256 !== 'string' || !SHA256_RE.test(uncomp.sha256)) {
+    throw new Error('base/base-manifest.json is missing valid aot_toolchain (sdk_variant="3d", llvm_uncompressed).');
+  }
+  if (!Array.isArray(manifest.files) || manifest.files.length === 0) {
+    throw new Error('base/base-manifest.json has no files list.');
+  }
+
   const files = {};
   const seenLower = new Set();
-  const seenServedLower = new Set();
   for (const e of manifest.files) {
-    const served = e && (e.encrypted || e);
-    if (!e || typeof e.path !== 'string' || !e.path || typeof e.size !== 'number' || typeof e.sha256 !== 'string'
-      || typeof served.path !== 'string' || !served.path || typeof served.size !== 'number' || typeof served.sha256 !== 'string') {
+    if (!e || typeof e.path !== 'string' || !e.path || !Number.isSafeInteger(e.size) || e.size < 0
+      || typeof e.sha256 !== 'string' || !SHA256_RE.test(e.sha256)) {
       throw new Error('base/base-manifest.json has a malformed file entry.');
     }
-    const low = e.path.toLowerCase();
+    if (e.encrypted) {
+      throw new Error(`base/base-manifest.json must not contain encrypted entry ${e.path}.`);
+    }
+    const rel = e.path;
+    if (!SAFE_PATH_RE.test(rel) || rel.split('/').some((seg) => seg === '.' || seg === '..') || rel === 'base-manifest.json') {
+      throw new Error(`base/base-manifest.json has unsafe path ${rel}.`);
+    }
+    const low = rel.toLowerCase();
     if (seenLower.has(low)) {
-      throw new Error(`base/base-manifest.json has a duplicate entry for ${e.path}.`);
+      throw new Error(`base/base-manifest.json has a duplicate entry for ${rel}.`);
     }
     seenLower.add(low);
-    const servedLow = served.path.toLowerCase();
-    if (seenServedLower.has(servedLow)) {
-      throw new Error(`base/base-manifest.json has a duplicate served path ${served.path}.`);
+    const bname = low.split('/').pop();
+    if (low.endsWith('.enc') || low.startsWith('il2cpp_data/') || low.startsWith('shader-cache')
+      || FORBIDDEN_BASENAMES.has(bname)) {
+      throw new Error(`base/base-manifest.json contains forbidden game-derived path ${rel}.`);
     }
-    seenServedLower.add(servedLow);
-    files[e.path] = e;
+    if (!REQUIRED_BASE_PATHS.has(rel) && !FLAT_CG_RE.test(rel) && !FLAT_FW_RE.test(rel)) {
+      throw new Error(`base/base-manifest.json contains unlisted path ${rel}.`);
+    }
+    files[rel] = { path: rel, size: e.size, sha256: e.sha256 };
   }
-  if (Object.keys(files).some((p) => p.toLowerCase().startsWith('il2cpp_data/'))) {
-    throw new Error('base/base-manifest.json for dn2cpp must not contain Unity il2cpp_data/ files.');
+
+  for (const req of REQUIRED_BASE_PATHS) {
+    if (!files[req]) throw new Error(`base/base-manifest.json doesn't list required ${req}.`);
   }
+  if (!files['aot/sh-aot-wasm/_framework/dotnet.js']) {
+    throw new Error('base/base-manifest.json is missing aot/sh-aot-wasm/_framework/dotnet.js.');
+  }
+
   const extra = Object.keys(files)
-    .filter((p) => p.startsWith('cg/') || p.startsWith('typetrees/')
-      || p === 'cg-jobs.bin' || p === 'shader-cache.bin' || p.startsWith('shader-cache/'))
+    .filter((p) => p.startsWith('cg/') || p.startsWith('typetrees/'))
     .sort()
     .map((p) => [p, p]);
   const vpkEntries = [...BASE_FIXED, ...extra];
-  for (const [, rel] of vpkEntries) {
-    if (!files[rel]) throw new Error(`base/base-manifest.json doesn't list ${rel}.`);
-  }
-  for (const rel of REQUIRED_ENCRYPTED_BASE) {
-    if (!files[rel]) throw new Error(`base/base-manifest.json doesn't list required ${rel}.`);
-    if (!files[rel].encrypted) {
-      throw new Error(`the base serves ${rel} unencrypted; it needs staging again.`);
-    }
-  }
-  for (const [rel, entry] of Object.entries(files)) {
-    if (mustBeEncrypted(rel) && !entry.encrypted) {
-      throw new Error(`the base serves ${rel} unencrypted; it needs staging again.`);
-    }
-  }
-  if (!files['cg/cg-programs.txt']) {
-    throw new Error("the base has no cg/cg-programs.txt (SUPERHOT's shader programs).");
-  }
-  if (!Object.keys(files).some((p) => p.startsWith('typetrees/'))) {
-    throw new Error('the base has no type-tree schema.');
-  }
-  const hasShaderCache = Boolean(
-    files['shader-cache.bin'] || Object.keys(files).some((p) => p.startsWith('shader-cache/')),
-  );
-  const hasCgJobs = Boolean(files['cg-jobs.bin']);
+
   return {
+    format: 3,
+    aotMode: 'browser',
+    aotBackend: 'dn2cpp',
+    aotToolchain: tc,
     build: manifest.build,
     titleId: manifest.title_id,
-    vpkSha256: prov.vpk_sha256,
     radicalSources: prov.radical_sources,
     version: (manifest.web && manifest.web.version) || '',
-    stale: Boolean(manifest.web && manifest.web.stale_radical),
-    hasShaderCache,
-    hasCgJobs,
+    hasCgJobs: true,
+    hasShaderCache: false,
     vpkEntries,
     files,
-    encryption: manifest.encryption,
     raw: manifest,
   };
 }
@@ -179,10 +319,11 @@ export function applySparsePatchToBlob(file, patchInput) {
   return blob;
 }
 
-// Streams the self-contained VPK: verified/decrypted base files, then browser-built data/LiveArea/trophies,
-// then untouched player files, sliced streams, and zero-copy sparse-patched assets from disk in 4 MiB chunks.
+// Streams the self-contained VPK: browser-compiled eboot.bin, verified open-source base files,
+// browser-built data/cg-jobs.bin/LiveArea/trophies, and untouched/sliced/sparse-patched player files.
 export async function writeVpk(zip, {
   base,
+  ebootBytes,
   readBase,
   outputs,
   gameFiles,
@@ -190,7 +331,10 @@ export async function writeVpk(zip, {
   patchedFiles = [],
   onStep = () => {},
 }) {
-  const seenVpkLower = new Set();
+  if (!(ebootBytes instanceof Uint8Array) || ebootBytes.byteLength === 0) {
+    throw new Error('Missing browser-compiled eboot.bin.');
+  }
+  const seenVpkLower = new Set(['eboot.bin']);
   for (const list of [base.vpkEntries, outputs, gameFiles, gameSlices, patchedFiles]) {
     for (const entry of list) {
       const dst = entry[0];
@@ -204,7 +348,8 @@ export async function writeVpk(zip, {
       seenVpkLower.add(low);
     }
   }
-  const total = base.vpkEntries.reduce((n, [, rel]) => n + base.files[rel].size, 0)
+  const total = ebootBytes.byteLength
+    + base.vpkEntries.reduce((n, [, rel]) => n + base.files[rel].size, 0)
     + outputs.reduce((n, [, b]) => n + b.byteLength, 0)
     + gameFiles.reduce((n, [, f]) => n + f.size, 0)
     + gameSlices.reduce((n, [, , start, end]) => n + (end - start), 0)
@@ -212,9 +357,30 @@ export async function writeVpk(zip, {
   let done = 0;
   const step = (text) => onStep(Math.min(0.99, done / Math.max(1, total)), text);
 
+  step('Adding eboot.bin');
+  await zip.addBytes('eboot.bin', ebootBytes);
+  done += ebootBytes.byteLength;
+
+  // Verify cg/cg-programs.txt matches the manifest's cg/*.cg set strictly before streaming shaders.
+  const cgManifestBytes = await readBase('cg/cg-programs.txt');
+  const declaredCg = parseDeclaredCgPrograms(new TextDecoder('utf-8').decode(cgManifestBytes));
+  const manifestCg = new Set(Object.keys(base.files).filter((p) => FLAT_CG_RE.test(p)));
+  for (const rel of declaredCg) {
+    if (!manifestCg.has(rel)) throw new Error(`base-manifest.json is missing declared shader ${rel}.`);
+  }
+  for (const rel of manifestCg) {
+    if (!declaredCg.has(rel)) throw new Error(`base-manifest.json contains undeclared shader ${rel}.`);
+  }
+
   for (const [dst, rel] of base.vpkEntries) {
     step(`Adding ${dst}`);
-    const bytes = await readBase(rel);
+    const bytes = rel === 'cg/cg-programs.txt' ? cgManifestBytes : await readBase(rel);
+    if (FLAT_CG_RE.test(rel)) {
+      if (bytes.byteLength === 0 || bytes.byteLength > CG_MAX_SOURCE_BYTES || bytes.includes(0)
+        || !new TextDecoder('utf-8').decode(bytes).trim()) {
+        throw new Error(`Invalid Cg shader source ${rel} (empty, NUL byte, or > 256 KiB).`);
+      }
+    }
     await zip.addBytes(dst, bytes);
     done += bytes.byteLength;
   }

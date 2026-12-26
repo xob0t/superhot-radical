@@ -1,0 +1,47 @@
+<Project Sdk="Microsoft.NET.Sdk.WebAssembly">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <AssemblyName>dn2cpp</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <WasmMainJSPath>sh_aot_wasm.mjs</WasmMainJSPath>
+    <RunAOTCompilation>false</RunAOTCompilation>
+    <PublishTrimmed>false</PublishTrimmed>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <NoWarn>$(NoWarn);CS0168;CS0169;CS0219;CS0414;CS0618;CS0649;CS8632;SYSLIB0050</NoWarn>
+    <RadicalRoot Condition="'$(RadicalRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\radical</RadicalRoot>
+    <Dn2CppRoot Condition="'$(Dn2CppRoot)' == ''">$(RadicalRoot)\work\dn2cpp</Dn2CppRoot>
+    <ShRoot>$(MSBuildThisFileDirectory)..\..</ShRoot>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Mono.Cecil" Version="0.10.4" />
+    <PackageReference Include="Microsoft.CodeAnalysis.CSharp" Version="4.12.0" />
+    <ProjectReference Include="$(Dn2CppRoot)\src\Dn2Cpp.Transpiler\Dn2Cpp.Transpiler.csproj" />
+    <ProjectReference Include="$(Dn2CppRoot)\src\Dn2Cpp.Runtime\Dn2Cpp.Runtime.csproj" />
+
+    <!-- Radical dn2cpp backend -->
+    <Compile Include="$(RadicalRoot)\tools\dn2cpp-radical\*.cs"
+             Exclude="$(RadicalRoot)\tools\dn2cpp-radical\Program.cs" />
+
+    <!-- Radical repair engine + shape passes (exclude CLI entrypoints) -->
+    <Compile Include="$(RadicalRoot)\tools\recovered\engine\*.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\ArrayStores.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\AssemblyRefs.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\Bind.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\Delegates.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\Gate.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\NoRules.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\PlatformStubs.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\StructBits.cs" />
+    <Compile Include="$(RadicalRoot)\tools\recovered\repairs\Typing.cs" />
+
+    <!-- SUPERHOT Cecil passes -->
+    <Compile Include="$(ShRoot)\recovered\passes\*.cs" />
+    <!-- Embedded copies of template-copying passes so browser WASM (empty Assembly.Location) compiles their pure-IL templates against mscorlib.dll -->
+    <EmbeddedResource Include="$(ShRoot)\recovered\passes\LuaAot.cs" LogicalName="PassTemplates.LuaAot.cs" />
+    <EmbeddedResource Include="$(ShRoot)\recovered\passes\StringCompat.cs" LogicalName="PassTemplates.StringCompat.cs" />
+  </ItemGroup>
+</Project>
