@@ -6,6 +6,6 @@ uniform float4 _MainColor;
 #define _MainColor float4(1.0, 1.0, 1.0, 0.5)
 #endif
 
-half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+half4 main(float2 uv : TEXCOORD0) : COLOR {
     return (half4)tex2D(_MainTex, uv) * ((half4)_MainColor * half(2.0));
 }

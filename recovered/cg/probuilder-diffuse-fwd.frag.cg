@@ -4,20 +4,20 @@ uniform sampler2D _MainTex;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
 #ifdef HAS_unity_Lightmap_HDR
-uniform float4 unity_Lightmap_HDR;
+uniform half4 unity_Lightmap_HDR;
 #endif
 #endif
 #ifdef HAS__WorldSpaceLightPos0
-uniform float4 _WorldSpaceLightPos0;
+uniform half4 _WorldSpaceLightPos0;
 #endif
 #ifdef HAS__LightColor0
-uniform float4 _LightColor0;
+uniform half4 _LightColor0;
 #endif
 #ifdef HAS__LocalFogColor
-uniform float4 _LocalFogColor;
+uniform half4 _LocalFogColor;
 #endif
 #ifdef HAS__LocalGroundFogColor
-uniform float4 _LocalGroundFogColor;
+uniform half4 _LocalGroundFogColor;
 #endif
 
 half4 main(float2 uv0 : TEXCOORD0,
@@ -38,21 +38,20 @@ half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
     half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
 #ifdef HAS_unity_Lightmap_HDR
-    half lm_hdr = (half)unity_Lightmap_HDR.x;
+    half lm_hdr = unity_Lightmap_HDR.x;
 #else
-    half lm_hdr = half(5.0);
+    const half lm_hdr = half(5.0);
 #endif
     half3 shade = (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.08, 0.08, 0.09);
 #else
     half3 n = wnormal.xyz;
 #ifdef HAS__WorldSpaceLightPos0
-    float3 lp = _WorldSpaceLightPos0.xyz;
-    half3 ldir = (half3)(lp * rsqrt(max(dot(lp, lp), 1e-12)));
+    half3 ldir = _WorldSpaceLightPos0.xyz;
 #else
     const half3 ldir = half3(0.32, 0.85, 0.42);
 #endif
 #ifdef HAS__LightColor0
-    half3 lcol = (half3)_LightColor0.rgb;
+    half3 lcol = _LightColor0.rgb;
 #else
     const half3 lcol = half3(0.8, 0.8, 0.8);
 #endif
@@ -64,16 +63,16 @@ half4 main(float2 uv0 : TEXCOORD0,
     half3 col = saturate(albedo * shade);
 #ifdef HAS__LocalFogColor
     half ft = saturate((half)fog_tp.x);
-    half fcurve = saturate(ft * (half(2.5) - half(1.5) * ft));
-    half fw = saturate(fcurve * (half)fog_tp.y);
+    half fcurve = min(ft * (half(2.5) - half(1.5) * ft), half(1.0));
+    half fw = min(fcurve * (half)fog_tp.y, half(1.0));
     col = lerp(col, (half3)_LocalFogColor.rgb, fw);
 #endif
 #ifdef HAS__LocalGroundFogColor
     half gf_t = (half)saturate(abs(fog_tp.z));
     half gfw = half(1.0) - gf_t * gf_t * gf_t;
     half3 gf_col = (half3)_LocalGroundFogColor.rgb;
-    half gf_hdr = gfw * gfw * (half)_LocalGroundFogColor.a;
-    col = lerp(col, saturate(gf_col * (half(1.0) + half(5.0) * gf_hdr)), gfw);
+    half3 gf_col_5a = gf_col * (half(5.0) * _LocalGroundFogColor.a);
+    col = lerp(col, min(gf_col + gf_col_5a * (gfw * gfw), half3(1.0, 1.0, 1.0)), gfw);
 #endif
     return half4(col, half(0.0));
 }

@@ -6,7 +6,7 @@ uniform float _GlobalIsScreenshot;
 #define _GlobalIsScreenshot 0.0
 #endif
 
-half4 main(half4 color : COLOR0, float2 uv : TEXCOORD0) : COLOR {
+half4 main(float2 uv : TEXCOORD0) : COLOR {
     half4 tex = (half4)tex2D(_MainTex, uv);
     half vis = (_GlobalIsScreenshot != 0.0) ? half(0.0) : half(1.0);
     return half4(tex.rgb * half(1.5), tex.a * vis);

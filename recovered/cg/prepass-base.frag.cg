@@ -6,7 +6,7 @@ uniform float _Shininess;
 uniform float _GlossValue;
 #endif
 
-half4 main(float2 uv : TEXCOORD0, half4 wnormal : TEXCOORD1) : COLOR {
+half4 main(half4 wnormal : TEXCOORD1) : COLOR {
     half3 n = wnormal.xyz;
 #ifdef HAS__Shininess
     half spec = saturate((half)_Shininess);

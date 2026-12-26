@@ -73,7 +73,7 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
     float inv_dist = rsqrt(dist2);
     float3 v = to_eye * inv_dist;
 
-    float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
+    float3 ldir = _WorldSpaceLightPos0.xyz;
     float ndl = saturate(dot(wn, ldir));
     float3 hv = ldir + v;
     hv *= rsqrt(max(dot(hv, hv), 1e-12));

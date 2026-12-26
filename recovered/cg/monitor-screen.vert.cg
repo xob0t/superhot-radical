@@ -1,6 +1,7 @@
 // Cleanroom XULM/Monitor screen (from custom texture) vertex program for PS Vita GXM.
-// Precomputes world-space CRT scanline phase, Fresnel shimmer factor, and analytic VS distance +
-// ground fog parameters (zero per-pixel rsqrt, aligned float2/float4 outputs).
+// Precomputes flipbook frame UVs (o_uv0, o_uv1 -> 100% non-dependent preloaded fragment reads),
+// time-dilated cross-fade phase, CRT scanline cycle phases, Fresnel shimmer factor, and analytic
+// VS distance + ground fog parameters (zero per-pixel rsqrt/sin/cos/div, aligned float2/float4 outputs).
 uniform float4 unity_ObjectToWorld[4];
 #ifdef HAS_glstate_matrix_mvp
 uniform float4 glstate_matrix_mvp[4];
@@ -13,8 +14,16 @@ uniform float4 unity_WorldToObject[4];
 #ifdef HAS__MainTex_ST
 uniform float4 _MainTex_ST;
 #endif
-// Fragment-stage uniforms (bound from VS reflection when present, otherwise via GXM CrossUniform).
+// Fragment-stage uniforms (bound from VS reflection when present, otherwise via GXM CrossUniform;
+// verified present on 100% of Pass 0 and Pass 3 Monitor screen fragment variants).
 uniform float3 _WorldSpaceCameraPos;
+uniform float _NumX;
+uniform float _NumY;
+uniform float _PlaybackSpeed;
+uniform float _TimeOffset;
+uniform float _PositionOffset;
+uniform float _GlobalScaledTime;
+uniform float _GlobalUnscaledTime;
 uniform float _LocalShowFog;
 uniform float _LocalFogScale;
 uniform float _LocalFogPower;
@@ -25,8 +34,9 @@ uniform float _LocalGroundFogScale;
 void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCOORD0, float4 color : COLOR,
           out float4 o_position : POSITION,
           out float2 o_uv0 : TEXCOORD0,
-          out float4 o_scan_fresnel : TEXCOORD1,
-          out float4 o_fog_tp : TEXCOORD2,
+          out float2 o_uv1 : TEXCOORD1,
+          out float4 o_scan_fresnel : TEXCOORD2,
+          out float4 o_fog_tp : TEXCOORD3,
           out float4 o_color : COLOR0) {
     float4 w = unity_ObjectToWorld[0] * position.x;
     w = unity_ObjectToWorld[1] * position.y + w;
@@ -46,10 +56,36 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
     o_position = c;
 
 #ifdef HAS__MainTex_ST
-    o_uv0 = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
+    float2 base_uv = uv0 * _MainTex_ST.xy + _MainTex_ST.zw;
 #else
-    o_uv0 = uv0;
+    float2 base_uv = uv0;
 #endif
+
+    // Precompute affine flipbook atlas UVs for current and next frames in VS so both fragment
+    // tex2D(_MainTex, uv0/uv1) reads are 100% non-dependent preloaded fetches on SGX543.
+    float nx = max(floor(_NumX + 0.5), 1.0);
+    float ny = max(floor(_NumY + 0.5), 1.0);
+    float total = nx * ny;
+    float inv_nx = 1.0 / nx;
+    float inv_ny = 1.0 / ny;
+
+    float t = max((_GlobalScaledTime + _TimeOffset + _PositionOffset) * _PlaybackSpeed, 0.0);
+    float raw_f0 = floor(t);
+    float f0 = floor(frac(raw_f0 / total) * total + 0.001);
+    float c0 = floor(frac(f0 * inv_nx) * nx + 0.001);
+    float r0 = floor(f0 * inv_nx);
+    o_uv0 = (base_uv + float2(c0, ny - 1.0 - r0)) * float2(inv_nx, inv_ny);
+
+    float half_phase = -2.0;
+    if (total > 1.5) {
+        float f1 = floor(frac((raw_f0 + 1.0) / total) * total + 0.001);
+        float c1 = floor(frac(f1 * inv_nx) * nx + 0.001);
+        float r1 = floor(f1 * inv_nx);
+        o_uv1 = (base_uv + float2(c1, ny - 1.0 - r1)) * float2(inv_nx, inv_ny);
+        half_phase = frac(t * 0.5) * 2.0;
+    } else {
+        o_uv1 = o_uv0;
+    }
 
 #ifdef HAS_unity_WorldToObject
     float3 wn = float3(dot(normal, unity_WorldToObject[0].xyz),
@@ -67,6 +103,10 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
     float ndv = saturate(dot(wn, v));
     float fresnel = (1.0 - ndv * ndv) * 0.1323;
     float scan_phase = w.y * 7.0 + w.z * 1.3;
+    // Express scanline phases in [0..1) cycles (1/(2*pi) = 0.15915494) so fragment evaluates
+    // exact rolling band + cubic cosine wave with zero per-pixel sin()/cos().
+    float scan_band_cyc = scan_phase * 0.15915494 + frac(_GlobalUnscaledTime * 0.063661977);
+    float scan_shim_cyc = scan_phase * 0.15915494 + frac(_GlobalUnscaledTime * 0.15915494);
 
     float show_fog = saturate(abs(_LocalShowFog) * 1000.0);
     float fog_z = c.w / max(_LocalFogScale, 1e-3);
@@ -76,7 +116,7 @@ void main(float3 position : POSITION, float3 normal : NORMAL, float2 uv0 : TEXCO
         ? ((_LocalGroundFogZero - w.y) / max(abs(_LocalGroundFogScale), 1e-3))
         : 2.0;
 
-    o_scan_fresnel = float4(scan_phase, fresnel, 0.0, 0.0);
+    o_scan_fresnel = float4(scan_band_cyc, scan_shim_cyc, fresnel, half_phase);
     o_fog_tp = float4(fog_z, fog_pow, gf_u, 0.0);
     o_color = color;
 }

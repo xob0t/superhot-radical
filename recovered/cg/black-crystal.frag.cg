@@ -4,18 +4,18 @@
 // crisp cyan-white bevel speculars, and packed specular-glint bloom_a (written via blend_alpha=One:Zero
 // while RGB stays 100% opaque via blend=One:Zero).
 #ifdef HAS__Focus
-uniform float _Focus;
+uniform half _Focus;
 #else
-#define _Focus 0.0
+#define _Focus half(0.0)
 #endif
 #ifdef HAS__HDRPhase
-uniform float _HDRPhase;
+uniform half _HDRPhase;
 #endif
 #ifdef HAS__ColorSwap
-uniform float _ColorSwap;
+uniform half _ColorSwap;
 #endif
 #ifdef HAS__ColorSwapFlag
-uniform float _ColorSwapFlag;
+uniform half _ColorSwapFlag;
 #endif
 
 half4 main(half4 wnormal : TEXCOORD0,
@@ -42,7 +42,7 @@ half4 main(half4 wnormal : TEXCOORD0,
     half s16 = s8 * s8;
     half spec = s16 * s16;
 
-    half3 focus_add = half3(0.18, 0.18, 0.20) * saturate((half)_Focus);
+    half3 focus_add = half3(0.18, 0.18, 0.20) * saturate(_Focus);
     half spec_pop = spec * (half(0.65) + half(0.75) * env_band);
     half3 col = vbase.xyz + focus_add
               + half3(0.04, 0.13, 0.19) * (rim * (half(0.55) + half(0.65) * env_band))
@@ -51,18 +51,19 @@ half4 main(half4 wnormal : TEXCOORD0,
     // -0.08 black crush keeps flat weapon faces pure jet piano-black while bevels gleam crisply.
     col = col - half3(0.08, 0.08, 0.08);
 #ifdef HAS__HDRPhase
-    col += half3(6.0, 6.0, 6.0) * (half)_HDRPhase;
+    col += half3(6.0, 6.0, 6.0) * _HDRPhase;
 #endif
     half flash = half(0.0);
 #if defined(HAS__ColorSwap) && defined(HAS__ColorSwapFlag)
-    half cs = (half)_ColorSwap;
+    // Purely uniform on black-crystal (vcolor_r = 0.5) — folds completely into secondary program!
+    half cs = _ColorSwap;
     half cs_f = frac(abs(cs * half(10.0)));
-    flash = (_ColorSwapFlag > 0.5)
+    flash = (_ColorSwapFlag > half(0.5))
         ? ((half(0.5) > cs - half(0.1)) ? (half(1.0) - cs_f) : half(0.0))
         : ((half(0.5) < cs + half(0.1)) ? cs_f : half(0.0));
     col += half3(6.0, 6.0, 6.0) * flash;
 #endif
     col = saturate(col);
-    half bloom_a = max(saturate((spec_pop - half(0.45)) * half(1.8)), saturate(flash * half(2.0)));
+    half bloom_a = max(saturate((spec_pop - half(0.45)) * half(1.8)), min(flash * half(2.0), half(1.0)));
     return half4(col, bloom_a);
 }

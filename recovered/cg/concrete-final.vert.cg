@@ -106,7 +106,7 @@ void main(float3 position : POSITION, float3 normal : NORMAL,
 #endif
     wn *= rsqrt(max(dot(wn, wn), 1e-12));
 
-    float3 ldir = _WorldSpaceLightPos0.xyz * rsqrt(max(dot(_WorldSpaceLightPos0.xyz, _WorldSpaceLightPos0.xyz), 1e-12));
+    float3 ldir = _WorldSpaceLightPos0.xyz;
     float raw_ndl = dot(wn, ldir);
     float ndl = saturate(raw_ndl);
 #ifdef HAS__LightColor0

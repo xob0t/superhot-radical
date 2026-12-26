@@ -5,72 +5,72 @@ uniform sampler2D _DiffuseTexture;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
 #ifdef HAS_unity_Lightmap_HDR
-uniform float4 unity_Lightmap_HDR;
+uniform half4 unity_Lightmap_HDR;
 #endif
 #endif
 #ifdef HAS__Color
-uniform float4 _Color;
+uniform half4 _Color;
 #else
-#define _Color float4(1.0, 1.0, 1.0, 1.0)
+#define _Color half4(1.0, 1.0, 1.0, 1.0)
 #endif
 #ifdef HAS__DiffusePower
-uniform float _DiffusePower;
+uniform half _DiffusePower;
 #else
-#define _DiffusePower 1.0
+#define _DiffusePower half(1.0)
 #endif
 #ifdef HAS__Contrast
-uniform float _Contrast;
+uniform half _Contrast;
 #else
-#define _Contrast 0.0
+#define _Contrast half(0.0)
 #endif
 #ifdef HAS__GlobalContrast
-uniform float _GlobalContrast;
+uniform half _GlobalContrast;
 #else
-#define _GlobalContrast 0.0
+#define _GlobalContrast half(0.0)
 #endif
 #ifdef HAS__Brightness
-uniform float _Brightness;
+uniform half _Brightness;
 #else
-#define _Brightness 0.0
+#define _Brightness half(0.0)
 #endif
 #ifdef HAS__GlobalBrightness
-uniform float _GlobalBrightness;
+uniform half _GlobalBrightness;
 #else
-#define _GlobalBrightness 0.0
+#define _GlobalBrightness half(0.0)
 #endif
 #ifdef HAS__RampColor
-uniform float4 _RampColor;
+uniform half4 _RampColor;
 #else
-#define _RampColor float4(1.0, 1.0, 1.0, 1.0)
+#define _RampColor half4(1.0, 1.0, 1.0, 1.0)
 #endif
 #ifdef HAS__RampSize
-uniform float _RampSize;
+uniform half _RampSize;
 #else
-#define _RampSize 0.0
+#define _RampSize half(0.0)
 #endif
 #ifdef HAS__RampPower
-uniform float _RampPower;
+uniform half _RampPower;
 #else
-#define _RampPower 0.0
+#define _RampPower half(0.0)
 #endif
 #ifdef HAS__ReflectionPower
-uniform float _ReflectionPower;
+uniform half _ReflectionPower;
 #else
-#define _ReflectionPower 0.0
+#define _ReflectionPower half(0.0)
 #endif
 #ifdef HAS__GlossValue
-uniform float _GlossValue;
+uniform half _GlossValue;
 #else
-#define _GlossValue 0.5
+#define _GlossValue half(0.5)
 #endif
 #ifdef HAS__GlobalEmmisive
-uniform float4 _GlobalEmmisive;
+uniform half4 _GlobalEmmisive;
 #endif
 #ifdef HAS__LocalFogColor
-uniform float4 _LocalFogColor;
+uniform half4 _LocalFogColor;
 #endif
 #ifdef HAS__LocalGroundFogColor
-uniform float4 _LocalGroundFogColor;
+uniform half4 _LocalGroundFogColor;
 #endif
 
 half4 main(float2 uv0 : TEXCOORD0,
@@ -86,23 +86,25 @@ half4 main(float2 uv0 : TEXCOORD0,
            , half4 vlit : TEXCOORD5
 #endif
 ) : COLOR {
-    half3 albedo = (half3)tex2D(_DiffuseTexture, uv0).rgb * (half3)_Color.rgb;
-    half contrast = (half)(_Contrast + _GlobalContrast + 1.0);
-    albedo = (albedo - half3(0.5, 0.5, 0.5)) * contrast + half3(0.5, 0.5, 0.5)
-           + (half)(_Brightness + _GlobalBrightness);
+    half contrast = _Contrast + _GlobalContrast + half(1.0);
+    half diff_pow = _DiffusePower;
+    half refl_pow = _ReflectionPower;
+    half3 albedo_scale = (_Color.rgb * contrast) * diff_pow;
+    half albedo_bias = ((half(0.5) - half(0.5) * contrast) + (_Brightness + _GlobalBrightness)) * diff_pow + half(0.5) * refl_pow;
 
-    half ramp_k = (_RampSize > 1e-4) ? saturate(half(1.0) - wnormal_camdot.w / (half)max(_RampSize, 1e-4)) : half(0.0);
-    half3 ramp = saturate((half3)_RampColor.rgb * (ramp_k * (half)_RampPower));
-    half diff_pow = (half)_DiffusePower;
-    half refl_pow = (half)_ReflectionPower;
-    half3 surface = max(albedo * diff_pow + ramp + half3(0.5, 0.5, 0.5) * refl_pow, half3(0.0, 0.0, 0.0));
+    half ramp_on = step(half(1e-4), _RampSize);
+    half inv_ramp = ramp_on / max(_RampSize, half(1e-4));
+    half ramp_k = saturate(ramp_on - wnormal_camdot.w * inv_ramp);
+    half3 ramp = saturate(_RampColor.rgb * (ramp_k * _RampPower));
+    half3 tex_rgb = (half3)tex2D(_DiffuseTexture, uv0).rgb;
+    half3 surface = max(tex_rgb * albedo_scale + (ramp + half3(albedo_bias, albedo_bias, albedo_bias)), half3(0.0, 0.0, 0.0));
 
 #ifdef LIGHTMAP_ON
     half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
 #ifdef HAS_unity_Lightmap_HDR
-    half lm_hdr = (half)unity_Lightmap_HDR.x;
+    half lm_hdr = unity_Lightmap_HDR.x;
 #else
-    half lm_hdr = half(5.0);
+    const half lm_hdr = half(5.0);
 #endif
     half3 shade = (lm_hdr * lm_raw.a) * lm_raw.rgb + half3(0.08, 0.08, 0.09);
 #else
@@ -112,24 +114,24 @@ half4 main(float2 uv0 : TEXCOORD0,
     half ndh = saturate(dot(wnormal_camdot.xyz, hv_ndl.xyz));
     half s2 = ndh * ndh;
     half s4 = s2 * s2;
-    half spec_s = (s4 * s4) * (saturate((half)_GlossValue) * saturate(diff_pow + refl_pow) * half(0.25));
+    half spec_s = (s4 * s4) * (saturate(_GlossValue) * saturate(diff_pow + refl_pow) * half(0.25));
     half3 col = surface * shade + half3(spec_s, spec_s, spec_s);
 
 #ifdef HAS__LocalFogColor
     half ft = saturate((half)fog_tp.x);
-    half fcurve = saturate(ft * (half(2.5) - half(1.5) * ft));
-    half fw = saturate(fcurve * (half)fog_tp.y);
+    half fcurve = min(ft * (half(2.5) - half(1.5) * ft), half(1.0));
+    half fw = min(fcurve * (half)fog_tp.y, half(1.0));
     col = lerp(col, (half3)_LocalFogColor.rgb, fw);
 #endif
 #ifdef HAS__LocalGroundFogColor
     half gf_t = (half)saturate(abs(fog_tp.z));
     half gfw = half(1.0) - gf_t * gf_t * gf_t;
     half3 gf_col = (half3)_LocalGroundFogColor.rgb;
-    half gf_hdr = gfw * gfw * (half)_LocalGroundFogColor.a;
-    col = lerp(col, saturate(gf_col * (half(1.0) + half(5.0) * gf_hdr)), gfw);
+    half3 gf_col_5a = gf_col * (half(5.0) * _LocalGroundFogColor.a);
+    col = lerp(col, min(gf_col + gf_col_5a * (gfw * gfw), half3(1.0, 1.0, 1.0)), gfw);
 #endif
 #ifdef HAS__GlobalEmmisive
-    col += (half3)_GlobalEmmisive.rgb;
+    col += _GlobalEmmisive.rgb;
 #endif
     return half4(saturate(col), half(0.0));
 }

@@ -23,7 +23,11 @@ uniform float _PStart;
 uniform float _PEnd;
 #endif
 
-half4 main(half4 vcolor : COLOR0, float4 wpos_depth : TEXCOORD0) : COLOR {
+half4 main(half4 vcolor : COLOR0
+#if (defined(HAS__CStart) && defined(HAS__CEnd)) || (defined(HAS__Parent) && defined(HAS__PStart) && defined(HAS__PEnd))
+           , float4 wpos_depth : TEXCOORD0
+#endif
+) : COLOR {
     half3 col = (half3)_Color.rgb * vcolor.rgb;
     half alpha = saturate((half)_Color.a * vcolor.a);
 #if defined(HAS__CStart) && defined(HAS__CEnd)

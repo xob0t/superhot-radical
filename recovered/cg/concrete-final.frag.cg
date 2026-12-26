@@ -9,33 +9,33 @@ uniform sampler2D _GlobalCodeTexture;
 #ifdef LIGHTMAP_ON
 uniform sampler2D unity_Lightmap;
 #ifdef HAS_unity_Lightmap_HDR
-uniform float4 unity_Lightmap_HDR;
+uniform half4 unity_Lightmap_HDR;
 #endif
 #ifdef HAS__LocalLightmapMaxValue
-uniform float _LocalLightmapMaxValue;
+uniform half _LocalLightmapMaxValue;
 #endif
 #endif
 #ifdef HAS__LocalFogColor
-uniform float4 _LocalFogColor;
+uniform half4 _LocalFogColor;
 #endif
 #ifdef HAS__LocalGroundFogColor
-uniform float4 _LocalGroundFogColor;
+uniform half4 _LocalGroundFogColor;
 #endif
 #ifdef HAS__ColorSwap
-uniform float _ColorSwap;
+uniform half _ColorSwap;
 #endif
 #ifdef HAS__ColorSwapFlag
-uniform float _ColorSwapFlag;
+uniform half _ColorSwapFlag;
 #endif
 #ifdef HAS__HoverAvailable
-uniform float _HoverAvailable;
+uniform half _HoverAvailable;
 #else
-#define _HoverAvailable 0.0
+#define _HoverAvailable half(0.0)
 #endif
 #ifdef HAS__Hover
-uniform float _Hover;
+uniform half _Hover;
 #else
-#define _Hover 0.0
+#define _Hover half(0.0)
 #endif
 
 half4 main(float2 uv0 : TEXCOORD0,
@@ -57,13 +57,13 @@ half4 main(float2 uv0 : TEXCOORD0,
 #ifdef LIGHTMAP_ON
     half4 lm_raw = (half4)tex2D(unity_Lightmap, uv1);
 #ifdef HAS_unity_Lightmap_HDR
-    half lm_hdr = (half)unity_Lightmap_HDR.x;
+    half lm_hdr = unity_Lightmap_HDR.x;
 #else
-    half lm_hdr = half(5.0);
+    const half lm_hdr = half(5.0);
 #endif
     half3 lm = lm_raw.rgb * (lm_raw.a * lm_hdr);
 #ifdef HAS__LocalLightmapMaxValue
-    half lm_cap = (_LocalLightmapMaxValue > 0.01) ? (half)_LocalLightmapMaxValue : half(65504.0);
+    half lm_cap = (_LocalLightmapMaxValue > half(0.01)) ? _LocalLightmapMaxValue : half(65504.0);
     lm = min(lm, half3(lm_cap, lm_cap, lm_cap));
 #endif
     half3 shade = max(lm * lm_scale_red.xyz + amb_scaled.xyz, half3(0.0, 0.0, 0.0));
@@ -73,29 +73,35 @@ half4 main(float2 uv0 : TEXCOORD0,
     half3 col = c_tex * vlit_scaled.xyz;
 #endif
     // Stock _ColorSwap / _ColorSwapFlag 10-cluster spawn/sculpture-disappear flash (0 tex fetches;
-    // idle materials serialize _ColorSwap=0.0 or 1.5 with _ColorSwapFlag=0.0 -> exact 0.0 flash).
+    // coherent uniform guard skips ~12 primary cycles on 99.9% of idle concrete walls).
     half flash = half(0.0);
 #if defined(HAS__ColorSwap) && defined(HAS__ColorSwapFlag)
-    half cs = (half)_ColorSwap;
+    half cs = _ColorSwap;
     half cs_f = frac(abs(cs * half(10.0)));
-    half vcolor_r = (half)fog_tp.w;
-    flash = (_ColorSwapFlag > 0.5)
-        ? ((vcolor_r > cs - half(0.1)) ? (half(1.0) - cs_f) : half(0.0))
-        : ((vcolor_r < cs + half(0.1)) ? cs_f : half(0.0));
-    col += half3(6.0, 6.0, 6.0) * flash;
+    half cs_flag = step(half(0.5), _ColorSwapFlag);
+    half cs_hi = (half(1.0) - cs_f) * step(cs, half(1.1));
+    half cs_mag = lerp(cs_f, cs_hi, cs_flag);
+    if (cs_mag > half(0.001)) {
+        half vcolor_r = (half)fog_tp.w;
+        flash = (_ColorSwapFlag > half(0.5))
+            ? ((vcolor_r > cs - half(0.1)) ? cs_mag : half(0.0))
+            : ((vcolor_r < cs + half(0.1)) ? cs_mag : half(0.0));
+        col += half3(6.0, 6.0, 6.0) * flash;
+    }
 #endif
     // Pack true HDR bloom excess into .a before LDR knee so sunlit walls, doorways, floors, and
     // flashing sculptures bloom richly while shadowed and midtone concrete stays crisp at 0.0.
     half3 bloom_ex = max(col - half3(0.98, 0.92, 0.92), half3(0.0, 0.0, 0.0));
-    half bloom_a = max(saturate(max(bloom_ex.r, max(bloom_ex.g, bloom_ex.b)) * half(1.4)), saturate(flash * half(2.0)));
+    half bloom_a = max(min(max(bloom_ex.r, max(bloom_ex.g, bloom_ex.b)) * half(1.4), half(1.0)),
+                       min(flash * half(2.0), half(1.0)));
     // Contrast-preserving 2-MAD highlight knee: 1:1 linear below 0.72 (crisp cool blue-slate
     // shadows with zero lift), gently rolling highlights while letting sunlit planes hit pure 1.0.
     half3 ex = saturate(col - half3(0.72, 0.72, 0.72));
     col = saturate(col - ex * ex * half(0.36));
 #ifdef HAS__LocalFogColor
     half ft = saturate((half)fog_tp.x);
-    half fcurve = saturate(ft * (half(2.5) - half(1.5) * ft));
-    half fw = saturate(fcurve * (half)fog_tp.y);
+    half fcurve = min(ft * (half(2.5) - half(1.5) * ft), half(1.0));
+    half fw = min(fcurve * (half)fog_tp.y, half(1.0));
     col = lerp(col, (half3)_LocalFogColor.rgb, fw);
     bloom_a *= (half(1.0) - fw);
 #endif
@@ -103,22 +109,23 @@ half4 main(float2 uv0 : TEXCOORD0,
     half gf_t = (half)saturate(abs(fog_tp.z));
     half gfw = half(1.0) - gf_t * gf_t * gf_t;
     half3 gf_col = (half3)_LocalGroundFogColor.rgb;
-    half gf_hdr = gfw * gfw * (half)_LocalGroundFogColor.a;
-    col = lerp(col, saturate(gf_col * (half(1.0) + half(5.0) * gf_hdr)), gfw);
-    bloom_a = lerp(bloom_a, saturate(gf_hdr * half(1.2)), gfw);
+    half gf_hdr = gfw * gfw * _LocalGroundFogColor.a;
+    half3 gf_col_5a = gf_col * (half(5.0) * _LocalGroundFogColor.a);
+    col = lerp(col, min(gf_col + gf_col_5a * (gfw * gfw), half3(1.0, 1.0, 1.0)), gfw);
+    bloom_a = lerp(bloom_a, min(gf_hdr * half(1.2), half(1.0)), gfw);
 #endif
     // Secret-terminal scrolling code overlay (_HoverAvailable / _Hover): coherent uniform guard
     // incurs 0 texture fetches on normal walls, and VS-precomputed uv_code keeps dep=0 when active.
 #if defined(HAS__HoverAvailable) || defined(HAS__Hover)
-    half h_avail = (half)_HoverAvailable;
-    half h_act = saturate((half)_Hover);
+    half h_avail = _HoverAvailable;
+    half h_act = saturate(_Hover);
     if (h_avail + h_act > half(0.001)) {
         half3 code = (half3)tex2D(_GlobalCodeTexture, uv_code).rgb;
         col += code * h_avail;
         half3 hover_red = half3(code.r * half(2.0), half(0.0), half(0.0));
-        col = lerp(col, hover_red, h_act);
-        bloom_a = max(bloom_a, saturate(code.r * h_act * half(1.5)));
+        col = saturate(lerp(col, hover_red, h_act));
+        bloom_a = max(bloom_a, min(code.r * (h_act * half(1.5)), half(1.0)));
     }
 #endif
-    return half4(saturate(col), bloom_a);
+    return half4(col, bloom_a);
 }

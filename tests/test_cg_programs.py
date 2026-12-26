@@ -47,7 +47,7 @@ ZERO_ALPHA_VERIFIED_PASS_ALLOWLIST = frozenset({
     ("Legacy Shaders/Transparent/Cutout/Diffuse", 1),
     ("Legacy Shaders/Transparent/Cutout/Diffuse", 3),
     ("Standard", 1),
-    ("Hidden/BlurAndFlares", 2),
+    ("Hidden/BlurAndFlares", 1),
 })
 
 REQUIRED_ENTRIES = (
@@ -72,6 +72,7 @@ REQUIRED_ENTRIES = (
     ("XULM/postprocess/show Alpha", 0),
     ("XULM/postprocess/znaczek", 0),
     # Cheap Vita Dual-Kawase Bloom
+    ("Hidden/BlurAndFlares", 1),
     ("Hidden/BlurAndFlares", 2),
     ("Hidden/BlurAndFlares", 3),
     ("Hidden/BlurAndFlares", 4),
@@ -487,10 +488,10 @@ class CgProgramsTests(unittest.TestCase):
             src = (CG_DIR / name).read_text(encoding="utf-8")
             self.assertIn("bloom_a", src, f"{name} must pack dynamic bloom_a (not constant 1.0)")
 
-        # Dual-Kawase bloom passes 2/3/4 use vita-bloom-blur.vert.cg to precompute all 4 non-dependent
+        # Dual-Kawase bloom passes 1/2/3/4 use vita-bloom-blur.vert.cg to precompute all 4 non-dependent
         # tap UVs from VS _Offsets (fixing the real-Vita defines:none FP bug on BlurAndFlares).
         entries, _files = _parse_manifest(MANIFEST)
-        for pa in (2, 3, 4):
+        for pa in (1, 2, 3, 4):
             vs_list = [vs for sh, p, _kws, vs, _fs, _bl in entries
                        if sh == "Hidden/BlurAndFlares" and p == pa]
             self.assertEqual(vs_list, ["vita-bloom-blur.vert.cg"], f"BlurAndFlares pass {pa} must use vita-bloom-blur.vert.cg")
@@ -503,6 +504,7 @@ class CgProgramsTests(unittest.TestCase):
         # Dual-Kawase bloom shaders stay lean (4 non-dependent taps down/up, 2 taps 3D composite,
         # 3 taps dual-scale menu/ASCII composite, no pow/rsqrt/clip).
         for name, max_taps in (
+            ("vita-bloom-down0-3d.frag.cg", 4),
             ("vita-bloom-down0.frag.cg", 4),
             ("vita-bloom-down1.frag.cg", 4),
             ("vita-bloom-up.frag.cg", 4),
@@ -513,9 +515,15 @@ class CgProgramsTests(unittest.TestCase):
             code = "\n".join(line.split("//", 1)[0] for line in src.splitlines())
             self.assertEqual(len(re.findall(r"\btex2D\s*\(", code)), max_taps, name)
             self.assertNotRegex(code, r"\b(?:pow|rsqrt|clip)\s*\(", name)
+        down0_3d = (CG_DIR / "vita-bloom-down0-3d.frag.cg").read_text(encoding="utf-8")
+        self.assertIn("s0.rgb * s0.a", down0_3d)
+        self.assertIn("half(0.88)", down0_3d)
+        self.assertIn("half(0.72)", down0_3d)
+        self.assertIn("TEXCOORD3", down0_3d)
+        self.assertIn("half(0.0));", down0_3d)
+        self.assertNotIn("if (", down0_3d)
+        self.assertNotIn("HAS_", down0_3d, "BlurAndFlares pass 1 reflects zero FP uniforms")
         down0 = (CG_DIR / "vita-bloom-down0.frag.cg").read_text(encoding="utf-8")
-        self.assertIn("s0.rgb * s0.a", down0)
-        self.assertIn("half(1.6)", down0)
         self.assertIn("TEXCOORD3", down0)
         self.assertIn("lerp(avg, peak, half(0.85))", down0)
         self.assertIn("hdr_boost", down0)
@@ -524,7 +532,8 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("half(18.0)", down0)
         self.assertIn("lerp(r_avg, r_max, half(0.85))", down0)
         self.assertIn("half3(0.48, 0.008, 0.015)", down0)
-        self.assertIn("half(0.0));", down0)
+        self.assertIn("half(1.0));", down0)
+        self.assertNotIn("if (", down0)
         down1 = (CG_DIR / "vita-bloom-down1.frag.cg").read_text(encoding="utf-8")
         self.assertIn("red_dom", down1)
         self.assertIn("lerp(avg, peak, red_dom * (half(0.55) * t0.a))", down1)
@@ -534,7 +543,7 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("tex2D(_MainTex, uv)", comp)
         self.assertIn("tex2D(_LowRez, uv)", comp)
         self.assertIn("half(1.15) - half(0.35) * scene", comp)
-        self.assertIn("half(3.0) - half(2.0) * col", comp)
+        self.assertIn("half(0.78) + col * (half(0.66) - half(0.44) * col)", comp)
         self.assertIn("half3(0.17, 0.35, 0.45)", comp)
         self.assertIn("_Offsets.y", comp)
         mcomp = (CG_DIR / "vita-bloom-menu-composite.frag.cg").read_text(encoding="utf-8")
@@ -543,6 +552,7 @@ class CgProgramsTests(unittest.TestCase):
         self.assertIn("tex2D(_FgOverlap, uv)", mcomp)
         self.assertIn("HAS__FgOverlap_ST", mcomp)
         self.assertNotIn("half(3.0) - half(2.0) * col", mcomp)
+        self.assertNotIn("half(0.78) + col *", mcomp)
         menu_p9 = [(vs, fs) for sh, pa, _kws, vs, fs, _bl in entries
                    if sh == "Hidden/Dof/DepthOfFieldHdr" and pa == 9]
         self.assertEqual(menu_p9, [("blit.vert.cg", "vita-bloom-menu-composite.frag.cg")])
@@ -657,11 +667,15 @@ class CgProgramsTests(unittest.TestCase):
 
         mon_vs = (CG_DIR / "monitor-screen.vert.cg").read_text(encoding="utf-8")
         mon_fs = (CG_DIR / "monitor-screen.frag.cg").read_text(encoding="utf-8")
-        for sym in ("0.1323", "w.y * 7.0 + w.z * 1.3", "_LocalShowFog", "_LocalShowGroundFog"):
+        for sym in ("0.1323", "w.y * 7.0 + w.z * 1.3", "_LocalShowFog", "_LocalShowGroundFog",
+                    "_NumX", "_NumY", "_PlaybackSpeed", "_GlobalScaledTime", "_TimeOffset",
+                    "_PositionOffset", "_GlobalUnscaledTime", "o_uv0", "o_uv1"):
             self.assertIn(sym, mon_vs)
-        for sym in ("_GlobalScaledTime", "_TimeOffset", "_PositionOffset", "_GlobalUnscaledTime",
+        for sym in ("tex2D(_MainTex, uv0)", "tex2D(_MainTex, uv1)",
                     "_LocalFogColor", "_LocalGroundFogColor", "bloom_a"):
             self.assertIn(sym, mon_fs)
+        mon_fs_code = "\n".join(l.split("//", 1)[0] for l in mon_fs.splitlines())
+        self.assertNotRegex(mon_fs_code, r"\b(?:sin|cos|floor|rsqrt|pow)\s*\(")
 
         for pa in (0, 3):
             self.assertEqual(by_sp[("XULM/Dogball - simple 0.1", pa)][:2],
