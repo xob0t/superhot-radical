@@ -43,6 +43,26 @@ Build Radical with `-DRADICAL_PHYSICS3D=ON -DRADICAL_NAVMESH=ON` and run `python
 
 Run timing gates unprofiled, real-time (no `RADICAL_FIXED_DT`, no screenshots), with a `--vita-test-controls` VPK and Radical's locked console runner (`--screen off`, sandbox save). Restore the release VPK afterward.
 
+### Core stage 3 combat
+
+The entrance to TowerTop3 is too light to qualify this fight. Use a sandbox save that resumes Core
+from the menu and a local pack containing the consolidated scene. Run
+`python -I scripts/vita/core3_overlay.py` to generate `work/core3-overlay/level33`.
+The script verifies the source against staging.json and exchanges two inactive controller names
+in the copy, so the first spawn plays the third timeline. Do not put this fixture in the retail pack.
+Only the first life is valid because the names also affect restart selection.
+
+Under the target console's lock, put that single file in the title's test save sandbox under
+`core3-overlay/level33` after seeding the save. Use the locked console runner with
+`--frames 645 --screen off --input scripts/vita/core3-input.txt --env RADICAL_AUDIO=device-silent`
+and `--env RADICAL_DATA_OVERLAY=ux0:data/radical-test/SPHT00001/core3-overlay`. Leave fixed time,
+screenshots and profiling off. Clean up the sandbox after the run.
+
+`python -I scripts/vita/check_perf.py <run-directory> --scene core3` checks frames 505 through 644
+including the full-speed strafe and shots. It requires the overlay, third controller, both opening
+casualties, scripted movement and fire, and no restart. The default display budget is zero missed
+refreshes. A successful process exit alone does not qualify the run.
+
 ### Replay Regression (`tools/check_vita_replay.py`)
 
 ```powershell

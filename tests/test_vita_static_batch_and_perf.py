@@ -208,6 +208,23 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
             rows.append(f"{f}\t{work_ms:.2f}\t{frame_ms:.2f}\t{gpu_wait:.2f}\t120\t1\t{disp_missed}\t{disp_max_ms:.2f}\n")
         (root / "frames.tsv").write_text("".join(rows), encoding="utf-8")
 
+    def test_core3_requires_real_phase_combat_and_rejects_reloads(self):
+        scene = "I scene    LoadScene(33 'TowerTop3', mode=Single) -> handle 3 [frame 102]\n"
+        combat = ("I serialize level33: from the overlay sandbox\n"
+                  "I player   messages of TowerTop3FlowControlVariant3: Start Update\n"
+                  "I input-script frame 515: axis joystick1 0 1\n"
+                  "I input-script frame 535: button joystick1 5 down\n"
+                  + "I objects  AddComponent(GlassBreaker) on 'Hips'\n" * 2)
+
+        def errors(text):
+            return check_perf.check_combat_validity("core3", check_perf.parse_log_evidence(text))
+
+        self.assertEqual(errors(scene + combat), [])
+        self.assertTrue(errors(scene))
+        self.assertTrue(errors(scene + combat.replace("Variant3", "Variant0")))
+        self.assertTrue(errors(scene + combat.replace("535", "500")))
+        self.assertTrue(errors(scene + combat + scene.replace("102", "620")))
+
     def test_check_perf_passes_valid_combat_and_rejects_fake_idle(self):
         with tempfile.TemporaryDirectory() as tmp:
             good = Path(tmp) / "good"

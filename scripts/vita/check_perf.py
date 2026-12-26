@@ -18,7 +18,7 @@ Combat-validity assertions for `hallOfFame` (`--scene hallOfFame` or auto-detect
 
 Usage:
     python -I scripts/vita/check_perf.py <run_dir_or_frames_tsv>
-        [--scene auto|hallOfFame|CageFight|generic]
+        [--scene auto|hallOfFame|CageFight|core3|generic]
         [--window FIRST-LAST] [--no-combat-check] [--allow-profiled]
         [--max-cpu-p95 MS] [--max-over-budget-pct PCT] [--max-missed N]
         [--json]
@@ -124,6 +124,11 @@ def parse_log_evidence(log_text: str) -> dict:
 
     return {
         "scene_loads": scene_loads,
+        "core3": "messages of TowerTop3FlowControlVariant3:" in log_text,
+        "core3_overlay": "level33: from the overlay " in log_text,
+        "core3_move": "input-script frame 515: axis joystick1 0 1" in log_text,
+        "core3_shot": "input-script frame 535: button joystick1 5 down" in log_text,
+        "ragdolls": log_text.count("AddComponent(GlassBreaker) on 'Hips'"),
         "contact_shadows": contact_shadows,
         "wpn_pistol_fire": pistol_fire,
         "enemy_shotgun_fire": enemy_shotgun_fire,
@@ -149,6 +154,8 @@ def detect_scene(evidence: dict) -> str:
 
 def default_window_for(frames: dict[int, dict], evidence: dict, scene: str) -> tuple[int, int]:
     max_f = max(frames)
+    if scene == "core3":
+        return 505, 644
     if scene == "hallOfFame":
         # Default to the active combat stretch of the first hallOfFame attempt
         # (starting 40 frames after scene load or at f420 if long enough, stopping
@@ -169,6 +176,17 @@ def default_window_for(frames: dict[int, dict], evidence: dict, scene: str) -> t
 
 def check_combat_validity(scene: str, evidence: dict) -> list[str]:
     failures = []
+    if scene == "core3":
+        loads = evidence["scene_loads"]
+        core = [f for f, index, name in loads if index == 33 and name == "TowerTop3"]
+        if len(core) != 1 or not 95 <= core[0] <= 110 or any(f > core[0] for f, _, _ in loads):
+            failures.append("expected one Core load near frame 102 without a restart")
+        if not evidence["core3_overlay"] or not evidence["core3"]:
+            failures.append("missing Core stage 3 overlay or flow controller")
+        if not evidence["core3_move"] or not evidence["core3_shot"]:
+            failures.append("missing scripted movement or fire")
+        if evidence["ragdolls"] < 2:
+            failures.append("missing the two opening casualties")
     if scene == "hallOfFame":
         if evidence["contact_shadows"] < 5:
             failures.append(f"VitaContactShadow={evidence['contact_shadows']} < 5 (enemies did not engage)")
@@ -272,7 +290,7 @@ def resolve_inputs(target: Path) -> tuple[Path, Path]:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("target", type=Path, help="Vita/PC run directory or frames.tsv path")
-    ap.add_argument("--scene", default="auto", choices=("auto", "hallOfFame", "CageFight", "generic"))
+    ap.add_argument("--scene", default="auto", choices=("auto", "hallOfFame", "CageFight", "core3", "generic"))
     ap.add_argument("--window", type=parse_window, metavar="FIRST-LAST", help="inclusive frame range")
     ap.add_argument("--no-combat-check", action="store_true", help="skip combat-validity assertions")
     ap.add_argument("--allow-profiled", action="store_true", help="allow profiled/fixed-dt/screenshot runs")
@@ -286,6 +304,9 @@ def main(argv=None) -> int:
         frames_path, log_path = resolve_inputs(args.target)
         frames = load_frames_tsv(frames_path)
         log_text = log_path.read_text(encoding="utf-8", errors="replace")
+        run_file = log_path.with_name("run.txt")
+        if run_file.is_file():
+            log_text += "\n" + run_file.read_text(encoding="utf-8", errors="replace")
         evidence = parse_log_evidence(log_text)
         scene = detect_scene(evidence) if args.scene == "auto" else args.scene
         first, last = args.window if args.window else default_window_for(frames, evidence, scene)
@@ -303,6 +324,14 @@ def main(argv=None) -> int:
         if evidence["has_shots"]:
             failures.append("run had RADICAL_RENDER_SHOT enabled (readbacks invalidate timings)")
 
+    if scene == "core3" and not args.no_combat_check:
+        if first > 515 or last < 580:
+            failures.append("Core stage 3 window must include the movement burst at 515-580")
+        if not metrics["has_disp"] or metrics["disp_flips"] <= 0:
+            failures.append("Core stage 3 requires Vita display counters")
+        if args.max_missed is None:
+            args.max_missed = 0
+
     if not args.no_combat_check:
         failures.extend(check_combat_validity(scene, evidence))
 
@@ -317,6 +346,8 @@ def main(argv=None) -> int:
         "scene": scene,
         "frames_tsv": str(frames_path),
         "combat_evidence": {
+            "core3": evidence["core3"],
+            "ragdolls": evidence["ragdolls"],
             "VitaContactShadow": evidence["contact_shadows"],
             "wpn_pistol_fire": evidence["wpn_pistol_fire"],
             "enemy_shotgun_fire": evidence["enemy_shotgun_fire"],
