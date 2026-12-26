@@ -1,13 +1,13 @@
 """Builds SUPERHOT for the PS Vita (`SPHT00001`) via Radical's dn2cpp pipeline.
 
 Matches the release shader, LiveArea, and trophy policy of xob0t/rubinite-radical and xob0t/mrb-radical:
-- Release builds (`--release`, and the default when no shader mode is passed) export
+- Release builds (`--release`) export
   `app0:cg-jobs.bin` (`--first-launch-shaders`) so the PS Vita compiles shaders on first
   launch using `libshacccg.suprx`, resuming from checkpoints if interrupted. Release builds
   refuse precompiled caches, `--no-livearea`, `--no-trophies`, and test controls, and verify
   the resulting VPK.
-- Local development builds can pass `--precompile-shaders` (uses local PC `psp2cgc` when
-  available, or Vita3K fallback, packing `app0:shader-cache.bin`) or `--vita-shader-cache DIR`
+- Local development builds default to `--precompile-shaders` (uses local PC `psp2cgc` when
+  available, or Vita3K fallback, packing `app0:shader-cache.bin`). Pass `--vita-shader-cache DIR`
   for fast iteration without on-device first-launch compilation, or `--no-shaders` for
   on-demand runtime compilation.
 - When running the `vpk` stage (including default all-stage builds), this wrapper automatically
@@ -247,13 +247,13 @@ def shader_mode(args, *, release=False):
         if _has_opt(args, "vita-test-controls"):
             raise ValueError("Release builds cannot enable --vita-test-controls.")
         return "first-launch"
-    if has_precomp:
-        return "precompile"
+    if has_first:
+        return "first-launch"
     if has_cache:
         return "cache"
     if has_none:
         return "on-demand"
-    return "first-launch"
+    return "precompile"
 
 
 def verify_release_vpk(vpk_path):
@@ -350,6 +350,8 @@ def build_command(engine, game, args, *, schemas=None, release=False, livearea=N
     if needs_package_or_vpk(forwarded):
         if mode == "first-launch" and not _has_opt(forwarded, "first-launch-shaders"):
             extra.append("--first-launch-shaders")
+        if mode == "precompile" and not _has_opt(forwarded, "precompile-shaders"):
+            extra.append("--precompile-shaders")
         if mode in ("first-launch", "precompile"):
             if not _has_opt(forwarded, "schemas"):
                 extra += ["--schemas", str(port.SCHEMAS if schemas is None else schemas)]

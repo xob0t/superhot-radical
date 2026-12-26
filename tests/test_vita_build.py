@@ -39,24 +39,38 @@ class VitaBuildWrapperTests(unittest.TestCase):
         self.game = self.root / "SUPERHOT"
         self.schemas = self.root / "typetrees"
 
-    def test_defaults_to_first_launch_shaders_with_schemas(self):
+    def test_defaults_to_precompiled_shaders_with_schemas(self):
         cmd = vita_build.build_command(self.engine, self.game, ["package", "vpk"], schemas=self.schemas)
         self.assertIn("--arch", cmd)
         self.assertEqual(cmd[cmd.index("--arch") + 1], "armv7")
         self.assertEqual(cmd[cmd.index("--backend") + 1], "dn2cpp")
         self.assertIn("--vita-opt=-O2", cmd)
         self.assertNotIn("--dn2cpp-float-semantics", cmd)
-        self.assertIn("--first-launch-shaders", cmd)
-        self.assertNotIn("--precompile-shaders", cmd)
+        self.assertNotIn("--first-launch-shaders", cmd)
+        self.assertEqual(cmd.count("--precompile-shaders"), 1)
         self.assertEqual(cmd[cmd.index("--schemas") + 1], str(self.schemas))
         self.assertEqual(cmd[cmd.index("--radical-exe") + 1], str(self.exe))
+
+    def test_release_and_explicit_first_launch(self):
+        for release, args in [(True, []), (False, ["--first-launch-shaders"])]:
+            with self.subTest(release=release):
+                cmd = vita_build.build_command(self.engine, self.game, args, release=release)
+                self.assertEqual(cmd.count("--first-launch-shaders"), 1)
+                self.assertNotIn("--precompile-shaders", cmd)
+                self.assertIn("--schemas", cmd)
+
+    def test_explicit_cache_skips_precompile(self):
+        cmd = vita_build.build_command(self.engine, self.game, ["--vita-shader-cache", "cache", "vpk"])
+        self.assertNotIn("--precompile-shaders", cmd)
+        self.assertNotIn("--first-launch-shaders", cmd)
+        self.assertIn("--vita-shader-cache", cmd)
 
     def test_local_precompile_shaders_still_supported(self):
         cmd = vita_build.build_command(
             self.engine, self.game, ["--precompile-shaders", "--vita-test-controls", "package", "vpk"],
             schemas=self.schemas,
         )
-        self.assertIn("--precompile-shaders", cmd)
+        self.assertEqual(cmd.count("--precompile-shaders"), 1)
         self.assertNotIn("--first-launch-shaders", cmd)
         self.assertIn("--vita-test-controls", cmd)
         self.assertEqual(cmd[cmd.index("--schemas") + 1], str(self.schemas))
@@ -72,6 +86,7 @@ class VitaBuildWrapperTests(unittest.TestCase):
         cmd = vita_build.build_command(self.engine, self.game, ["recover", "repair", "link", "il2cpp"],
                                        schemas=self.schemas)
         self.assertNotIn("--first-launch-shaders", cmd)
+        self.assertNotIn("--precompile-shaders", cmd)
         self.assertNotIn("--schemas", cmd)
 
     def test_release_mode_rejects_precompiled_shaders_and_test_controls(self):
