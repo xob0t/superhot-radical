@@ -11,6 +11,7 @@ SCRIPTOPT_COMPAT = REPO / "recovered" / "compat" / "VitaScriptOpt.cs"
 SCRIPTOPT_PASS = REPO / "recovered" / "passes" / "VitaScriptOpt.cs"
 STATIC_BATCH_COMPAT = REPO / "recovered" / "compat" / "VitaStaticBatch.cs"
 SPAWN_EFFECT_COMPAT = REPO / "recovered" / "compat" / "VitaSpawnEffect.cs"
+ENEMY_COMBINE_COMPAT = REPO / "recovered" / "compat" / "VitaEnemyCombine.cs"
 
 
 def _extract_method(src: str, signature_prefix: str) -> str:
@@ -269,6 +270,99 @@ class VitaSuppressRestoreContractTests(unittest.TestCase):
 
         clear_fn = _extract_method(src, "internal static void ClearForUnloadedScene(")
         self.assertIn("e.Renderer != null ? e.Renderer.gameObject : e.DestroyOnFinish", clear_fn)
+
+    def test_vita_enemy_combine_suppress_restore_and_uncombine_contracts(self):
+        comb_src = ENEMY_COMBINE_COMPAT.read_text(encoding="utf-8")
+        pass_src = SCRIPTOPT_PASS.read_text(encoding="utf-8")
+        opt_src = SCRIPTOPT_COMPAT.read_text(encoding="utf-8")
+
+        # 1. Combine must suppress individual part SMRs directly (never via RendererWrapper.enabled = false)
+        #    so SHReplays OnDisableRenderer is not fired while combined.
+        try_comb = _extract_method(comb_src, "static bool TryCombineBody(")
+        self.assertIn("partSmrs[i].enabled = false;", try_comb)
+        self.assertNotIn("partWrappers[i].enabled = false", try_comb)
+        self.assertIn("s_CombinedMeshCache", comb_src)
+        self.assertIn("combinedGo.SetActive(true);", try_comb)
+
+        # 2. Uncombine must deactivate CombinedGo and unconditionally restore all part SMRs.
+        uncomb = _extract_method(comb_src, "static void UncombineState(")
+        self.assertIn("state.UnifiedSmr.enabled = false;", uncomb)
+        self.assertIn("state.CombinedGo.SetActive(false);", uncomb)
+        self.assertIn("smr.enabled = true;", uncomb)
+        self.assertIn("s_WrapperToState.Remove(", uncomb)
+
+        # 3. RendererWrapper.get_enabled/set_enabled/Flush contracts preserve SHReplays visibility
+        #    and uncombine on hide or diverging material flush.
+        on_set = _extract_method(comb_src, "public static bool OnWrapperSetEnabled(")
+        self.assertIn("if (!value)", on_set)
+        self.assertIn("UncombineState(state, false);", on_set)
+
+        on_flush = _extract_method(comb_src, "public static void OnWrapperFlushed(")
+        self.assertIn("UncombineState(state, false);", on_flush)
+
+        # 4. Scene unload must release cached combined Meshes and clear all lookup maps.
+        unload_fn = _extract_method(comb_src, "internal static void OnSceneUnloaded(")
+        self.assertIn("DestroyImmediate(kv.Value)", unload_fn)
+        self.assertIn("s_CombinedMeshCache.Clear()", unload_fn)
+        self.assertIn("VitaEnemyCombine.OnSceneUnloaded(unloadedScene);", opt_src)
+        self.assertIn("VitaEnemyCombine.PruneDeadStates();", opt_src)
+
+        # 5. Pass must hook every uncombine trigger (cut/shatter/ragdoll/kill/head/spawn/material switch/wrapper).
+        w10_fn = _extract_method(pass_src, "static int PatchWave10CoreCombatCpuOpt(")
+        for required_hook in (
+            '"TickAndSyncPejAiBody"',
+            '"OnBodyStunned"',
+            '"UncombineBody"',
+            '"UncombineForCutter"',
+            '"UncombineForPart"',
+            '"UncombineForGameObject"',
+            '"IsWrapperSuppressed"',
+            '"OnWrapperSetEnabled"',
+            '"OnWrapperFlushed"',
+            '"EnableBodyMeshCutting"',
+            '"RemoveBodyPart"',
+            '"HideOriginalMesh"',
+            '"set_IsArmored"',
+            '"SetupSpawnEffect"',
+            '"StartSwitchEffect"',
+            '"StopSwitchEffect"',
+            '"ReplaceHead"',
+            '"SetMaterial"',
+        ):
+            self.assertIn(required_hook, w10_fn, f"Missing VitaEnemyCombine hook {required_hook}")
+
+    def test_idle_spawn_and_matswitch_auto_disable_always_reenables_on_start_stop(self):
+        pass_src = SCRIPTOPT_PASS.read_text(encoding="utf-8")
+        w10_fn = _extract_method(pass_src, "static int PatchWave10CoreCombatCpuOpt(")
+
+        # EnemySpawnEffect disables only when SkipEffect returns early or !spawn.
+        self.assertIn("auto-disabled idle EnemySpawnEffect after spawn completes or is skipped", w10_fn)
+        # MaterialSwitchEffectManager disables only when !switchToRed && !switchToBlack, and re-enables in both Start/Stop.
+        self.assertIn("foreach (MethodDefinition wakeM in new[] { msStart, msStop })", w10_fn)
+        self.assertIn("OpCodes.Ldc_I4_1", w10_fn)
+        self.assertIn("auto-disabled idle MaterialSwitchEffectManager (re-enabled in Start/StopSwitchEffect)", w10_fn)
+
+    def test_camera_effects_active_list_tracks_state_transitions_and_prunes_on_unload(self):
+        opt_src = SCRIPTOPT_COMPAT.read_text(encoding="utf-8")
+        pass_src = SCRIPTOPT_PASS.read_text(encoding="utf-8")
+
+        state_fn = _extract_method(opt_src, "public static void OnCameraEffectInterpolatorStateChanged(")
+        self.assertIn("if (state == 1)", state_fn)
+        self.assertIn("s_ActiveCameraInterps.Add(interp);", state_fn)
+
+        tick_fn = _extract_method(opt_src, "public static void TickActiveCameraInterpolators(")
+        self.assertIn("if (count == 0)", tick_fn)
+        self.assertIn("interp.InterpolatorUpdate(step);", tick_fn)
+        self.assertIn("if (needCompact)", tick_fn)
+
+        prune_fn = _extract_method(opt_src, "static void PruneWave10SceneCaches(")
+        self.assertIn("s_IKSolverCache.Clear();", prune_fn)
+        self.assertIn("s_ActiveCameraInterps", prune_fn)
+        self.assertIn("ShouldDropForScene(interp, unloadedScene, hasUnloadedScene)", prune_fn)
+
+        w10_fn = _extract_method(pass_src, "static int PatchWave10CoreCombatCpuOpt(")
+        self.assertIn('"OnCameraEffectInterpolatorStateChanged"', w10_fn)
+        self.assertIn('"TickActiveCameraInterpolators"', w10_fn)
 
 
 if __name__ == "__main__":

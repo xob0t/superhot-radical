@@ -128,6 +128,7 @@ static class VitaScriptOpt
             sites += PatchWave7AudioAndShatter(module, coreRef, scriptOptType, VitaIl.CompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
             sites += PatchWave8WeaponFold(module, coreRef, scriptOptType, changed, log, errors);
             sites += PatchWave9CallbackStorms(module, coreRef, scriptOptType, changed, log, errors);
+            sites += PatchWave10CoreCombatCpuOpt(module, coreRef, scriptOptType, changed, log, errors);
             sites += PatchGameplayNreGuards(module, coreRef, scriptOptType, changed, log, errors);
             sites += StripEmptyPhysicsCallbacks(module, log);
         }
@@ -7802,6 +7803,937 @@ static class VitaScriptOpt
         foreach (TypeDefinition nested in td.NestedTypes)
             count += StripEmptyPhysicsCallbacksInType(nested);
         return count;
+    }
+
+    // =========================================================================
+    // 20. Wave 10: Core Combat CPU & Draw-Call Optimizations
+    //     20a. Unified intact living enemy SkinnedMeshRenderer (VitaEnemyCombine)
+    //     20b. Buffered managed FinalIK solver (IKSolverAim + IKSolverCCD)
+    //     20c. Bullet.Update volume dedup, localRotation spin, velocity cache & dirty Reset
+    //     20d. Auto-disable idle EnemySpawnEffect & MaterialSwitchEffectManager
+    //     20e. AppHotswitch.Update float boxing elimination (Scramble.Fill == 0f)
+    //     20f. AudioManager.Update zero-alloc Audios compaction + drop redundant gameObject check
+    //     20g. CameraEffectsManager.Update active-running interpolator list
+    // =========================================================================
+
+    static int PatchWave10CoreCombatCpuOpt(
+        ModuleDefinition module,
+        AssemblyNameReference coreRef,
+        TypeReference scriptOptType,
+        List<MethodDefinition> changed,
+        List<string> log,
+        List<string> errors)
+    {
+        int sites = 0;
+
+        TypeReference enemyCombineType = VitaIl.CompatType(module, "VitaEnemyCombine");
+        const string EnemyCombineCompatType = "SHCompat.VitaEnemyCombine";
+
+        var objType = new TypeReference("UnityEngine", "Object", module, coreRef);
+        var compType = new TypeReference("UnityEngine", "Component", module, coreRef);
+        var goType = new TypeReference("UnityEngine", "GameObject", module, coreRef);
+        var tfType = new TypeReference("UnityEngine", "Transform", module, coreRef);
+        var behaviourType = new TypeReference("UnityEngine", "Behaviour", module, coreRef);
+        var vec3Type = new TypeReference("UnityEngine", "Vector3", module, coreRef, true);
+        var mrType = new TypeReference("UnityEngine", "MeshRenderer", module, coreRef);
+        var getGoRef = VitaIl.InstRef(compType, goType, "get_gameObject");
+        var getTfRef = VitaIl.InstRef(compType, tfType, "get_transform");
+        var setBehEnabledRef = VitaIl.InstRef(behaviourType, module.TypeSystem.Void, "set_enabled", module.TypeSystem.Boolean);
+
+        // ---------------------------------------------------------------------
+        // 20a. Unified Intact Living Enemy SkinnedMeshRenderer (VitaEnemyCombine)
+        // ---------------------------------------------------------------------
+        TypeDefinition aiBodyType = module.GetType("PejAiBody");
+        TypeDefinition bmcType = module.GetType("BodyMeshCutter");
+        TypeDefinition bpmcType = module.GetType("BodyPartMeshCutter");
+        TypeDefinition rwType = module.GetType("RendererWrapper");
+        TypeDefinition spawnFxType = module.GetType("EnemySpawnEffect");
+        TypeDefinition matSwitchType = module.GetType("MaterialSwitchEffectManager");
+
+        if (aiBodyType == null || bmcType == null || bpmcType == null ||
+            rwType == null || spawnFxType == null || matSwitchType == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 10 missing core enemy/renderer types for VitaEnemyCombine");
+        }
+        else
+        {
+            var tickBodyRef = VitaIl.StaticRef(
+                enemyCombineType, module.TypeSystem.Boolean, "TickAndSyncPejAiBody",
+                aiBodyType, module.TypeSystem.Single, module.TypeSystem.Single,
+                module.TypeSystem.Int32, module.TypeSystem.Int32,
+                module.TypeSystem.Boolean, module.TypeSystem.Boolean);
+            var onStunRef = VitaIl.StaticRef(enemyCombineType, module.TypeSystem.Boolean, "OnBodyStunned", aiBodyType);
+            var uncombBodyRef = VitaIl.StaticRef(enemyCombineType, module.TypeSystem.Void, "UncombineBody", aiBodyType, module.TypeSystem.Boolean);
+            var uncombCutterRef = VitaIl.StaticRef(enemyCombineType, module.TypeSystem.Void, "UncombineForCutter", bmcType, module.TypeSystem.Boolean);
+            var uncombPartRef = VitaIl.StaticRef(enemyCombineType, module.TypeSystem.Void, "UncombineForPart", bpmcType, module.TypeSystem.Boolean);
+            var uncombGoRef = VitaIl.StaticRef(enemyCombineType, module.TypeSystem.Void, "UncombineForGameObject", goType, module.TypeSystem.Boolean);
+            var isWrapSupRef = VitaIl.StaticRef(enemyCombineType, module.TypeSystem.Boolean, "IsWrapperSuppressed", rwType);
+            var onWrapSetEnRef = VitaIl.StaticRef(enemyCombineType, module.TypeSystem.Boolean, "OnWrapperSetEnabled", rwType, module.TypeSystem.Boolean);
+            var onWrapFlushRef = VitaIl.StaticRef(enemyCombineType, module.TypeSystem.Void, "OnWrapperFlushed", rwType);
+
+            int combineHooks = 0;
+
+            // 20a-1. PejAiBody.Update(): drive VitaEnemyCombine before the 11-renderer loop.
+            MethodDefinition aiBodyUpdate = VitaIl.Method(aiBodyType, "Update", 0);
+            FieldDefinition fPickupInt = VitaIl.Field(aiBodyType, "pickupEffectIntensity");
+            FieldDefinition fHotInt = VitaIl.Field(aiBodyType, "hotswitchEffectIntensity");
+            FieldDefinition fFocusH = VitaIl.Field(aiBodyType, "focusMaterialValueHandle");
+            FieldDefinition fHotH = VitaIl.Field(aiBodyType, "hotswitchMaterialValueHandle");
+            FieldDefinition fSpawnFx = VitaIl.Field(aiBodyType, "enemySpawnEffect");
+            FieldDefinition fMatSwitch = VitaIl.Field(aiBodyType, "materialSwitchManager");
+            FieldDefinition fKillNext = VitaIl.Field(aiBodyType, "killOnNextFixedUpdate");
+            FieldDefinition fSpawnCount = VitaIl.Field(spawnFxType, "SpawnEffectsCount");
+            FieldDefinition fSpawnFlag = VitaIl.Field(spawnFxType, "spawn");
+            FieldDefinition fIsSwitch = VitaIl.Field(matSwitchType, "IsSwitchingEffect");
+            FieldDefinition fSwBlack = VitaIl.Field(matSwitchType, "switchToBlack");
+            FieldDefinition fSwRed = VitaIl.Field(matSwitchType, "switchToRed");
+
+            if (aiBodyUpdate == null || fPickupInt == null || fHotInt == null || fFocusH == null ||
+                fHotH == null || fSpawnFx == null || fMatSwitch == null || fKillNext == null ||
+                fSpawnCount == null || fSpawnFlag == null || fIsSwitch == null || fSwBlack == null || fSwRed == null)
+            {
+                errors.Add("VitaScriptOpt: Wave 10 missing PejAiBody.Update fields for VitaEnemyCombine");
+            }
+            else if (!VitaIl.HasCallTo(aiBodyUpdate, EnemyCombineCompatType, "TickAndSyncPejAiBody"))
+            {
+                Instruction afterLoop = null;
+                Instruction skipCallAnchor = null;
+                foreach (Instruction ins in aiBodyUpdate.Body.Instructions)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if (skipCallAnchor == null && mr != null && mr.Name == "ShouldSkipPejAiBodyCleanReset" &&
+                        ins.Previous != null && ins.Previous.Previous != null && ins.Previous.Previous.OpCode == OpCodes.Ldarg_0)
+                    {
+                        skipCallAnchor = ins.Previous.Previous;
+                    }
+                    if (afterLoop == null && mr != null && mr.Name == "AvailablePickupEffectFadeOut" &&
+                        ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldarg_0)
+                    {
+                        afterLoop = ins.Previous;
+                    }
+                }
+                if (skipCallAnchor == null || afterLoop == null)
+                {
+                    errors.Add("VitaScriptOpt: Wave 10 could not find anchor in PejAiBody.Update()");
+                }
+                else
+                {
+                    Repairs.Cleanup.LongBranches(aiBodyUpdate.Body);
+                    aiBodyUpdate.Body.InitLocals = true;
+                    var vExtFx = new VariableDefinition(module.TypeSystem.Boolean);
+                    aiBodyUpdate.Body.Variables.Add(vExtFx);
+
+                    ILProcessor il = aiBodyUpdate.Body.GetILProcessor();
+                    // Keep skipCallAnchor as Nop in-place so existing branches from 17h land here first.
+                    Instruction origLdarg0 = il.Create(OpCodes.Ldarg_0);
+                    Instruction anchorNext = skipCallAnchor.Next;
+                    skipCallAnchor.OpCode = OpCodes.Nop;
+                    skipCallAnchor.Operand = null;
+
+                    var vSpawnObj = new VariableDefinition(spawnFxType);
+                    var vMatSwObj = new VariableDefinition(matSwitchType);
+                    aiBodyUpdate.Body.Variables.Add(vSpawnObj);
+                    aiBodyUpdate.Body.Variables.Add(vMatSwObj);
+
+                    Instruction sExt = il.Create(OpCodes.Ldc_I4_1);
+                    Instruction cSw = il.Create(OpCodes.Ldarg_0);
+                    Instruction cTick = il.Create(OpCodes.Ldarg_0);
+
+                    // vExtFx = (enemySpawnEffect != null && (SpawnEffectsCount > 0 || spawn))
+                    //       || (materialSwitchManager != null && (IsSwitchingEffect || switchToBlack || switchToRed));
+                    VitaIl.EmitBefore(il, anchorNext,
+                        il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Stloc, vExtFx),
+                        // spawnFx = this.enemySpawnEffect;
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fSpawnFx), il.Create(OpCodes.Stloc, vSpawnObj),
+                        il.Create(OpCodes.Ldloc, vSpawnObj), il.Create(OpCodes.Brfalse, cSw),
+                        il.Create(OpCodes.Ldloc, vSpawnObj), il.Create(OpCodes.Ldfld, fSpawnCount),
+                        il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Bgt, sExt),
+                        il.Create(OpCodes.Ldloc, vSpawnObj), il.Create(OpCodes.Ldfld, fSpawnFlag),
+                        il.Create(OpCodes.Brtrue, sExt),
+                        // matSw = this.materialSwitchManager;
+                        cSw, il.Create(OpCodes.Ldfld, fMatSwitch), il.Create(OpCodes.Stloc, vMatSwObj),
+                        il.Create(OpCodes.Ldloc, vMatSwObj), il.Create(OpCodes.Brfalse, cTick),
+                        il.Create(OpCodes.Ldloc, vMatSwObj), il.Create(OpCodes.Ldfld, fIsSwitch),
+                        il.Create(OpCodes.Brtrue, sExt),
+                        il.Create(OpCodes.Ldloc, vMatSwObj), il.Create(OpCodes.Ldfld, fSwBlack),
+                        il.Create(OpCodes.Brtrue, sExt),
+                        il.Create(OpCodes.Ldloc, vMatSwObj), il.Create(OpCodes.Ldfld, fSwRed),
+                        il.Create(OpCodes.Brfalse, cTick),
+                        sExt, il.Create(OpCodes.Stloc, vExtFx),
+                        // if (VitaEnemyCombine.TickAndSyncPejAiBody(this, pickup, hot, focusH, hotH, vExtFx, killNext)) goto afterLoop;
+                        cTick,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fPickupInt),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fHotInt),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fFocusH),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fHotH),
+                        il.Create(OpCodes.Ldloc, vExtFx),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fKillNext),
+                        il.Create(OpCodes.Call, tickBodyRef),
+                        il.Create(OpCodes.Brtrue, afterLoop),
+                        origLdarg0);
+
+                    if (!changed.Contains(aiBodyUpdate))
+                        changed.Add(aiBodyUpdate);
+                    combineHooks++;
+                    sites++;
+                }
+            }
+
+            // 20a-2. PejAiBody.Stun(Vector3): keep unified SMR active & skip 11-renderer _Focus=0 loop.
+            MethodDefinition aiBodyStun = VitaIl.Method(aiBodyType, "Stun", 1);
+            if (aiBodyStun != null && !VitaIl.HasCallTo(aiBodyStun, EnemyCombineCompatType, "OnBodyStunned"))
+            {
+                Instruction loopStart = null;
+                Instruction afterStunLoop = null;
+                foreach (Instruction ins in aiBodyStun.Body.Instructions)
+                {
+                    if (loopStart == null && ins.OpCode == OpCodes.Ldc_I4_0 &&
+                        ins.Next != null && ins.Next.OpCode == OpCodes.Stloc_0)
+                    {
+                        loopStart = ins;
+                    }
+                    var mr = ins.Operand as MethodReference;
+                    if (afterStunLoop == null && mr != null && mr.Name == "AvailablePickupEffectFadeOut" &&
+                        ins.Previous != null && ins.Previous.OpCode == OpCodes.Ldarg_0)
+                    {
+                        afterStunLoop = ins.Previous;
+                    }
+                }
+                if (loopStart != null && afterStunLoop != null)
+                {
+                    Repairs.Cleanup.LongBranches(aiBodyStun.Body);
+                    ILProcessor il = aiBodyStun.Body.GetILProcessor();
+                    // Keep loopStart as Nop so incoming branch from `if (controller != null)` lands on guard.
+                    Instruction origZero = il.Create(OpCodes.Ldc_I4_0);
+                    Instruction nextIns = loopStart.Next;
+                    loopStart.OpCode = OpCodes.Nop;
+                    loopStart.Operand = null;
+                    VitaIl.EmitBefore(il, nextIns,
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(OpCodes.Call, onStunRef),
+                        il.Create(OpCodes.Brtrue, afterStunLoop),
+                        origZero);
+                    if (!changed.Contains(aiBodyStun))
+                        changed.Add(aiBodyStun);
+                    combineHooks++;
+                    sites++;
+                }
+            }
+
+            // 20a-3. Immediate uncombine on PejAiBody.Kill / ReplaceHead / SetMaterial.
+            foreach (var spec in new[]
+            {
+                new { Name = "Kill", Params = 2, Perm = true },
+                new { Name = "ReplaceHead", Params = 1, Perm = true },
+                new { Name = "SetMaterial", Params = 1, Perm = false },
+            })
+            {
+                MethodDefinition md = VitaIl.Method(aiBodyType, spec.Name, spec.Params);
+                if (md != null && !VitaIl.HasCallTo(md, EnemyCombineCompatType, "UncombineBody"))
+                {
+                    Repairs.Cleanup.LongBranches(md.Body);
+                    ILProcessor il = md.Body.GetILProcessor();
+                    Instruction first = md.Body.Instructions[0];
+                    VitaIl.EmitBefore(il, first,
+                        il.Create(OpCodes.Ldarg_0),
+                        il.Create(spec.Perm ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0),
+                        il.Create(OpCodes.Call, uncombBodyRef));
+                    if (!changed.Contains(md))
+                        changed.Add(md);
+                    combineHooks++;
+                    sites++;
+                }
+            }
+
+            // 20a-4. Immediate uncombine on BodyMeshCutter.EnableBodyMeshCutting.
+            MethodDefinition bmcEnable = VitaIl.Method(bmcType, "EnableBodyMeshCutting", 0);
+            if (bmcEnable != null && !VitaIl.HasCallTo(bmcEnable, EnemyCombineCompatType, "UncombineForCutter"))
+            {
+                Repairs.Cleanup.LongBranches(bmcEnable.Body);
+                ILProcessor il = bmcEnable.Body.GetILProcessor();
+                Instruction first = bmcEnable.Body.Instructions[0];
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_1),
+                    il.Create(OpCodes.Call, uncombCutterRef));
+                if (!changed.Contains(bmcEnable))
+                    changed.Add(bmcEnable);
+                combineHooks++;
+                sites++;
+            }
+
+            // 20a-5. Immediate uncombine on BodyPartMeshCutter.RemoveBodyPart / HideOriginalMesh / set_IsArmored.
+            MethodDefinition bpmcRemove = bpmcType.Methods.SingleOrDefault(m => m.Name == "RemoveBodyPart" && m.HasBody && m.Parameters.Count == 5);
+            MethodDefinition bpmcHide = VitaIl.Method(bpmcType, "HideOriginalMesh", 0);
+            MethodDefinition bpmcSetArmor = VitaIl.Method(bpmcType, "set_IsArmored", 1);
+            foreach (MethodDefinition md in new[] { bpmcRemove, bpmcHide })
+            {
+                if (md != null && !VitaIl.HasCallTo(md, EnemyCombineCompatType, "UncombineForPart"))
+                {
+                    Repairs.Cleanup.LongBranches(md.Body);
+                    ILProcessor il = md.Body.GetILProcessor();
+                    Instruction first = md.Body.Instructions[0];
+                    VitaIl.EmitBefore(il, first,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_1),
+                        il.Create(OpCodes.Call, uncombPartRef));
+                    if (!changed.Contains(md))
+                        changed.Add(md);
+                    combineHooks++;
+                    sites++;
+                }
+            }
+            if (bpmcSetArmor != null && !VitaIl.HasCallTo(bpmcSetArmor, EnemyCombineCompatType, "UncombineForPart"))
+            {
+                Repairs.Cleanup.LongBranches(bpmcSetArmor.Body);
+                ILProcessor il = bpmcSetArmor.Body.GetILProcessor();
+                Instruction first = bpmcSetArmor.Body.Instructions[0];
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_1), il.Create(OpCodes.Brfalse, first),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_1),
+                    il.Create(OpCodes.Call, uncombPartRef));
+                if (!changed.Contains(bpmcSetArmor))
+                    changed.Add(bpmcSetArmor);
+                combineHooks++;
+                sites++;
+            }
+
+            // 20a-6. Immediate uncombine on EnemySpawnEffect.SetupSpawnEffect (both overloads)
+            //        and MaterialSwitchEffectManager.StartSwitchEffect / StopSwitchEffect.
+            var goUncombineTargets = new List<MethodDefinition>();
+            foreach (MethodDefinition m in spawnFxType.Methods)
+                if (m.Name == "SetupSpawnEffect" && m.HasBody)
+                    goUncombineTargets.Add(m);
+            MethodDefinition msStart = VitaIl.Method(matSwitchType, "StartSwitchEffect", 0);
+            MethodDefinition msStop = VitaIl.Method(matSwitchType, "StopSwitchEffect", 0);
+            if (msStart != null) goUncombineTargets.Add(msStart);
+            if (msStop != null) goUncombineTargets.Add(msStop);
+
+            foreach (MethodDefinition md in goUncombineTargets)
+            {
+                if (!VitaIl.HasCallTo(md, EnemyCombineCompatType, "UncombineForGameObject"))
+                {
+                    Repairs.Cleanup.LongBranches(md.Body);
+                    ILProcessor il = md.Body.GetILProcessor();
+                    Instruction first = md.Body.Instructions[0];
+                    VitaIl.EmitBefore(il, first,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, getGoRef),
+                        il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Call, uncombGoRef));
+                    if (!changed.Contains(md))
+                        changed.Add(md);
+                    combineHooks++;
+                    sites++;
+                }
+            }
+
+            // 20a-7. RendererWrapper.get_enabled / set_enabled / Flush suppression & restore hooks.
+            MethodDefinition rwGetEn = VitaIl.Method(rwType, "get_enabled", 0);
+            MethodDefinition rwSetEn = VitaIl.Method(rwType, "set_enabled", 1);
+            MethodDefinition rwFlush = VitaIl.Method(rwType, "Flush", 0);
+            FieldDefinition fOnEnableDel = VitaIl.Field(rwType, "OnEnableRenderer");
+
+            if (rwGetEn != null && !VitaIl.HasCallTo(rwGetEn, EnemyCombineCompatType, "IsWrapperSuppressed"))
+            {
+                Repairs.Cleanup.LongBranches(rwGetEn.Body);
+                ILProcessor il = rwGetEn.Body.GetILProcessor();
+                Instruction first = rwGetEn.Body.Instructions[0];
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, isWrapSupRef),
+                    il.Create(OpCodes.Brfalse, first),
+                    il.Create(OpCodes.Ldc_I4_1), il.Create(OpCodes.Ret));
+                if (!changed.Contains(rwGetEn))
+                    changed.Add(rwGetEn);
+                combineHooks++;
+                sites++;
+            }
+
+            if (rwSetEn != null && fOnEnableDel != null && !VitaIl.HasCallTo(rwSetEn, EnemyCombineCompatType, "OnWrapperSetEnabled"))
+            {
+                TypeDefinition delType = fOnEnableDel.FieldType.Resolve();
+                MethodDefinition delInvoke = delType != null ? VitaIl.Method(delType, "Invoke", 0) : null;
+                if (delInvoke != null)
+                {
+                    Repairs.Cleanup.LongBranches(rwSetEn.Body);
+                    ILProcessor il = rwSetEn.Body.GetILProcessor();
+                    Instruction first = rwSetEn.Body.Instructions[0];
+                    Instruction retEarly = il.Create(OpCodes.Ret);
+                    VitaIl.EmitBefore(il, first,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldarg_1),
+                        il.Create(OpCodes.Call, onWrapSetEnRef),
+                        il.Create(OpCodes.Brfalse, first),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fOnEnableDel),
+                        il.Create(OpCodes.Brfalse, retEarly),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fOnEnableDel),
+                        il.Create(OpCodes.Callvirt, delInvoke),
+                        retEarly);
+                    if (!changed.Contains(rwSetEn))
+                        changed.Add(rwSetEn);
+                    combineHooks++;
+                    sites++;
+                }
+            }
+
+            if (rwFlush != null && !VitaIl.HasCallTo(rwFlush, EnemyCombineCompatType, "OnWrapperFlushed"))
+            {
+                Repairs.Cleanup.LongBranches(rwFlush.Body);
+                ILProcessor il = rwFlush.Body.GetILProcessor();
+                Instruction first = rwFlush.Body.Instructions[0];
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, onWrapFlushRef));
+                if (!changed.Contains(rwFlush))
+                    changed.Add(rwFlush);
+                combineHooks++;
+                sites++;
+            }
+
+            log.Add("VitaScriptOpt: wired unified intact enemy SMR combiner (VitaEnemyCombine) across " + combineHooks + " methods");
+        }
+
+        // ---------------------------------------------------------------------
+        // 20b. Buffered Managed FinalIK Solver (IKSolverAim & IKSolverCCD)
+        // ---------------------------------------------------------------------
+        TypeDefinition ikHeur = module.GetType("RootMotion.FinalIK.IKSolverHeuristic");
+        TypeDefinition ikAim = module.GetType("RootMotion.FinalIK.IKSolverAim");
+        TypeDefinition ikCcd = module.GetType("RootMotion.FinalIK.IKSolverCCD");
+        TypeDefinition rotLimType = module.GetType("RootMotion.FinalIK.RotationLimit");
+        FieldDefinition fLastLocalDir = VitaIl.Field(ikHeur, "lastLocalDirection");
+        FieldDefinition fChainLen = VitaIl.Field(ikHeur, "chainLength");
+        FieldDefinition fAimStep = VitaIl.Field(ikAim, "step");
+        FieldDefinition fAimClamped = VitaIl.Field(ikAim, "clampedIKPosition");
+        FieldDefinition fAimLimit = VitaIl.Field(ikAim, "transformLimit");
+        FieldDefinition fAimLastTf = VitaIl.Field(ikAim, "lastTransform");
+        MethodDefinition aimOnUpdate = VitaIl.Method(ikAim, "OnUpdate", 0);
+        MethodDefinition ccdOnUpdate = VitaIl.Method(ikCcd, "OnUpdate", 0);
+
+        if (ikHeur == null || ikAim == null || ikCcd == null || rotLimType == null ||
+            fLastLocalDir == null || fChainLen == null || fAimStep == null || fAimClamped == null ||
+            fAimLimit == null || fAimLastTf == null || aimOnUpdate == null || ccdOnUpdate == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 10 missing FinalIK IKSolverAim/IKSolverCCD fields or methods");
+        }
+        else
+        {
+            if (!VitaIl.HasCallTo(aimOnUpdate, ScriptOptCompatType, "TryFastSolveIKSolverAim"))
+            {
+                var fastAimRef = VitaIl.StaticRef(
+                    scriptOptType, module.TypeSystem.Boolean, "TryFastSolveIKSolverAim",
+                    ikAim, module.TypeSystem.Single, new ByReferenceType(vec3Type),
+                    new ByReferenceType(rotLimType), new ByReferenceType(tfType),
+                    new ByReferenceType(vec3Type));
+
+                Repairs.Cleanup.LongBranches(aimOnUpdate.Body);
+                ILProcessor il = aimOnUpdate.Body.GetILProcessor();
+                Instruction first = aimOnUpdate.Body.Instructions[0];
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fAimStep),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fAimClamped),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fAimLimit),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fAimLastTf),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fLastLocalDir),
+                    il.Create(OpCodes.Call, fastAimRef),
+                    il.Create(OpCodes.Brfalse, first),
+                    il.Create(OpCodes.Ret));
+                if (!changed.Contains(aimOnUpdate))
+                    changed.Add(aimOnUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: wired buffered managed FinalIK solver into IKSolverAim.OnUpdate()");
+            }
+
+            if (!VitaIl.HasCallTo(ccdOnUpdate, ScriptOptCompatType, "TryFastSolveIKSolverCCD"))
+            {
+                var fastCcdRef = VitaIl.StaticRef(
+                    scriptOptType, module.TypeSystem.Boolean, "TryFastSolveIKSolverCCD",
+                    ikCcd, module.TypeSystem.Single, new ByReferenceType(vec3Type));
+
+                Repairs.Cleanup.LongBranches(ccdOnUpdate.Body);
+                ILProcessor il = ccdOnUpdate.Body.GetILProcessor();
+                Instruction first = ccdOnUpdate.Body.Instructions[0];
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fChainLen),
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fLastLocalDir),
+                    il.Create(OpCodes.Call, fastCcdRef),
+                    il.Create(OpCodes.Brfalse, first),
+                    il.Create(OpCodes.Ret));
+                if (!changed.Contains(ccdOnUpdate))
+                    changed.Add(ccdOnUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: wired buffered managed FinalIK solver into IKSolverCCD.OnUpdate()");
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 20c. Bullet.Update(): volume dedup, direct localRotation spin,
+        //      velocity cache, dirty-guarded MaterialWrapper.Reset(), and
+        //      AvailablePickupEffectFadeOut() zero early-out.
+        // ---------------------------------------------------------------------
+        TypeDefinition bulletType = module.GetType("Bullet");
+        MethodDefinition bulletUpdate = VitaIl.Method(bulletType, "Update", 0);
+        MethodDefinition bulletCfg = VitaIl.Method(bulletType, "ConfigureBullet", 0);
+        MethodDefinition bulletPoolExit = VitaIl.Method(bulletType, "OnPoolExit", 0);
+        MethodDefinition bulletFadeOut = VitaIl.Method(bulletType, "AvailablePickupEffectFadeOut", 0);
+        FieldDefinition fBulletAudio = VitaIl.Field(bulletType, "AudioSource");
+        FieldDefinition fBulletMr = VitaIl.Field(bulletType, "MeshRenderer");
+        FieldDefinition fBulletPickup = VitaIl.Field(bulletType, "pickupEffectIntensity");
+        AssemblyNameReference audioRef = VitaIl.FindAsm(module, "UnityEngine.AudioModule");
+
+        if (bulletType == null || bulletUpdate == null || bulletCfg == null || bulletFadeOut == null ||
+            fBulletAudio == null || fBulletMr == null || fBulletPickup == null || audioRef == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 10 missing Bullet members");
+        }
+        else
+        {
+            FieldDefinition fLastTs = VitaIl.Field(bulletType, "__vitaLastTimeScale");
+            if (fLastTs == null)
+            {
+                fLastTs = new FieldDefinition("__vitaLastTimeScale", FieldAttributes.Private, module.TypeSystem.Single);
+                bulletType.Fields.Add(fLastTs);
+            }
+            FieldDefinition fDirtyFx = VitaIl.Field(bulletType, "__vitaPickupEffectDirty");
+            if (fDirtyFx == null)
+            {
+                fDirtyFx = new FieldDefinition("__vitaPickupEffectDirty", FieldAttributes.Private, module.TypeSystem.Boolean);
+                bulletType.Fields.Add(fDirtyFx);
+            }
+
+            // Initialize cached fields on ConfigureBullet() and OnPoolExit() so pooled bullets reset cleanly.
+            foreach (MethodDefinition initM in new[] { bulletCfg, bulletPoolExit })
+            {
+                if (initM != null && !initM.Body.Instructions.Any(i => i.Operand is FieldReference && ((FieldReference)i.Operand).Name == "__vitaLastTimeScale"))
+                {
+                    Repairs.Cleanup.LongBranches(initM.Body);
+                    ILProcessor il = initM.Body.GetILProcessor();
+                    Instruction first = initM.Body.Instructions[0];
+                    VitaIl.EmitBefore(il, first,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_R4, -1f), il.Create(OpCodes.Stfld, fLastTs),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_1), il.Create(OpCodes.Stfld, fDirtyFx));
+                    if (!changed.Contains(initM))
+                        changed.Add(initM);
+                    sites++;
+                }
+            }
+
+            // Early-out Bullet.AvailablePickupEffectFadeOut() when pickupEffectIntensity <= 0f.
+            if (bulletFadeOut.Body.Instructions.Count > 0 &&
+                !bulletFadeOut.Body.Instructions.Take(5).Any(i => i.OpCode == OpCodes.Ret))
+            {
+                Repairs.Cleanup.LongBranches(bulletFadeOut.Body);
+                ILProcessor il = bulletFadeOut.Body.GetILProcessor();
+                Instruction first = bulletFadeOut.Body.Instructions[0];
+                VitaIl.EmitBefore(il, first,
+                    il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fBulletPickup),
+                    il.Create(OpCodes.Ldc_R4, 0f), il.Create(OpCodes.Bgt, first),
+                    il.Create(OpCodes.Ret));
+                if (!changed.Contains(bulletFadeOut))
+                    changed.Add(bulletFadeOut);
+                sites++;
+            }
+
+            // Patch Bullet.Update(): (1) volume dedup, (2) direct localRotation spin, (3) dirty Reset guard.
+            if (!VitaIl.HasCallTo(bulletUpdate, ScriptOptCompatType, "UpdateBulletAudioVolume"))
+            {
+                var audioSrcType = new TypeReference("UnityEngine", "AudioSource", module, audioRef);
+                var updateVolRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "UpdateBulletAudioVolume",
+                    audioSrcType, new ByReferenceType(module.TypeSystem.Single));
+                var fastSpinRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "FastRotateBulletMesh",
+                    tfType, mrType, module.TypeSystem.Single);
+
+                Repairs.Cleanup.LongBranches(bulletUpdate.Body);
+                ILProcessor il = bulletUpdate.Body.GetILProcessor();
+                var insns = bulletUpdate.Body.Instructions;
+
+                // (1) Replace: ldarg.0; ldfld AudioSource; ldc.r4 0.3; ldc.r4 0.5; call get_timeScale; mul; add; callvirt set_volume
+                bool patchedVol = false;
+                for (int i = 0; i + 7 < insns.Count; i++)
+                {
+                    var mrVol = insns[i + 7].Operand as MethodReference;
+                    var frAud = insns[i + 1].Operand as FieldReference;
+                    if (insns[i].OpCode == OpCodes.Ldarg_0 &&
+                        insns[i + 1].OpCode == OpCodes.Ldfld && frAud != null && frAud.Name == "AudioSource" &&
+                        insns[i + 7].OpCode == OpCodes.Callvirt && mrVol != null && mrVol.Name == "set_volume")
+                    {
+                        Instruction afterVol = insns[i + 8];
+                        // Keep insns[i] as Nop so any branch landing on it runs our replacement.
+                        insns[i].OpCode = OpCodes.Nop;
+                        insns[i].Operand = null;
+                        for (int k = 1; k <= 7; k++)
+                            il.Remove(insns[i + 1]);
+                        VitaIl.EmitBefore(il, afterVol,
+                            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fBulletAudio),
+                            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fLastTs),
+                            il.Create(OpCodes.Call, updateVolRef));
+                        patchedVol = true;
+                        break;
+                    }
+                }
+
+                // (2) Replace: ldarg.0; ldfld MeshRenderer; callvirt get_transform;
+                //              ldarg.0; call get_transform; callvirt get_position;
+                //              ldarg.0; call get_transform; callvirt get_forward;
+                //              ldloc.1; callvirt RotateAround
+                bool patchedSpin = false;
+                for (int i = 0; i + 10 < insns.Count; i++)
+                {
+                    var mrRot = insns[i + 10].Operand as MethodReference;
+                    var frMr = insns[i + 1].Operand as FieldReference;
+                    if (insns[i].OpCode == OpCodes.Ldarg_0 &&
+                        insns[i + 1].OpCode == OpCodes.Ldfld && frMr != null && frMr.Name == "MeshRenderer" &&
+                        insns[i + 10].OpCode == OpCodes.Callvirt && mrRot != null && mrRot.Name == "RotateAround")
+                    {
+                        Instruction ldAngle = insns[i + 9];
+                        Instruction cloneLdAngle = ldAngle.Operand != null
+                            ? il.Create(ldAngle.OpCode, (VariableDefinition)ldAngle.Operand)
+                            : il.Create(ldAngle.OpCode);
+                        Instruction afterSpin = insns[i + 11];
+                        insns[i].OpCode = OpCodes.Nop;
+                        insns[i].Operand = null;
+                        for (int k = 1; k <= 10; k++)
+                            il.Remove(insns[i + 1]);
+                        VitaIl.EmitBefore(il, afterSpin,
+                            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, getTfRef),
+                            il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fBulletMr),
+                            cloneLdAngle,
+                            il.Create(OpCodes.Call, fastSpinRef));
+                        patchedSpin = true;
+                        break;
+                    }
+                }
+
+                // (3) Guard RendererWrapper.material.Reset() with __vitaPickupEffectDirty.
+                bool patchedReset = false;
+                Instruction setFloatIns = null;
+                Instruction resetCallIns = null;
+                foreach (Instruction ins in insns)
+                {
+                    var mr = ins.Operand as MethodReference;
+                    if (mr != null && mr.DeclaringType != null && mr.DeclaringType.FullName == "MaterialWrapper")
+                    {
+                        if (mr.Name == "SetFloat" && setFloatIns == null)
+                            setFloatIns = ins;
+                        else if (mr.Name == "Reset" && resetCallIns == null)
+                            resetCallIns = ins;
+                    }
+                }
+                if (setFloatIns != null && resetCallIns != null &&
+                    resetCallIns.Previous != null && resetCallIns.Previous.Previous != null &&
+                    resetCallIns.Previous.Previous.Previous != null &&
+                    resetCallIns.Previous.Previous.Previous.OpCode == OpCodes.Ldarg_0)
+                {
+                    Instruction resetStart = resetCallIns.Previous.Previous.Previous;
+                    Instruction afterReset = resetCallIns.Next;
+
+                    // In SetFloat branch: mark __vitaPickupEffectDirty = true right after SetFloat().
+                    VitaIl.EmitBefore(il, setFloatIns.Next,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_1), il.Create(OpCodes.Stfld, fDirtyFx));
+
+                    // In Reset branch: keep resetStart as Nop (branch target of beq from pickupEffectIntensity == 0),
+                    // check if (!__vitaPickupEffectDirty) goto afterReset; then run Reset() and clear flag to false.
+                    Instruction resetNext = resetStart.Next;
+                    resetStart.OpCode = OpCodes.Nop;
+                    resetStart.Operand = null;
+                    VitaIl.EmitBefore(il, resetNext,
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fDirtyFx),
+                        il.Create(OpCodes.Brfalse, afterReset),
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldc_I4_0), il.Create(OpCodes.Stfld, fDirtyFx),
+                        il.Create(OpCodes.Ldarg_0));
+                    patchedReset = true;
+                }
+
+                if (!patchedVol || !patchedSpin || !patchedReset)
+                {
+                    errors.Add("VitaScriptOpt: Wave 10 partial Bullet.Update patch (vol=" + patchedVol +
+                               ", spin=" + patchedSpin + ", reset=" + patchedReset + ")");
+                }
+                else
+                {
+                    if (!changed.Contains(bulletUpdate))
+                        changed.Add(bulletUpdate);
+                    sites += 3;
+                    log.Add("VitaScriptOpt: optimized Bullet.Update() (volume dedup, localRotation spin, dirty Reset guard)");
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 20d. Auto-disable idle EnemySpawnEffect & MaterialSwitchEffectManager
+        // ---------------------------------------------------------------------
+        if (spawnFxType != null)
+        {
+            MethodDefinition eseStart = VitaIl.Method(spawnFxType, "Start", 0);
+            MethodDefinition eseUpdate = VitaIl.Method(spawnFxType, "Update", 0);
+            FieldDefinition fEseSpawn = VitaIl.Field(spawnFxType, "spawn");
+            if (eseStart != null && eseUpdate != null && fEseSpawn != null &&
+                !eseUpdate.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "set_enabled"))
+            {
+                // EnemySpawnEffect.Start(): disable when SkipEffect returns early (before the first ret).
+                Repairs.Cleanup.LongBranches(eseStart.Body);
+                ILProcessor sil = eseStart.Body.GetILProcessor();
+                Instruction earlyRet = eseStart.Body.Instructions.FirstOrDefault(i => i.OpCode == OpCodes.Ret);
+                Instruction finalRet = eseStart.Body.Instructions[eseStart.Body.Instructions.Count - 1];
+                if (earlyRet != null && earlyRet != finalRet)
+                {
+                    // Keep earlyRet as Nop so loop exit branch jumps to `this.enabled = false; ret;`.
+                    Instruction nextAfterEarly = earlyRet.Next;
+                    earlyRet.OpCode = OpCodes.Nop;
+                    earlyRet.Operand = null;
+                    VitaIl.EmitBefore(sil, nextAfterEarly,
+                        sil.Create(OpCodes.Ldarg_0), sil.Create(OpCodes.Ldc_I4_0),
+                        sil.Create(OpCodes.Call, setBehEnabledRef),
+                        sil.Create(OpCodes.Ret));
+                    if (!changed.Contains(eseStart))
+                        changed.Add(eseStart);
+                    sites++;
+                }
+
+                // EnemySpawnEffect.Update(): whenever !this.spawn at end of Update, set this.enabled = false.
+                Repairs.Cleanup.LongBranches(eseUpdate.Body);
+                ILProcessor uil = eseUpdate.Body.GetILProcessor();
+                Instruction uRet = eseUpdate.Body.Instructions[eseUpdate.Body.Instructions.Count - 1];
+                // Keep uRet as Nop so incoming brfalse/bgt branches hit the `!spawn` check before returning.
+                uRet.OpCode = OpCodes.Nop;
+                uRet.Operand = null;
+                Instruction realRet = uil.Create(OpCodes.Ret);
+                uil.Append(uil.Create(OpCodes.Ldarg_0));
+                uil.Append(uil.Create(OpCodes.Ldfld, fEseSpawn));
+                uil.Append(uil.Create(OpCodes.Brtrue, realRet));
+                uil.Append(uil.Create(OpCodes.Ldarg_0));
+                uil.Append(uil.Create(OpCodes.Ldc_I4_0));
+                uil.Append(uil.Create(OpCodes.Call, setBehEnabledRef));
+                uil.Append(realRet);
+                if (!changed.Contains(eseUpdate))
+                    changed.Add(eseUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: auto-disabled idle EnemySpawnEffect after spawn completes or is skipped");
+            }
+        }
+
+        if (matSwitchType != null)
+        {
+            MethodDefinition msUpdate = VitaIl.Method(matSwitchType, "Update", 0);
+            MethodDefinition msStart = VitaIl.Method(matSwitchType, "StartSwitchEffect", 0);
+            MethodDefinition msStop = VitaIl.Method(matSwitchType, "StopSwitchEffect", 0);
+            FieldDefinition fSwBlack = VitaIl.Field(matSwitchType, "switchToBlack");
+            FieldDefinition fSwRed = VitaIl.Field(matSwitchType, "switchToRed");
+            if (msUpdate != null && msStart != null && msStop != null && fSwBlack != null && fSwRed != null &&
+                !msUpdate.Body.Instructions.Any(i => i.Operand is MethodReference && ((MethodReference)i.Operand).Name == "set_enabled"))
+            {
+                // MaterialSwitchEffectManager.Update(): on the IsSwitchingEffect == false return path
+                // (final ret), if !switchToRed && !switchToBlack, disable this MonoBehaviour.
+                Repairs.Cleanup.LongBranches(msUpdate.Body);
+                ILProcessor uil = msUpdate.Body.GetILProcessor();
+                Instruction uRet = msUpdate.Body.Instructions[msUpdate.Body.Instructions.Count - 1];
+                VitaIl.EmitBefore(uil, uRet,
+                    uil.Create(OpCodes.Ldarg_0), uil.Create(OpCodes.Ldfld, fSwRed), uil.Create(OpCodes.Brtrue, uRet),
+                    uil.Create(OpCodes.Ldarg_0), uil.Create(OpCodes.Ldfld, fSwBlack), uil.Create(OpCodes.Brtrue, uRet),
+                    uil.Create(OpCodes.Ldarg_0), uil.Create(OpCodes.Ldc_I4_0), uil.Create(OpCodes.Call, setBehEnabledRef));
+                if (!changed.Contains(msUpdate))
+                    changed.Add(msUpdate);
+                sites++;
+
+                // Re-enable in StartSwitchEffect() and StopSwitchEffect().
+                foreach (MethodDefinition wakeM in new[] { msStart, msStop })
+                {
+                    Repairs.Cleanup.LongBranches(wakeM.Body);
+                    ILProcessor wil = wakeM.Body.GetILProcessor();
+                    Instruction wRet = wakeM.Body.Instructions[wakeM.Body.Instructions.Count - 1];
+                    VitaIl.EmitBefore(wil, wRet,
+                        wil.Create(OpCodes.Ldarg_0), wil.Create(OpCodes.Ldc_I4_1), wil.Create(OpCodes.Call, setBehEnabledRef));
+                    if (!changed.Contains(wakeM))
+                        changed.Add(wakeM);
+                    sites++;
+                }
+                log.Add("VitaScriptOpt: auto-disabled idle MaterialSwitchEffectManager (re-enabled in Start/StopSwitchEffect)");
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 20e. AppHotswitch.Update(): replace Scramble.Fill.Equals(0f) float boxing
+        //      with unboxed `Scramble.Fill == 0f` (`ldc.r4 0; ceq`).
+        // ---------------------------------------------------------------------
+        TypeDefinition appHsType = module.GetType("AppHotswitch");
+        MethodDefinition appHsUpdate = VitaIl.Method(appHsType, "Update", 0);
+        if (appHsUpdate != null)
+        {
+            var insns = appHsUpdate.Body.Instructions;
+            bool patchedBox = false;
+            for (int i = 0; i + 3 < insns.Count; i++)
+            {
+                var eqMr = insns[i + 3].Operand as MethodReference;
+                var box0 = insns[i].Operand as TypeReference;
+                var box1 = insns[i + 2].Operand as TypeReference;
+                if (insns[i].OpCode == OpCodes.Box && box0 != null && box0.FullName == "System.Single" &&
+                    insns[i + 1].OpCode == OpCodes.Ldc_R4 && insns[i + 1].Operand is float && (float)insns[i + 1].Operand == 0f &&
+                    insns[i + 2].OpCode == OpCodes.Box && box1 != null && box1.FullName == "System.Single" &&
+                    insns[i + 3].OpCode == OpCodes.Call && eqMr != null &&
+                    eqMr.DeclaringType != null && eqMr.DeclaringType.FullName == "System.Object" && eqMr.Name == "Equals")
+                {
+                    Repairs.Cleanup.LongBranches(appHsUpdate.Body);
+                    ILProcessor il = appHsUpdate.Body.GetILProcessor();
+                    insns[i].OpCode = OpCodes.Ldc_R4;
+                    insns[i].Operand = 0f;
+                    insns[i + 1].OpCode = OpCodes.Ceq;
+                    insns[i + 1].Operand = null;
+                    il.Remove(insns[i + 3]);
+                    il.Remove(insns[i + 2]);
+                    if (!changed.Contains(appHsUpdate))
+                        changed.Add(appHsUpdate);
+                    sites++;
+                    patchedBox = true;
+                    log.Add("VitaScriptOpt: eliminated per-frame float boxing in AppHotswitch.Update()");
+                    break;
+                }
+            }
+            if (!patchedBox && !insns.Any(i => i.OpCode == OpCodes.Ceq))
+                errors.Add("VitaScriptOpt: Wave 10 float-boxing pattern not found in AppHotswitch.Update()");
+        }
+
+        // ---------------------------------------------------------------------
+        // 20f. AudioManager.Update():
+        //      - Replace Audios.RemoveAll(predicate) with zero-alloc PruneNullAudioSources(Audios).
+        //      - Eliminate redundant node.Value.gameObject == null check in AudioSourcePlaying loop.
+        // ---------------------------------------------------------------------
+        TypeDefinition audioMgr = module.GetType("AudioManager");
+        MethodDefinition audioMgrUpdate = VitaIl.Method(audioMgr, "Update", 0);
+        FieldDefinition fAudios = VitaIl.Field(audioMgr, "Audios");
+        if (audioMgr != null && audioMgrUpdate != null && fAudios != null &&
+            !VitaIl.HasCallTo(audioMgrUpdate, ScriptOptCompatType, "PruneNullAudioSources"))
+        {
+            var pruneRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "PruneNullAudioSources", fAudios.FieldType);
+            Repairs.Cleanup.LongBranches(audioMgrUpdate.Body);
+            ILProcessor il = audioMgrUpdate.Body.GetILProcessor();
+            var insns = audioMgrUpdate.Body.Instructions;
+
+            bool patchedRemoveAll = false;
+            int remAllIdx = -1;
+            for (int i = 0; i < insns.Count; i++)
+            {
+                var mr = insns[i].Operand as MethodReference;
+                if (insns[i].OpCode == OpCodes.Callvirt && mr != null && mr.Name == "RemoveAll")
+                {
+                    remAllIdx = i;
+                    break;
+                }
+            }
+            if (remAllIdx >= 2 && insns[0].OpCode == OpCodes.Ldarg_0 &&
+                insns[1].OpCode == OpCodes.Ldfld && insns[1].Operand is FieldReference &&
+                ((FieldReference)insns[1].Operand).Name == "Audios" &&
+                remAllIdx + 1 < insns.Count && insns[remAllIdx + 1].OpCode == OpCodes.Pop)
+            {
+                Instruction afterPop = insns[remAllIdx + 2];
+                for (int k = remAllIdx + 1; k >= 2; k--)
+                    il.Remove(insns[k]);
+                VitaIl.EmitBefore(il, afterPop, il.Create(OpCodes.Call, pruneRef));
+                patchedRemoveAll = true;
+            }
+
+            // Eliminate redundant `node.Value.gameObject == null` icall in AudioSourcePlaying loop:
+            // Pattern: ldloc.0; callvirt get_Value; callvirt get_gameObject; ldnull; call Object::op_Equality; brfalse <target>
+            bool patchedGoCheck = false;
+            for (int i = 0; i + 5 < insns.Count; i++)
+            {
+                var mrVal = insns[i + 1].Operand as MethodReference;
+                var mrGo = insns[i + 2].Operand as MethodReference;
+                var mrEq = insns[i + 4].Operand as MethodReference;
+                if (insns[i].OpCode == OpCodes.Ldloc_0 &&
+                    insns[i + 1].OpCode == OpCodes.Callvirt && mrVal != null && mrVal.Name == "get_Value" &&
+                    insns[i + 2].OpCode == OpCodes.Callvirt && mrGo != null && mrGo.Name == "get_gameObject" &&
+                    insns[i + 3].OpCode == OpCodes.Ldnull &&
+                    insns[i + 4].OpCode == OpCodes.Call && mrEq != null && mrEq.Name == "op_Equality" &&
+                    (insns[i + 5].OpCode == OpCodes.Brfalse || insns[i + 5].OpCode == OpCodes.Brfalse_S))
+                {
+                    Instruction liveTarget = (Instruction)insns[i + 5].Operand;
+                    insns[i].OpCode = OpCodes.Br;
+                    insns[i].Operand = liveTarget;
+                    for (int k = 5; k >= 1; k--)
+                        il.Remove(insns[i + k]);
+                    patchedGoCheck = true;
+                    break;
+                }
+            }
+
+            if (!patchedRemoveAll || !patchedGoCheck)
+            {
+                errors.Add("VitaScriptOpt: Wave 10 partial AudioManager.Update patch (removeAll=" +
+                           patchedRemoveAll + ", goCheck=" + patchedGoCheck + ")");
+            }
+            else
+            {
+                if (!changed.Contains(audioMgrUpdate))
+                    changed.Add(audioMgrUpdate);
+                sites += 2;
+                log.Add("VitaScriptOpt: replaced AudioManager.Update() RemoveAll with PruneNullAudioSources and dropped redundant gameObject check");
+            }
+        }
+
+        // ---------------------------------------------------------------------
+        // 20g. CameraEffectsManager.Update() + CameraEffectsInterpolator.set_State():
+        //      maintain active-running list instead of scanning 61 idle interpolators/frame.
+        // ---------------------------------------------------------------------
+        TypeDefinition cemType = module.GetType("Utilities.CameraEffects.CameraEffectsManager");
+        MethodDefinition cemUpdate = VitaIl.Method(cemType, "Update", 0);
+        TypeDefinition interpType = module.GetType("Utilities.CameraEffects.CameraEffectsInterpolator");
+        MethodDefinition interpSetState = VitaIl.Method(interpType, "set_State", 1);
+
+        if (cemType == null || cemUpdate == null || interpType == null || interpSetState == null)
+        {
+            errors.Add("VitaScriptOpt: Wave 10 missing CameraEffectsManager or CameraEffectsInterpolator");
+        }
+        else if (!VitaIl.HasCallTo(cemUpdate, ScriptOptCompatType, "TickActiveCameraInterpolators"))
+        {
+            var onStateRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void,
+                "OnCameraEffectInterpolatorStateChanged", interpType, module.TypeSystem.Int32);
+            var tickActiveRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void, "TickActiveCameraInterpolators");
+
+            // Hook CameraEffectsInterpolator.set_State(InterpolatorState value).
+            if (!VitaIl.HasCallTo(interpSetState, ScriptOptCompatType, "OnCameraEffectInterpolatorStateChanged"))
+            {
+                Repairs.Cleanup.LongBranches(interpSetState.Body);
+                ILProcessor sil = interpSetState.Body.GetILProcessor();
+                Instruction sRet = interpSetState.Body.Instructions[interpSetState.Body.Instructions.Count - 1];
+                VitaIl.EmitBefore(sil, sRet,
+                    sil.Create(OpCodes.Ldarg_0), sil.Create(OpCodes.Ldarg_1),
+                    sil.Create(OpCodes.Call, onStateRef));
+                if (!changed.Contains(interpSetState))
+                    changed.Add(interpSetState);
+                sites++;
+            }
+
+            // Replace the interpolatorsList loop in CameraEffectsManager.Update() with TickActiveCameraInterpolators().
+            // Loop starts at `ldc.i4.0; stloc.1; br ...` (right after cmosArray loop) and ends right before `ldarg.0; ldfld DisplayDebug`.
+            Repairs.Cleanup.LongBranches(cemUpdate.Body);
+            ILProcessor cil = cemUpdate.Body.GetILProcessor();
+            var insns = cemUpdate.Body.Instructions;
+            int loopStartIdx = -1;
+            int debugStartIdx = -1;
+            for (int i = 0; i + 1 < insns.Count; i++)
+            {
+                if (loopStartIdx < 0 && insns[i].OpCode == OpCodes.Ldc_I4_0 && insns[i + 1].OpCode == OpCodes.Stloc_1)
+                    loopStartIdx = i;
+                var fr = insns[i + 1].Operand as FieldReference;
+                if (debugStartIdx < 0 && insns[i].OpCode == OpCodes.Ldarg_0 &&
+                    insns[i + 1].OpCode == OpCodes.Ldfld && fr != null && fr.Name == "DisplayDebug")
+                    debugStartIdx = i;
+            }
+            if (loopStartIdx < 0 || debugStartIdx <= loopStartIdx)
+            {
+                errors.Add("VitaScriptOpt: Wave 10 could not locate interpolatorsList loop in CameraEffectsManager.Update()");
+            }
+            else
+            {
+                // Keep insns[loopStartIdx] in-place as `call TickActiveCameraInterpolators()` so branches from
+                // the cmosArray guard (isPlaying == false / cmosArray == null) land right on it!
+                insns[loopStartIdx].OpCode = OpCodes.Call;
+                insns[loopStartIdx].Operand = tickActiveRef;
+                for (int k = debugStartIdx - 1; k > loopStartIdx; k--)
+                    cil.Remove(insns[k]);
+                if (!changed.Contains(cemUpdate))
+                    changed.Add(cemUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: replaced CameraEffectsManager.Update() 61-interpolator scan with active-running TickActiveCameraInterpolators()");
+            }
+        }
+
+        return sites;
     }
 
 }
