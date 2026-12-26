@@ -639,9 +639,126 @@ console.log('SH_JS_OK');
             smuggled.unlink()
 
             # Verify app.js checks buildSeq immediately after awaiting entry.file.arrayBuffer()
-            # so cancelling during the final DLL read never launches buildEboot.
+            # and before terminating workers on stale catch/finally paths.
             app_js = (REPO / "web" / "app.js").read_text(encoding="utf-8")
             self.assertIn("const buf = await entry.file.arrayBuffer();\n      if (seq !== buildSeq) return;", app_js)
+            self.assertIn("if (seq === buildSeq) terminateAotWorker();", app_js)
+            self.assertIn("} catch (e) {\n    if (seq !== buildSeq) return;\n    terminateAotWorker();", app_js)
+
+            # Behavioral Node regression: cancelled build's rejected deferred arrayBuffer()
+            # must NOT terminate an active retry's AOT worker.
+            node = shutil.which("node")
+            if node:
+                app_path = REPO / "web" / "app.js"
+                site_dir = root / "cancel-site"
+                stage_web.assemble_site(site_dir, radical_root=RADICAL)
+                app_url = (site_dir / "web" / "app.js").as_uri()
+                cancel_script = f"""
+import assert from 'node:assert/strict';
+const listeners = new Map();
+function mkEl(id) {{
+  const map = new Map();
+  return {{
+    id, textContent: '', href: '', hidden: false, disabled: false, open: false, value: '', files: [],
+    className: '', style: {{}}, dataset: {{}},
+    classList: {{ toggle() {{}}, add() {{}}, remove() {{}} }},
+    addEventListener(t, fn) {{ map.set(t, fn); listeners.set(id + ':' + t, fn); }},
+    click() {{ const fn = map.get('click'); if (fn) fn(); }},
+  }};
+}}
+const els = new Map();
+const byId = (id) => {{ if (!els.has(id)) els.set(id, mkEl(id)); return els.get(id); }};
+for (const id of [
+  'favicon', 'version', 'heading', 'hint', 'status', 'dir-input', 'save', 'save-label',
+  'cancel', 'cancel-label', 'drop', 'drop-label', 'drag-hint', 'progress', 'meter',
+  'step', 'counter', 'log-box', 'log', 'shader-req', 'shader-launch',
+]) byId(id);
+globalThis.document = {{
+  body: {{ classList: {{ toggle() {{}} }} }},
+  getElementById: byId,
+  querySelectorAll: () => [...els.values()],
+  addEventListener() {{}},
+}};
+globalThis.window = {{ showSaveFilePicker: () => {{}} }};
+globalThis.fetch = async () => ({{ ok: true, json: async () => ({json.dumps(json.loads(orig))}) }});
+
+let aotWorkers = [];
+let activeAotBuild = null;
+class MockWorker {{
+  constructor(url) {{
+    this.url = String(url);
+    this.terminated = false;
+    this._ls = new Map();
+    if (this.url.includes('aot_sh_worker')) aotWorkers.push(this);
+  }}
+  addEventListener(t, fn) {{
+    if (!this._ls.has(t)) this._ls.set(t, []);
+    this._ls.get(t).push(fn);
+  }}
+  _emit(t, ev) {{
+    for (const fn of this._ls.get(t) || []) fn(ev);
+  }}
+  postMessage(msg) {{
+    if (this.url.includes('aot_sh_worker')) {{
+      activeAotBuild = {{ worker: this, id: msg.id }};
+    }} else if (this.url.includes('worker.js')) {{
+      if (msg.fn === 'check') {{
+        queueMicrotask(() => this._emit('message', {{ data: {{ id: msg.id, result: {{ ok: true, build: 'Steam build 27089675', engineClassCount: 56 }} }} }}));
+      }} else if (msg.fn === 'build') {{
+        queueMicrotask(() => this._emit('message', {{ data: {{ id: msg.id, result: {{ summary: {{ texture_pack: {{ textures: 1 }}, cg_jobs: {{ jobs: 1 }} }}, outputs: [], game: [], gameSlices: [], patched: [] }} }} }}));
+      }}
+    }}
+  }}
+  terminate() {{ this.terminated = true; }}
+}}
+globalThis.Worker = MockWorker;
+
+await import({json.dumps(app_url)});
+const onChange = listeners.get('dir-input:change');
+const onCancel = listeners.get('cancel:click');
+assert.ok(onChange && onCancel);
+
+// Build 1: hangs on Assembly-CSharp.dll arrayBuffer().
+let rejectDll1;
+const dll1Promise = new Promise((_res, rej) => {{ rejectDll1 = rej; }});
+byId('dir-input').files = [
+  {{ name: 'SH.exe', webkitRelativePath: 'SUPERHOT/SH.exe', size: 4, arrayBuffer: async () => new ArrayBuffer(4) }},
+  {{ name: 'globalgamemanagers', webkitRelativePath: 'SUPERHOT/SH_Data/globalgamemanagers', size: 4, arrayBuffer: async () => new ArrayBuffer(4) }},
+  {{ name: 'Assembly-CSharp.dll', webkitRelativePath: 'SUPERHOT/SH_Data/Managed/Assembly-CSharp.dll', size: 4, arrayBuffer: () => dll1Promise }},
+];
+const p1 = onChange();
+for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5));
+// Cancel Build 1 while DLL 1 is pending.
+onCancel();
+assert.equal(aotWorkers.length, 0);
+
+// Build 2 (retry): starts and enters buildEboot on a new AOT worker.
+byId('dir-input').files = [
+  {{ name: 'SH.exe', webkitRelativePath: 'SUPERHOT/SH.exe', size: 4, arrayBuffer: async () => new ArrayBuffer(4) }},
+  {{ name: 'globalgamemanagers', webkitRelativePath: 'SUPERHOT/SH_Data/globalgamemanagers', size: 4, arrayBuffer: async () => new ArrayBuffer(4) }},
+  {{ name: 'Assembly-CSharp.dll', webkitRelativePath: 'SUPERHOT/SH_Data/Managed/Assembly-CSharp.dll', size: 4, arrayBuffer: async () => new ArrayBuffer(4) }},
+];
+const p2 = onChange();
+for (let i = 0; i < 20 && !activeAotBuild; i++) await new Promise((r) => setTimeout(r, 5));
+assert.equal(aotWorkers.length, 1);
+assert.equal(aotWorkers[0].terminated, false);
+
+// Now Build 1's deferred DLL read rejects! It MUST NOT terminate Build 2's active AOT worker.
+rejectDll1(new Error('stale file read error'));
+await p1;
+await new Promise((r) => setTimeout(r, 20));
+assert.equal(aotWorkers[0].terminated, false, 'stale cancelled build terminated retry AOT worker');
+
+// Complete Build 2 cleanly so no dangling intervals remain.
+activeAotBuild.worker._emit('message', {{ data: {{ id: activeAotBuild.id, result: {{ ebootBytes: new ArrayBuffer(8) }} }} }});
+await p2;
+console.log('CANCEL_RETRY_OK');
+"""
+                cscript = root / "check_cancel_retry.mjs"
+                cscript.write_text(cancel_script, encoding="utf-8")
+                r = subprocess.run([node, str(cscript)], capture_output=True, text=True, check=False)
+                self.assertEqual(r.returncode, 0, f"stdout={r.stdout}\nstderr={r.stderr}")
+                self.assertEqual(r.stdout.strip(), "CANCEL_RETRY_OK")
 
             # Tampered file sha256 rejected.
             mpath.write_text(orig, encoding="utf-8")

@@ -428,7 +428,7 @@ async function startFromEntries(rootName, fileEntries) {
         engineClassesBytes: verdict.engineClassesBytes || null,
       }, aotTransfer);
     } finally {
-      terminateAotWorker();
+      if (seq === buildSeq) terminateAotWorker();
     }
     if (seq !== buildSeq) return;
     ui.ebootBytes = new Uint8Array(aotRes.ebootBytes);
@@ -457,8 +457,8 @@ async function startFromEntries(rootName, fileEntries) {
       note: ['ok', `${VPK_NAME} · About ${MB(estBytes)}`],
     });
   } catch (e) {
-    terminateAotWorker();
     if (seq !== buildSeq) return;
+    terminateAotWorker();
     terminatePyWorker();
     Object.assign(ui, {
       state: 'failed',
@@ -466,7 +466,7 @@ async function startFromEntries(rootName, fileEntries) {
     });
   } finally {
     clearInterval(tick);
-    render();
+    if (seq === buildSeq) render();
   }
 }
 
