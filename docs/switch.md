@@ -33,7 +33,9 @@ Copy the package directory to the Linux build environment. In a
 `devkitpro/devkita64` environment with Radical's Switch build dependencies,
 set `RADICAL_ROOT` to the Linux path of the matching Switch engine checkout,
 `RADICAL_SWITCH_GAME` to the package directory **containing** `cpp/`, and
-`DN2CPP_ROOT` to the corresponding patched dn2cpp source tree. Run the following
+`DN2CPP_ROOT` to the corresponding patched dn2cpp source tree. Follow [the Radical graphics guide](https://github.com/xob0t/radical/blob/main/docs/switch-dxvk.md)
+to build the native DXVK prefix, then set `DXVK_PREFIX` to its absolute path.
+Without it the engine uses the null renderer. Run the following
 commands from the port root.
 
 ```sh
@@ -41,7 +43,8 @@ cmake -S "$RADICAL_ROOT" -B work/switch/native -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/cmake/Switch.cmake" \
   -DCMAKE_BUILD_TYPE=Release \
   -DRADICAL_SWITCH_GAME="$RADICAL_SWITCH_GAME" -DRADICAL_SWITCH_ID=superhot \
-  -DRADICAL_PHYSICS3D=ON -DRADICAL_NAVMESH=ON -DDN2CPP_ROOT="$DN2CPP_ROOT"
+  -DRADICAL_PHYSICS3D=ON -DRADICAL_NAVMESH=ON -DDN2CPP_ROOT="$DN2CPP_ROOT" \
+  -DRADICAL_SWITCH_DXVK_DIR="$DXVK_PREFIX"
 cmake --build work/switch/native --target radical_switch_nro
 ```
 
@@ -72,6 +75,10 @@ Staging excludes Managed, Plugins, FFMPEGEncoding, desktop executables and local
 additions. There are no Vita texture, mesh, audio or shader conversions. Move an
 existing staged directory aside before restaging. The tool never merges saves or
 old data into a new copy.
+
+For an automated run, put `--frames 300 --shot 30,299` on one line in `run.txt`
+beside the NRO. The host mutes the game and isolates saves under `run/sandbox/`.
+Remove `run.txt` for normal play.
 
 ## Runtime assumptions
 
