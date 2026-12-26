@@ -89,7 +89,9 @@ Remove `run.txt` for normal play.
   data path separately. Do not copy PC saves or a Vita configuration.
 - Keep Unity's `WindowsPlayer` platform and the Switch host's Windows joystick
   layout. The port disables the native XInput plugin and preserves InControl
-  profiles for Unity legacy input. The host reports `Controller (Xbox One For Windows)`,
+  profiles for Unity legacy input. When the registry has no Windows product
+  name, the platform pass lets InControl use Unity's operating system name
+  so it can still identify the keyboard and Xbox profiles. The host reports `Controller (Xbox One For Windows)`,
   which matches the game's Xbox One Windows profiles.
   Switch B/A/Y/X map by position to Xbox A/B/X/Y, ZL/ZR to the triggers, and
   minus/plus to Back/Start. Leave `SUPERHOT_VITA_PAD` and `SUPERHOT_VITA_POSTFX`
