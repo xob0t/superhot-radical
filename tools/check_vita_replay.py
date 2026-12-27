@@ -92,6 +92,42 @@ def body_pixels(path, box=(510, 292, 630, 346)):
             if r - g >= 10 and r - b >= 4}
 
 
+def check_spawned_enemy(path):
+    """Require one standing figure, excluding detached shards and the bullet trail."""
+    from PIL import Image
+
+    with Image.open(path) as image:
+        crop = image.crop((380, 180, 520, 360)).convert("RGB")
+    # In shadow red and blue can nearly tie (e.g. 61, 50, 59 on the legs).
+    # The room is blue-grey, while the crystal still has a clear green deficit.
+    remaining = set()
+    for y in range(crop.height):
+        for x in range(crop.width):
+            r, g, b = crop.getpixel((x, y))
+            if r - g >= 8 and r >= b:
+                remaining.add((x, y))
+    largest = 0
+    while remaining:
+        todo = [remaining.pop()]
+        top = bottom = todo[0][1]
+        area = 0
+        while todo:
+            x, y = todo.pop()
+            area += 1
+            top, bottom = min(top, y), max(bottom, y)
+            # Foreshortened limbs can be only one diagonal pixel thick.
+            for nx in range(x - 1, x + 2):
+                for ny in range(y - 1, y + 2):
+                    if (nx, ny) in remaining:
+                        remaining.remove((nx, ny))
+                        todo.append((nx, ny))
+        if bottom - top + 1 >= 40:
+            largest = max(largest, area)
+    print(f"Spawned third-enemy connected pixels f815={largest}")
+    if largest < 250:
+        raise ValueError(f"spawned third enemy missing intact parts at frame 815 ({largest} connected pixels)")
+
+
 def dark_pixels(path, box):
     from PIL import Image
 
@@ -132,13 +168,7 @@ def check_body(render, shots=SHOTS):
     if len(masks[move_ref] - masks[body_shots[1]]) < 75:
         raise ValueError("replay silhouette did not move during the fall")
     if 815 in shots:
-        # The third enemy spawns mid-level with RendererWrapper disabled and then
-        # enabled; skipping closing hold keyframes leaves only ~106 shattered limb
-        # pixels here instead of ~413 for the intact standing body.
-        spawned = body_pixels(render / "shot-815-backbuffer.png", (380, 180, 520, 360))
-        print(f"Spawned third-enemy body pixels f815={len(spawned)}")
-        if len(spawned) < 250:
-            raise ValueError(f"spawned third enemy missing intact parts at frame 815 ({len(spawned)} red pixels)")
+        check_spawned_enemy(render / "shot-815-backbuffer.png")
 
 
 def check_hands_and_loops(render, shots=SHOTS):

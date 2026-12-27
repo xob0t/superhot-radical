@@ -97,6 +97,32 @@ class ReplayTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "missing text"):
                 replay.check_glyphs(render)
 
+    def test_spawned_enemy_needs_a_continuous_standing_silhouette(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("requires Pillow")
+
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(StringIO()):
+            path = Path(temp) / "shot-815-backbuffer.png"
+            image = Image.new("RGB", (960, 544), (60, 75, 88))
+            # A bright trail and two separated groups of shards exceed 250
+            # red pixels in total, but none is a standing enemy.
+            image.paste("red", (385, 190, 510, 193))
+            image.paste("red", (420, 240, 430, 260))
+            image.paste("red", (420, 270, 430, 290))
+            image.save(path)
+            with self.assertRaisesRegex(ValueError, "spawned third enemy"):
+                replay.check_spawned_enemy(path)
+            # Dim crystal facets connect diagonally across the knees.
+            image.paste((61, 50, 59), (430, 260, 436, 270))
+            image.save(path)
+            replay.check_spawned_enemy(path)
+            image.paste((61, 50, 66), (430, 260, 436, 270))
+            image.save(path)
+            with self.assertRaisesRegex(ValueError, "spawned third enemy"):
+                replay.check_spawned_enemy(path)
+
     def test_body_survives_and_moves(self):
         try:
             from PIL import Image
@@ -114,7 +140,7 @@ class ReplayTests(unittest.TestCase):
                 elif corridor_width > 0:
                     image.paste((180, 40, 40), (515, 240, 515 + corridor_width, 260))
                 if frame == 815 and spawned_width > 0:
-                    image.paste((130, 108, 119), (420, 220, 420 + spawned_width, 240))
+                    image.paste((130, 108, 119), (420, 220, 420 + spawned_width, 265))
                 image.save(render / f"shot-{frame}-backbuffer.png")
 
             for frame in replay.SHOTS:
