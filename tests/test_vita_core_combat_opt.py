@@ -723,8 +723,8 @@ class CoreCombatRepairedILTests(unittest.TestCase):
 
     def test_wave11_setactive_dedup_and_player_spherecast_early_out(self):
         hide_il = self._dump("HideInPhotoMode::Update()")
-        self.assertIn("MainDebug::hideUI", hide_il)
-        self.assertLess(hide_il.index("MainDebug::hideUI"), hide_il.index("GameObject::SetActive"))
+        self.assertIn("VitaScriptOpt::SetActiveIfChanged", hide_il)
+        self.assertNotIn("GameObject::SetActive(", hide_il)
 
         cross_il = self._dump("Crosshair2D::SetCrosshairType(")
         self.assertIn("VitaScriptOpt::SetActiveIfChanged", cross_il)
@@ -817,17 +817,24 @@ class CoreCombatRepairedILTests(unittest.TestCase):
         cfg_il = self._dump("VitaScriptOpt::EnsureAnimConfigParsed()", assembly=compat)
         self.assertIn("SUPERHOT_VITA_CORE_AI", cfg_il)
 
-        # Multi-frame raycast caches and alternate SHGUI PRNG stay strictly gated to live Core stage 3.
+        # Multi-frame raycast caches, alternate SHGUI PRNG, and distant LookAtTarget cull stay strictly gated to live Core stage 3.
         core_gate_il = self._dump(
             "VitaScriptOpt::FastGetGroundPosition(",
             "VitaScriptOpt::FastIsWeaponInRightPosition(",
             "VitaScriptOpt::FastRandomRangeInt(",
+            "VitaScriptOpt::FastPejAiTargetUpdate(",
             assembly=compat,
         )
-        self.assertEqual(core_gate_il.count("VitaScriptOpt::CoreAiOptActive()"), 3)
+        self.assertEqual(core_gate_il.count("VitaScriptOpt::CoreAiOptActive()"), 4)
         core_helper_il = self._dump("VitaScriptOpt::CoreAiOptActive()", assembly=compat)
         self.assertIn("VitaScriptOpt::CoreFightActive()", core_helper_il)
         self.assertIn("SHReplays.SHReplaysManager::get_Playback()", core_helper_il)
+
+        # FastCrystalMakeConcrete must clear focus without bouncing through FastCrystalMakeCrystal.
+        make_concrete_il = self._dump("VitaScriptOpt::FastCrystalMakeConcrete(", assembly=compat)
+        self.assertNotIn("VitaScriptOpt::FastCrystalMakeCrystal", make_concrete_il)
+        self.assertIn("VitaScriptOpt::ApplyCrystalFocus", make_concrete_il)
+        self.assertIn("stfld System.Boolean ConcreteCrystalController::IsCrystal", make_concrete_il)
 
         shgui_il = self._dump(
             "VitaPostFX::ShouldSkipIdleSHGUIUpdate(",

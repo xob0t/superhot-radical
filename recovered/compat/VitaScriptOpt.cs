@@ -610,6 +610,7 @@ namespace SHCompat
             VitaSpawnEffect.ClearForUnloadedScene(unloadedScene);
             VitaEnemyCombine.OnSceneUnloaded(unloadedScene);
             PruneWave10SceneCaches(unloadedScene, true);
+            PruneWave11SceneCaches();
             VitaPostFX.ReleaseAsciiGamePingPongRT();
             VitaPostFX.OnSceneUnloaded(unloadedScene);
         }
@@ -723,6 +724,7 @@ namespace SHCompat
             s_DeadEnemyShatterCounts.Clear();
             PruneCentralizedCallbackQueues(default(Scene), false);
             s_CrowdFrame = -1;
+            s_CoreCrowd = false;
             s_CorePosePhase = 0;
             s_CrowdLiveCount = 0;
             s_CrowdTop3MaxSqrDist = float.MaxValue;
@@ -4137,6 +4139,7 @@ namespace SHCompat
         // full Physics3D dirty-transform sync (~1.3-1.5 ms per call on Vita!). Use the transform's
         // cached world position + generous 2.75m bounding radius around the player collider instead.
         static int s_CcPosFrame = -1;
+        static float s_CcFixedTime = float.NaN;
         static int s_CcPosId;
         static Vector3 s_CcPos;
         static Quaternion s_CcRot;
@@ -4144,7 +4147,10 @@ namespace SHCompat
 
         struct CustomColShape
         {
-            public byte Kind; // 0=fallback sphere, 1=capsule, 2=box, 3=sphere
+            public byte Kind;      // 0=fallback sphere, 1=capsule, 2=box, 3=sphere
+            public byte Direction; // capsule axis: 0=X, 1=Y, 2=Z
+            public float Radius;
+            public float Height;
             public Vector3 Center;
             public Vector3 HalfExtents;
         }
@@ -4159,20 +4165,15 @@ namespace SHCompat
             if (s_CustomColShapes.TryGetValue(cid, out s))
                 return s;
 
+            s = new CustomColShape();
             CapsuleCollider cap = col as CapsuleCollider;
             if (cap != null)
             {
-                float r = cap.radius;
-                float hh = cap.height * 0.5f;
-                if (hh < r) hh = r;
                 s.Kind = 1;
+                s.Direction = (byte)cap.direction;
+                s.Radius = Math.Abs(cap.radius);
+                s.Height = Math.Abs(cap.height);
                 s.Center = cap.center;
-                if (cap.direction == 0)
-                    s.HalfExtents = new Vector3(hh, r, r);
-                else if (cap.direction == 2)
-                    s.HalfExtents = new Vector3(r, r, hh);
-                else
-                    s.HalfExtents = new Vector3(r, hh, r);
             }
             else
             {
@@ -4181,17 +4182,19 @@ namespace SHCompat
                 {
                     s.Kind = 2;
                     s.Center = box.center;
-                    s.HalfExtents = box.size * 0.5f;
+                    s.HalfExtents = new Vector3(
+                        Math.Abs(box.size.x) * 0.5f,
+                        Math.Abs(box.size.y) * 0.5f,
+                        Math.Abs(box.size.z) * 0.5f);
                 }
                 else
                 {
                     SphereCollider sph = col as SphereCollider;
                     if (sph != null)
                     {
-                        float r = sph.radius;
                         s.Kind = 3;
+                        s.Radius = Math.Abs(sph.radius);
                         s.Center = sph.center;
-                        s.HalfExtents = new Vector3(r, r, r);
                     }
                     else
                     {
@@ -4201,6 +4204,8 @@ namespace SHCompat
                     }
                 }
             }
+            if (s_CustomColShapes.Count > 256)
+                s_CustomColShapes.Clear();
             s_CustomColShapes[cid] = s;
             return s;
         }
@@ -4279,10 +4284,12 @@ namespace SHCompat
                 return false;
 
             int frame = Time.frameCount;
+            float fixedTime = Time.fixedTime;
             int id = myTf.GetInstanceID();
-            if (frame != s_CcPosFrame || id != s_CcPosId)
+            if (frame != s_CcPosFrame || fixedTime != s_CcFixedTime || id != s_CcPosId)
             {
                 s_CcPosFrame = frame;
+                s_CcFixedTime = fixedTime;
                 s_CcPosId = id;
                 s_CcPos = myTf.position;
                 s_CcRot = myTf.rotation;
@@ -4314,9 +4321,49 @@ namespace SHCompat
                         shape.Center.z * s_CcScale.z);
                     Vector3 wCenter = s_CcPos + s_CcRot * scaledCenter;
 
-                    float ex = shape.HalfExtents.x * sx;
-                    float ey = shape.HalfExtents.y * sy;
-                    float ez = shape.HalfExtents.z * sz;
+                    float ex, ey, ez;
+                    if (shape.Kind == 2)
+                    {
+                        ex = shape.HalfExtents.x * sx;
+                        ey = shape.HalfExtents.y * sy;
+                        ez = shape.HalfExtents.z * sz;
+                    }
+                    else if (shape.Kind == 3)
+                    {
+                        float maxS = sx > sy ? sx : sy;
+                        if (sz > maxS) maxS = sz;
+                        float sr = shape.Radius * maxS;
+                        ex = sr;
+                        ey = sr;
+                        ez = sr;
+                    }
+                    else
+                    {
+                        // CapsuleCollider: Unity PhysX scales radius by max of the two perpendicular axes
+                        // and half-height by max(0.5 * height * axisScale, scaledRadius).
+                        float sr, sh;
+                        if (shape.Direction == 0)
+                        {
+                            sr = shape.Radius * (sy > sz ? sy : sz);
+                            sh = 0.5f * shape.Height * sx;
+                            if (sh < sr) sh = sr;
+                            ex = sh; ey = sr; ez = sr;
+                        }
+                        else if (shape.Direction == 2)
+                        {
+                            sr = shape.Radius * (sx > sy ? sx : sy);
+                            sh = 0.5f * shape.Height * sz;
+                            if (sh < sr) sh = sr;
+                            ex = sr; ey = sr; ez = sh;
+                        }
+                        else
+                        {
+                            sr = shape.Radius * (sx > sz ? sx : sz);
+                            sh = 0.5f * shape.Height * sy;
+                            if (sh < sr) sh = sr;
+                            ex = sr; ey = sh; ez = sr;
+                        }
+                    }
                     // Exact world AABB of the rotated local half-extents + 0.15m conservative safety pad.
                     Vector3 ax = s_CcRot * new Vector3(ex, 0f, 0f);
                     Vector3 ay = s_CcRot * new Vector3(0f, ey, 0f);
@@ -6400,7 +6447,7 @@ namespace SHCompat
             bool vita = VitaPostFX.Enabled();
             // Core stage 3: skip PejAiLookAtTarget (head look-at only, never AimTarget) when its
             // owner is > 12 m away or outside camera frustum (where LookAtIK is already skipped).
-            if (vita && s_CoreCrowd && s_CoreAiBudget && (self is PejAiLookAtTarget))
+            if (CoreAiOptActive() && s_CoreCrowd && (self is PejAiLookAtTarget))
             {
                 Transform bodyTf = self.Body;
                 if (bodyTf != null)
@@ -6424,6 +6471,8 @@ namespace SHCompat
             if (!s_PejAiTargetTfs.TryGetValue(tid, out selfTf) || selfTf == null)
             {
                 selfTf = self.transform;
+                if (s_PejAiTargetTfs.Count > 256)
+                    s_PejAiTargetTfs.Clear();
                 s_PejAiTargetTfs[tid] = selfTf;
             }
 
@@ -8011,7 +8060,7 @@ namespace SHCompat
         {
             float fl = (float)Math.Sqrt(from.x * from.x + from.y * from.y + from.z * from.z);
             float tl = (float)Math.Sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
-            if (fl < 1e-6f || tl < 1e-6f)
+            if (!(fl >= 1e-6f) || !(tl >= 1e-6f))
                 return Quaternion.identity;
             float invF = 1f / fl;
             float invT = 1f / tl;
@@ -8025,11 +8074,13 @@ namespace SHCompat
                 // Pick any axis orthogonal to `from` (cross with +X, fallback +Y).
                 float ox = 0f, oy = fz, oz = -fy;
                 float olen = (float)Math.Sqrt(oy * oy + oz * oz);
-                if (olen < 1e-5f)
+                if (!(olen >= 1e-5f))
                 {
                     ox = -fz; oy = 0f; oz = fx;
                     olen = (float)Math.Sqrt(ox * ox + oz * oz);
                 }
+                if (!(olen >= 1e-5f))
+                    return Quaternion.identity;
                 float invO = 1f / olen;
                 return new Quaternion(ox * invO, oy * invO, oz * invO, 0f);
             }
@@ -8038,7 +8089,7 @@ namespace SHCompat
             float cz = fx * ty - fy * tx;
             float w = 1f + dot;
             float qlen = (float)Math.Sqrt(cx * cx + cy * cy + cz * cz + w * w);
-            if (qlen < 1e-12f)
+            if (!(qlen >= 1e-12f))
                 return Quaternion.identity;
             float invQ = 1f / qlen;
             return new Quaternion(cx * invQ, cy * invQ, cz * invQ, w * invQ);
@@ -8059,7 +8110,7 @@ namespace SHCompat
             float z = a.z + (bz - a.z) * t;
             float w = a.w + (bw - a.w) * t;
             float len = (float)Math.Sqrt(x * x + y * y + z * z + w * w);
-            if (len < 1e-12f)
+            if (!(len >= 1e-12f))
                 return Quaternion.identity;
             float inv = 1f / len;
             return new Quaternion(x * inv, y * inv, z * inv, w * inv);
@@ -8079,7 +8130,7 @@ namespace SHCompat
             float z = bz * t;
             float w = 1f + (bw - 1f) * t;
             float len = (float)Math.Sqrt(x * x + y * y + z * z + w * w);
-            if (len < 1e-12f)
+            if (!(len >= 1e-12f))
                 return Quaternion.identity;
             float inv = 1f / len;
             return new Quaternion(x * inv, y * inv, z * inv, w * inv);
@@ -8091,7 +8142,7 @@ namespace SHCompat
             if (t >= 1f) return b;
             float la = (float)Math.Sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
             float lb = (float)Math.Sqrt(b.x * b.x + b.y * b.y + b.z * b.z);
-            if (la < 1e-6f || lb < 1e-6f)
+            if (!(la >= 1e-6f) || !(lb >= 1e-6f))
                 return new Vector3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
             float len = la + (lb - la) * t;
             float invA = 1f / la;
@@ -8788,11 +8839,8 @@ namespace SHCompat
             SetActiveIfChanged(c.CrystalContainer, true);
         }
 
-        public static void FastCrystalSetFocus(ConcreteCrystalController c, bool focus, int propId, bool isHotswitch)
+        static void ApplyCrystalFocus(ConcreteCrystalController c, bool focus, int propId, bool isHotswitch)
         {
-            if (c == null)
-                return;
-            FastCrystalMakeCrystal(c);
             GameObject container = c.CrystalContainer;
             if (container == null)
                 return;
@@ -8809,7 +8857,7 @@ namespace SHCompat
             }
             else
             {
-                Renderer[] rends = container.GetComponentsInChildren<Renderer>();
+                Renderer[] rends = container.GetComponentsInChildren<Renderer>(true);
                 Material[] mats = new Material[rends != null ? rends.Length : 0];
                 int mCount = 0;
                 if (rends != null)
@@ -8836,6 +8884,8 @@ namespace SHCompat
                 e.Materials = mats;
                 e.LastFocus = -1;
                 e.LastHotswitch = -1;
+                if (s_CrystalCache.Count > 256)
+                    s_CrystalCache.Clear();
                 s_CrystalCache[id] = e;
             }
 
@@ -8853,13 +8903,21 @@ namespace SHCompat
                 e.LastFocus = want;
         }
 
+        public static void FastCrystalSetFocus(ConcreteCrystalController c, bool focus, int propId, bool isHotswitch)
+        {
+            if (c == null)
+                return;
+            FastCrystalMakeCrystal(c);
+            ApplyCrystalFocus(c, focus, propId, isHotswitch);
+        }
+
         public static void FastCrystalMakeConcrete(ConcreteCrystalController c, int focusId, int focusHotswitchId)
         {
             if (c == null)
                 return;
+            ApplyCrystalFocus(c, false, focusHotswitchId, true);
+            ApplyCrystalFocus(c, false, focusId, false);
             c.IsCrystal = false;
-            FastCrystalSetFocus(c, false, focusHotswitchId, true);
-            FastCrystalSetFocus(c, false, focusId, false);
             SetActiveIfChanged(c.ConcreteContainer, true);
             SetActiveIfChanged(c.CrystalContainer, false);
         }
@@ -8924,7 +8982,6 @@ namespace SHCompat
         static bool s_GsvcAllHasCamFwd;
         static Vector3 s_GsvcAllLastCamFwd;
         static bool s_GsvcAllHasIsEditor;
-        static float s_GsvcAllLastIsEditor;
 
         public static void FastGlobalShaderUpdateAllTheTime(
             GlobalShaderValueControl g,
@@ -9048,7 +9105,6 @@ namespace SHCompat
             {
                 float isEd = Application.isPlaying ? 0f : 1f;
                 s_GsvcAllHasIsEditor = true;
-                s_GsvcAllLastIsEditor = isEd;
                 Shader.SetGlobalFloat(s_IdIsEditor, isEd);
             }
         }
@@ -9062,6 +9118,8 @@ namespace SHCompat
             if (!s_CtrlTransforms.TryGetValue(id, out tf) || tf == null)
             {
                 tf = ctrl.transform;
+                if (s_CtrlTransforms.Count > 256)
+                    s_CtrlTransforms.Clear();
                 s_CtrlTransforms[id] = tf;
             }
             return tf;
@@ -9092,6 +9150,7 @@ namespace SHCompat
 
         public static Vector3 FastGetGroundPosition(Vector3 pos, int groundLayers)
         {
+            GetActiveSceneHandleCached();
             int frame = Time.frameCount;
             int maxAge = CoreAiOptActive() ? 4 : 0;
 
@@ -9162,6 +9221,8 @@ namespace SHCompat
                 if (!s_WeaponGunCache.TryGetValue(wid, out gun))
                 {
                     gun = weapon.GetComponent<GunPejAiWeapon>();
+                    if (s_WeaponGunCache.Count > 256)
+                        s_WeaponGunCache.Clear();
                     s_WeaponGunCache[wid] = gun;
                 }
                 if (gun == null)
@@ -9213,6 +9274,8 @@ namespace SHCompat
                 ne.EyePos = eyePos;
                 ne.SpawnPos = spPos;
                 ne.Blocked = blocked;
+                if (s_WeaponPosCache.Count > 256)
+                    s_WeaponPosCache.Clear();
                 s_WeaponPosCache[cid] = ne;
             }
 
@@ -9251,6 +9314,8 @@ namespace SHCompat
                 dims.Height = obstruction.height;
                 float r = obstruction.radius;
                 dims.RadiusSq = r * r;
+                if (s_ObstructionDims.Count > 256)
+                    s_ObstructionDims.Clear();
                 s_ObstructionDims[oid] = dims;
             }
 

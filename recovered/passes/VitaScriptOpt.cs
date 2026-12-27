@@ -8916,23 +8916,31 @@ static class VitaScriptOpt
         // ---------------------------------------------------------------------
         TypeDefinition hidePhotoType = module.GetType("HideInPhotoMode");
         MethodDefinition hidePhotoUpdate = VitaIl.Method(hidePhotoType, "Update", 0);
-        TypeDefinition mainDebugType = module.GetType("MainDebug");
-        FieldDefinition fHideUI = VitaIl.Field(mainDebugType, "hideUI");
-        if (hidePhotoUpdate != null && fHideUI != null &&
-            !hidePhotoUpdate.Body.Instructions.Take(3).Any(i => i.OpCode == OpCodes.Ret))
+        if (hidePhotoUpdate != null &&
+            !VitaIl.HasCallTo(hidePhotoUpdate, ScriptOptCompatType, "SetActiveIfChanged"))
         {
-            Repairs.Cleanup.LongBranches(hidePhotoUpdate.Body);
-            ILProcessor il = hidePhotoUpdate.Body.GetILProcessor();
-            Instruction first = hidePhotoUpdate.Body.Instructions[0];
-            // Update() only runs while the GameObject is active, so when !MainDebug.hideUI
-            // SetActive(true) is a guaranteed no-op.
-            VitaIl.EmitBefore(il, first,
-                il.Create(OpCodes.Ldsfld, fHideUI),
-                il.Create(OpCodes.Brtrue, first),
-                il.Create(OpCodes.Ret));
-            if (!changed.Contains(hidePhotoUpdate)) changed.Add(hidePhotoUpdate);
-            sites++;
-            log.Add("VitaScriptOpt: added !MainDebug.hideUI early-out to HideInPhotoMode.Update()");
+            var setActiveIfChangedRef = VitaIl.StaticRef(scriptOptType, module.TypeSystem.Void,
+                "SetActiveIfChanged", goType, module.TypeSystem.Boolean);
+            int rewritten = 0;
+            foreach (Instruction ins in hidePhotoUpdate.Body.Instructions)
+            {
+                var mr = ins.Operand as MethodReference;
+                if ((ins.OpCode == OpCodes.Callvirt || ins.OpCode == OpCodes.Call) &&
+                    mr != null && mr.DeclaringType != null &&
+                    mr.DeclaringType.FullName == "UnityEngine.GameObject" &&
+                    mr.Name == "SetActive")
+                {
+                    ins.OpCode = OpCodes.Call;
+                    ins.Operand = setActiveIfChangedRef;
+                    rewritten++;
+                }
+            }
+            if (rewritten > 0)
+            {
+                if (!changed.Contains(hidePhotoUpdate)) changed.Add(hidePhotoUpdate);
+                sites++;
+                log.Add("VitaScriptOpt: routed HideInPhotoMode.Update() GameObject.SetActive through SetActiveIfChanged (" + rewritten + " site(s))");
+            }
         }
 
         TypeDefinition crosshair2d = module.GetType("Crosshair2D");
@@ -9080,22 +9088,25 @@ static class VitaScriptOpt
                     Repairs.Cleanup.LongBranches(isGrounded.Body);
                     ILProcessor il = isGrounded.Body.GetILProcessor();
                     Instruction sphereCastStart = stGotHit.Next;
+                    Instruction checkJump = il.Create(OpCodes.Call, timeGetTimeRef);
                     Instruction checkGroundHit = il.Create(OpCodes.Ldarg_0);
 
                     VitaIl.EmitBefore(il, sphereCastStart,
-                        // PositionOnGround = raycastHitInfo.point;
+                        // if (gotGroundHit) PositionOnGround = raycastHitInfo.point;
+                        il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fGotHit),
+                        il.Create(OpCodes.Brfalse, checkJump),
                         il.Create(OpCodes.Ldarg_0),
                         il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldflda, fHitInfo),
                         il.Create(OpCodes.Call, hitGetPointRef),
                         il.Create(OpCodes.Stfld, fPosGround),
                         // if (Time.time - lastJumpTime <= jumpDuration + 0.1f) return false;
-                        il.Create(OpCodes.Call, timeGetTimeRef),
+                        checkJump,
                         il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fLastJump),
                         il.Create(OpCodes.Sub),
                         il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Ldfld, fJumpDur),
                         il.Create(OpCodes.Ldc_R4, 0.1f),
                         il.Create(OpCodes.Add),
-                        il.Create(OpCodes.Bgt_Un, checkGroundHit),
+                        il.Create(OpCodes.Bgt, checkGroundHit),
                         il.Create(OpCodes.Ldc_I4_0),
                         il.Create(OpCodes.Ret),
                         // if (gotGroundHit && raycastHitInfo.distance < 0.3f) { snapControllerToGround(raycastHitInfo.point); return true; }
@@ -9431,10 +9442,24 @@ static class VitaScriptOpt
                             (insns[i + 4].OpCode == OpCodes.Brfalse || insns[i + 4].OpCode == OpCodes.Brfalse_S) &&
                             insns[i + 4].Operand is Instruction)
                         {
+                            Instruction origTarget = insns[i];
                             Instruction skipTarget = (Instruction)insns[i + 4].Operand;
-                            VitaIl.EmitBefore(il, insns[i],
-                                il.Create(OpCodes.Ldloc, vRunPose),
+                            Instruction guardStart = il.Create(OpCodes.Ldloc, vRunPose);
+                            VitaIl.EmitBefore(il, origTarget,
+                                guardStart,
                                 il.Create(OpCodes.Brfalse, skipTarget));
+                            foreach (Instruction b in insns)
+                            {
+                                if (b.Operand == origTarget)
+                                    b.Operand = guardStart;
+                                else if (b.Operand is Instruction[])
+                                {
+                                    var targets = (Instruction[])b.Operand;
+                                    for (int ti = 0; ti < targets.Length; ti++)
+                                        if (targets[ti] == origTarget)
+                                            targets[ti] = guardStart;
+                                }
+                            }
                             guardedSocket = true;
                             break;
                         }
