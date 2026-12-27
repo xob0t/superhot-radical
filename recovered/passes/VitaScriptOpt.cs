@@ -114,7 +114,10 @@ static class VitaScriptOpt
             sites += PatchEasyLookAtPlayer(module, scriptOptType, enabledRef, changed, log, errors);
             sites += PatchPiotrThis(module, coreRef, scriptOptType, changed, log, errors);
             sites += PatchBulletAndTrailVisibility(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
-            sites += CacheDeathHierarchy(module, changed, log, errors);
+            sites += CacheHierarchyLoop(module, "PejAiAnimator", "ChangeLayerToDead", "get_transform",
+                "UnityEngine.Transform", changed, log, errors);
+            sites += CacheHierarchyLoop(module, "PejAiBody", "Start", "get_gameObject",
+                "BodyPart", changed, log, errors);
             sites += PatchCombatShatterPhysics(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
             sites += VitaShatter.Patch(module, VitaIl.CompatType(module, "VitaShatter"), enabledRef, changed, log, errors);
             sites += PatchVitaCombatUpdateBudget(module, coreRef, scriptOptType, enabledRef, changed, log, errors);
@@ -1934,33 +1937,44 @@ static class VitaScriptOpt
     // 10. Vita combat shatter / debris / ragdoll physics budget & CCD downgrade
     // =========================================================================
 
-    // Only layers change in this loop. The active hierarchy and child order stay
-    // fixed, so both the bound and the indexed read can use one local snapshot.
-    static int CacheDeathHierarchy(ModuleDefinition module, List<MethodDefinition> changed,
-        List<string> log, List<string> errors)
+    // These loops only collect limb components or change layers. Neither changes
+    // child order or activity. Snapshot immediately before the loop so Start's
+    // optional head replacement is visible to both the index and the bound.
+    static int CacheHierarchyLoop(ModuleDefinition module, string typeName, string methodName,
+        string receiver, string elementType, List<MethodDefinition> changed, List<string> log, List<string> errors)
     {
-        var type = module.GetType("PejAiAnimator");
+        var name = typeName + "." + methodName + "()";
+        var type = module.GetType(typeName);
         var method = type == null ? null : type.Methods.SingleOrDefault(m =>
-            m.Name == "ChangeLayerToDead" && !m.HasParameters && m.HasBody);
+            m.Name == methodName && !m.HasParameters && m.HasBody);
         if (method == null)
         {
-            errors.Add("VitaScriptOpt: missing PejAiAnimator.ChangeLayerToDead()");
+            errors.Add("VitaScriptOpt: missing " + name);
             return 0;
         }
         var reads = method.Body.Instructions.Where(i => {
             var call = i.Operand as GenericInstanceMethod;
             return i.OpCode == OpCodes.Callvirt && call != null && call.Name == "GetComponentsInChildren"
                 && !call.HasParameters && call.GenericArguments.Count == 1
-                && call.GenericArguments[0].FullName == "UnityEngine.Transform";
+                && call.GenericArguments[0].FullName == elementType;
         }).ToArray();
-        if (reads.Length == 1 && reads[0].Next.OpCode == OpCodes.Stloc)
+        if (reads.Length == 1 && reads[0].Next != null && reads[0].Next.OpCode == OpCodes.Stloc)
             return 0;
-        if (reads.Length != 2 || reads.Any(i => i.Previous.OpCode != OpCodes.Call ||
-            ((MethodReference)i.Previous.Operand).Name != "get_transform" ||
+        var ins = method.Body.Instructions;
+        if (reads.Length != 2 || reads.Any(i => ins.IndexOf(i) < 3 || i.Next == null ||
+            i.Previous.OpCode != OpCodes.Call || ((MethodReference)i.Previous.Operand).Name != receiver ||
             i.Previous.Previous.OpCode != OpCodes.Ldarg_0) ||
+            reads[0].Next.Next == null || reads[0].Next.Next.OpCode != OpCodes.Ldelem_Ref ||
             reads[1].Next.OpCode != OpCodes.Ldlen)
         {
-            errors.Add("VitaScriptOpt: unexpected hierarchy loop in PejAiAnimator.ChangeLayerToDead()");
+            errors.Add("VitaScriptOpt: unexpected hierarchy loop in " + name);
+            return 0;
+        }
+        var entry = reads[0].Previous.Previous.Previous;
+        if ((entry.OpCode != OpCodes.Br_S && entry.OpCode != OpCodes.Br) ||
+            entry.Operand != reads[1].Previous.Previous.Previous)
+        {
+            errors.Add("VitaScriptOpt: unexpected loop entry in " + name);
             return 0;
         }
 
@@ -1968,7 +1982,6 @@ static class VitaScriptOpt
         var snapshot = new VariableDefinition(new ArrayType(query.GenericArguments[0]));
         method.Body.Variables.Add(snapshot);
         var il = method.Body.GetILProcessor();
-        var entry = method.Body.Instructions[0];
         VitaIl.EmitBefore(il, entry,
             il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, (MethodReference)reads[0].Previous.Operand),
             il.Create(OpCodes.Callvirt, query), il.Create(OpCodes.Stloc, snapshot));
@@ -1982,7 +1995,7 @@ static class VitaScriptOpt
             il.Remove(read);
         }
         changed.Add(method);
-        log.Add("VitaScriptOpt: cached the hierarchy per PejAiAnimator.ChangeLayerToDead() call");
+        log.Add("VitaScriptOpt: cached the hierarchy per " + name + " call");
         return 1;
     }
 

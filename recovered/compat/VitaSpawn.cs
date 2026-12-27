@@ -6,7 +6,9 @@ namespace SHCompat
 {
     public static class VitaSpawn
     {
-        const int Limit = 2;
+        // A full reinforcement wave can consume four copies before a quiet frame.
+        // Smaller encounters still reserve only the number of eligible factories.
+        const int Limit = 4;
         static readonly Queue<GameObject> Waiting = new Queue<GameObject>(Limit);
         static int sceneHandle;
         static int warmFrame;
