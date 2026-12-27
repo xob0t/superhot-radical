@@ -629,6 +629,21 @@ class DecimateVitaMeshesTests(unittest.TestCase):
                         expected = np.concatenate([tris[:-count * 30], fronts.ravel()])
                     np.testing.assert_array_equal(out, expected)
 
+    def test_local_relief_uses_relative_depth_and_requires_dense_repetition(self):
+        with dvm.QemWorker(dvm.ensure_qem_helper()) as worker:
+            for count in (63, 64):
+                pos, nrm, uv1, tris = self._slats_and_panel(count)
+                # Arrange four columns on the same backing panel.
+                for i, box in enumerate(pos[-count * 20:].reshape(count, 20, 3)):
+                    box[:, 0] += -.6 + .2 * (i // 16)
+                    box[:, 1] -= .8 * (i // 16)
+                fronts = tris[-count * 30:].reshape(count, 30)[:, -6:]
+                expected = np.concatenate([tris[:-count * 30], fronts.ravel()]) if count == 64 else tris
+                for scale in (.01, 1., 100.):
+                    with self.subTest(count=count, scale=scale):
+                        out, _ = worker.decimate(pos * scale, tris, 12, nrm=nrm, uv1=uv1)
+                        np.testing.assert_array_equal(out, expected)
+
     def test_qem_compact_uv1_patch_simplifies_micro_charts(self):
         # Small prop packed inside a 0.03 x 0.03 lightmap patch with split micro-charts:
         # compact_uv1 allows bridging nearby micro-charts cleanly down to target.
@@ -873,7 +888,7 @@ class DecimateVitaMeshesTests(unittest.TestCase):
             summary = dvm.decimate_dir(
                 sh_data,
                 Path(tmp),
-                only_files={"level28", "level33"},
+                only_files={"level28", "level33", "sharedassets32.assets"},
             )
             by_file = {f["file"]: f for f in summary["files"]}
             self.assertIn("level33", by_file)
@@ -882,7 +897,7 @@ class DecimateVitaMeshesTests(unittest.TestCase):
             # Budget for protected rack faces separately. The old 58k ceiling
             # included missing panels and triangles spanning UV islands.
             lv33_saved = by_file["level33"]["tris_before"] - by_file["level33"]["tris_after"]
-            self.assertGreaterEqual(lv33_saved, 167_000)
+            self.assertGreaterEqual(lv33_saved, 173_000)
 
             dec33_env = UnityPy.load(io.BytesIO((Path(tmp) / "level33").read_bytes()))
             mf_mesh = {}
@@ -897,6 +912,18 @@ class DecimateVitaMeshesTests(unittest.TestCase):
                     sms_by_mesh[pid] = obj.parse_as_dict().get("m_SubMeshes") or []
             rack_go = {pid for pid, obj in dec33_env.file.objects.items()
                        if obj.type.name == "GameObject" and "routers" in obj.read().m_Name}
+
+            def check_rack_faces(mesh, sm, pos, nrm):
+                idx = np.frombuffer(bytes(mesh["m_IndexBuffer"]), offset=sm["firstByte"],
+                                    count=sm["indexCount"], dtype="<u4" if mesh["m_IndexFormat"] else "<u2")
+                idx = idx.astype(np.int64).reshape(-1, 3) + sm.get("baseVertex", 0)
+                self.assertGreater(len(idx), 0)
+                verts = pos[idx]
+                norm = np.cross(verts[:, 1] - verts[:, 0], verts[:, 2] - verts[:, 0])
+                dots = (norm[:, None, :] * nrm[idx]).sum(axis=2)
+                self.assertTrue(np.all(dots >= -0.2 * np.linalg.norm(norm, axis=1)[:, None]))
+                return len(idx)
+
             rack_count = rack_tris = 0
             active_static_tris = 0
             for obj in dec33_env.file.objects.values():
@@ -920,18 +947,31 @@ class DecimateVitaMeshesTests(unittest.TestCase):
                             rack_meshes[mpid] = (mesh, pos, nrm)
                         mesh, pos, nrm = rack_meshes[mpid]
                         sm = sms[si]
-                        idx = np.frombuffer(bytes(mesh["m_IndexBuffer"]), offset=sm["firstByte"],
-                                            count=sm["indexCount"], dtype="<u4" if mesh["m_IndexFormat"] else "<u2")
-                        idx = idx.astype(np.int64).reshape(-1, 3) + sm.get("baseVertex", 0)
-                        rack_tris += len(idx)
-                        verts = pos[idx]
-                        norm = np.cross(verts[:, 1] - verts[:, 0], verts[:, 2] - verts[:, 0])
-                        dots = (norm[:, None, :] * nrm[idx]).sum(axis=2)
-                        self.assertTrue(np.all(dots >= -0.2 * np.linalg.norm(norm, axis=1)[:, None]))
+                        rack_tris += check_rack_faces(mesh, sm, pos, nrm)
             self.assertEqual(rack_count, 11)
-            self.assertLessEqual(rack_tris, 32_500)
+            self.assertLessEqual(rack_tris, 27_500)
             self.assertLessEqual(active_static_tris - rack_tris, 48_000)
-            self.assertLessEqual(active_static_tris, 80_000)
+            self.assertLessEqual(active_static_tris, 75_000)
+
+            # The double cabinet also occurs outside the static batches. Follow
+            # the external reference, including copies with no baked lightmap.
+            shared = set()
+            for obj in dec33_env.file.objects.values():
+                if obj.type.name != "MeshFilter":
+                    continue
+                d = obj.parse_as_dict()
+                ref = d["m_Mesh"]
+                if d["m_GameObject"]["m_PathID"] in rack_go and ref["m_FileID"]:
+                    file = dec33_env.file.externals[ref["m_FileID"] - 1].path
+                    shared.add((file, ref["m_PathID"]))
+            self.assertTrue(shared)
+            for file, pid in shared:
+                asset = UnityPy.load(io.BytesIO((Path(tmp) / file).read_bytes())).file
+                mesh = asset.objects[pid].parse_as_dict()
+                _, pos, nrm, _, _ = dvm.decode_vertex_attributes(sh_data, mesh)
+                self.assertEqual(len(mesh["m_SubMeshes"]), 1)
+                sm = mesh["m_SubMeshes"][0]
+                self.assertLessEqual(check_rack_faces(mesh, sm, pos, nrm), 7_000)
 
             # level28: progressive AreaCollapse fallback saves >= 13k tris without AreaCollapse regression.
             lv28_saved = by_file["level28"]["tris_before"] - by_file["level28"]["tris_after"]

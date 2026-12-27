@@ -184,11 +184,16 @@ struct SubmeshOutput {
 
 // A small, shallow open shell over a solid panel can be represented by its
 // front faces. The area vector cancels for closed shells and points away
-// from the opening for raised details. All distances below are Unity metres.
+// from the opening for raised details. Baked vertices use Unity metres. For
+// local meshes use fractions of the model diagonal and require a denser set.
 using Face = std::array<uint32_t, 3>;
 
 static void simplify_relief(const std::vector<Face>& source, std::vector<Tri>& triangles,
-                            const std::vector<Vec3>& points, double scale, uint32_t target) {
+                            const std::vector<Vec3>& points, double scale, uint32_t target,
+                            bool world_space) {
+    // Points have already been normalized. Limit local relief to 1/128 of
+    // the diagonal, independent of the import units or instance transform.
+    if (!world_space) scale = 128 * 0.05;
     struct Shell {
         Vec3 area_vector;
         double area = 0;
@@ -230,7 +235,9 @@ static void simplify_relief(const std::vector<Face>& source, std::vector<Tri>& t
         remaining_area += area_of(t);
         ++remaining_faces;
         if (s.area > 0.25) panels.push_back(&t);
-        if (s.area <= 0.02) s.faces.push_back(&t);
+        // A strip of vents can be one shallow shell spanning several bays.
+        // Keep panel and detail sets disjoint so a strip cannot back itself.
+        if (s.area <= 0.25) s.faces.push_back(&t);
     }
     if (panels.empty() || remaining_faces <= target) return;
     // Bound work even on meshes with many unrelated shells. Keeping all
@@ -289,7 +296,7 @@ static void simplify_relief(const std::vector<Face>& source, std::vector<Tri>& t
     }
     // Only dense repeated detailing justifies losing side shading at grazing
     // angles. Leave individual handles, ladder rungs and small groups intact.
-    if (details < 16 || remaining_faces - sides.size() < target) return;
+    if (details < (world_space ? 16u : 64u) || remaining_faces - sides.size() < target) return;
     for (Tri* t : sides) remaining_area -= area_of(*t);
     if (remaining_area < 0.80 * source_area) return;
     for (Tri* t : sides) t->alive = false;
@@ -308,7 +315,7 @@ struct NormalDamage {
         if (alignment < -0.2) ++backwards;
     }
 
-    bool severe_since(const NormalDamage& source) const {
+    bool severe_since(const NormalDamage& source, uint32_t mixed, bool shared_atlas) const {
         if (!faces || !source.faces) return false;
         // An additional quarter of the faces off by >45 degrees, including
         // at least one in twenty facing away, indicates systematic damage.
@@ -317,7 +324,14 @@ struct NormalDamage {
             uint64_t a = now * source.faces, b = before * faces;
             return a > b && a - b >= denom / divisor + (denom % divisor != 0);
         };
-        return increased(oblique, source.oblique, 4) && increased(backwards, source.backwards, 20);
+        if (10ULL * mixed >= faces && increased(oblique, source.oblique, 4) &&
+            increased(backwards, source.backwards, 20)) return true;
+        // A shared mesh with a full UV atlas can retain many more triangles
+        // than its static-batched copy. Hundreds of inverted corners can then
+        // hide below the severe percentage cutoffs. Require dense damage on
+        // all three signals and a substantial number of backwards faces.
+        return shared_atlas && backwards >= 64 && 20ULL * mixed >= faces &&
+               increased(oblique, source.oblique, 10) && increased(backwards, source.backwards, 50);
     }
 };
 
@@ -470,7 +484,7 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in, bool protect_faces, bool&
     }
 
     std::vector<Face> source;
-    if (protect_faces && (in.flags & kFlagWorldSpace) && !lock_border) {
+    if (protect_faces && !lock_border) {
         source.reserve(tris.size());
         for (const Tri& t : tris) source.push_back({t.sp[0], t.sp[1], t.sp[2]});
     }
@@ -1023,7 +1037,8 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in, bool protect_faces, bool&
         }
     }
 
-    if (!source.empty()) simplify_relief(source, tris, sp_pos, diag, in.target_tris);
+    if (!source.empty())
+        simplify_relief(source, tris, sp_pos, diag, in.target_tris, in.flags & kFlagWorldSpace);
 
     // 10. Emit surviving triangles in deterministic order.
     NormalDamage damage;
@@ -1043,7 +1058,7 @@ SubmeshOutput decimate_submesh(const SubmeshInput& in, bool protect_faces, bool&
     }
     // Only pay for another pass when remapping crosses many chart
     // boundaries as well. Smooth curved props do not need this repair.
-    retry = 10ULL * mixed >= damage.faces && damage.severe_since(source_damage);
+    retry = damage.severe_since(source_damage, mixed, !compact_uv1 && !(in.flags & kFlagWorldSpace));
     out.max_err_used = static_cast<float>(std::sqrt(max_geom_err_sq_used));
     return out;
 }
