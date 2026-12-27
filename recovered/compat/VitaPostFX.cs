@@ -681,6 +681,8 @@ namespace SHCompat
             s_LastAsciiInst = null;
             s_LastAsciiMat = null;
             s_LastAsciiCoordsTex = null;
+            s_UploadedGrid = s_PendingGrid = null;
+            s_UploadedCoords = s_UploadedForeground = s_UploadedBackground = null;
             s_LastOverlayCheckMat = null;
             s_LastClearedSHGUI = null;
             s_DirectBBCamera = null;
@@ -1537,6 +1539,70 @@ namespace SHCompat
             return SyncOrSkipSHGUIPrint(gui, display, color, background, backgroundColor, hifiColors, null, 0);
         }
 
+        // DrawBuffer normally converts three entire Color[] planes, even for a single
+        // blinking character. Collect changed row ranges while diffing the GUI once.
+        struct UploadRows
+        {
+            int first, end;
+
+            public void Include(int row)
+            {
+                if (end == 0) first = row;
+                end = row + 1; // SyncOrSkipSHGUIPrint visits rows in increasing order.
+            }
+
+            public void Apply(Texture2D texture, Color[] plane, int width, int height)
+            {
+                if (end == 0) return;
+                int rows = end - first;
+                // For wide bands, converting the full plane is cheaper than staging a copy.
+                if (rows * 2 > height)
+                    texture.SetPixels(0, 0, width, height, plane);
+                else
+                {
+                    int count = rows * width;
+                    if (s_RowScratch == null || s_RowScratch.Length < count)
+                        s_RowScratch = new Color[width * (height / 2)];
+                    Array.Copy(plane, first * width, s_RowScratch, 0, count);
+                    texture.SetPixels(0, first, width, rows, s_RowScratch);
+                }
+                texture.Apply();
+            }
+        }
+
+        static Color[] s_RowScratch;
+        static UploadRows s_CoordsRows, s_ForegroundRows, s_BackgroundRows;
+        static AsciiText.Framebuffer s_PendingGrid, s_UploadedGrid;
+        static Texture2D s_UploadedCoords, s_UploadedForeground, s_UploadedBackground;
+
+        public static bool TryDrawAsciiRows(AsciiText ascii)
+        {
+            if (!Enabled()) return false;
+            AsciiText.Framebuffer grid = ascii.FrameBuffer;
+            if (grid == null || !grid.IsDirty()) return false;
+
+            Texture2D coords = AsciiText.CharCoordsTexture;
+            Texture2D foreground = AsciiText.ForegroundColorTexture;
+            Texture2D background = AsciiText.BackgroundColorTexture;
+            bool partial = object.ReferenceEquals(grid, s_PendingGrid) &&
+                           object.ReferenceEquals(grid, s_UploadedGrid) &&
+                           object.ReferenceEquals(coords, s_UploadedCoords) &&
+                           object.ReferenceEquals(foreground, s_UploadedForeground) &&
+                           object.ReferenceEquals(background, s_UploadedBackground);
+            s_PendingGrid = null;
+            s_UploadedGrid = grid;
+            s_UploadedCoords = coords;
+            s_UploadedForeground = foreground;
+            s_UploadedBackground = background;
+            // Establish a full baseline on the original path after any replacement.
+            if (!partial) return false;
+            s_CoordsRows.Apply(coords, grid.CharCoords, grid.Width, grid.Height);
+            s_ForegroundRows.Apply(foreground, grid.CharColor, grid.Width, grid.Height);
+            s_BackgroundRows.Apply(background, grid.BGCharColor, grid.Width, grid.Height);
+            grid.ResetDirty();
+            return true;
+        }
+
         public static bool SyncOrSkipSHGUIPrint(
             SHGUI gui,
             char[] display,
@@ -1547,6 +1613,9 @@ namespace SHCompat
             Color[] palette,
             int paletteLimit)
         {
+            // A second Print before DrawBuffer can include edits from both passes.
+            // In that case retain the original full upload.
+            s_PendingGrid = null;
             if (!Enabled())
                 return false;
             if (gui == null || display == null || color == null || background == null ||
@@ -1611,6 +1680,8 @@ namespace SHCompat
                     fbBgChar.Length >= len && fbBgCharCoords.Length >= len && fbBgCharColor.Length >= len &&
                     fb.Width == screenW;
 
+                bool trackRows = directFb && rowScoped && fb.Width == resX && fb.Height == resY && !fb.IsDirty();
+                s_CoordsRows = s_ForegroundRows = s_BackgroundRows = default(UploadRows);
                 if (scanMask != 0u)
                 {
                     int rowCount = rowScoped ? resY : 1;
@@ -1652,6 +1723,8 @@ namespace SHCompat
 
                                 if (dc != (char)127 && pdc != (char)127)
                                 {
+                                    if (dc != pdc || bc != pbc) s_CoordsRows.Include(r);
+                                    if (bgc != pbgc) s_BackgroundRows.Include(r);
                                     if (dc != pdc)
                                     {
                                         int dIdx = (int)dc;
@@ -1664,6 +1737,7 @@ namespace SHCompat
                                         }
                                         else
                                         {
+                                            trackRows = false;
                                             fb[i % screenW, i / screenW].Char = dc;
                                         }
                                     }
@@ -1671,6 +1745,7 @@ namespace SHCompat
                                     {
                                         int fgIdx = (int)cc;
                                         if (fgIdx > paletteLimit) fgIdx = paletteLimit;
+                                        s_ForegroundRows.Include(r);
                                         fbCharColor[i] = palette[fgIdx];
                                     }
                                     if (bc != pbc)
@@ -1687,6 +1762,7 @@ namespace SHCompat
                                         }
                                         else
                                         {
+                                            trackRows = false;
                                             fb[i % screenW, i / screenW].BGChar = bc;
                                         }
                                     }
@@ -1699,6 +1775,7 @@ namespace SHCompat
                                 }
                                 else
                                 {
+                                    trackRows = false;
                                     // CJK double-width second-half sentinel: delegate to Pixel setters.
                                     AsciiText.Framebuffer.Pixel px = fb[i % screenW, i / screenW];
                                     px.Char = dc;
@@ -1777,6 +1854,8 @@ namespace SHCompat
 
                                 if (dc != (char)127 && pdc != (char)127)
                                 {
+                                    if (dc != pdc || bc != pbc) s_CoordsRows.Include(r);
+                                    if (bgc != pbgc) s_BackgroundRows.Include(r);
                                     if (dc != pdc)
                                     {
                                         int dIdx = (int)dc;
@@ -1789,11 +1868,13 @@ namespace SHCompat
                                         }
                                         else
                                         {
+                                            trackRows = false;
                                             fb[i % screenW, i / screenW].Char = dc;
                                         }
                                     }
                                     if (!hifiEq || (!hc.HasValue && cc != pcc))
                                     {
+                                        s_ForegroundRows.Include(r);
                                         if (hc.HasValue)
                                         {
                                             fbCharColor[i] = hc.Value;
@@ -1819,6 +1900,7 @@ namespace SHCompat
                                         }
                                         else
                                         {
+                                            trackRows = false;
                                             fb[i % screenW, i / screenW].BGChar = bc;
                                         }
                                     }
@@ -1831,6 +1913,7 @@ namespace SHCompat
                                 }
                                 else
                                 {
+                                    trackRows = false;
                                     // CJK double-width second-half sentinel: delegate to Pixel setters.
                                     AsciiText.Framebuffer.Pixel px = fb[i % screenW, i / screenW];
                                     px.Char = dc;
@@ -1902,6 +1985,7 @@ namespace SHCompat
 
                 if (anyChanged)
                 {
+                    if (trackRows) s_PendingGrid = fb;
                     fb.SetDirty();
                     MarkUICamDirty(2);
                     if (s_VitaDisabledAsciiText && !ascii.enabled)
@@ -3013,6 +3097,8 @@ namespace SHCompat
             s_LastAsciiInst = null;
             s_LastAsciiMat = null;
             s_LastAsciiCoordsTex = null;
+            s_UploadedGrid = s_PendingGrid = null;
+            s_UploadedCoords = s_UploadedForeground = s_UploadedBackground = null;
             s_LastAsciiScreenW = 0;
             s_LastAsciiScreenH = 0;
             s_LastDisplayW = 0;
