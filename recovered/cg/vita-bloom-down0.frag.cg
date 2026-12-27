@@ -37,17 +37,15 @@ half4 main(float2 uv0 : TEXCOORD0,
     half hdr_boost = half(0.24) + half(0.76) * saturate((luma - half(0.65)) * half(3.5));
     half3 c = max(m - thr, half3(0.0, 0.0, 0.0)) * (half3(0.48, 0.90, 1.00) * (_TintColor.g * hdr_boost));
 
-    // Emulate PC TerminalRedBloom (r > 0.08 && g < 0.05) with peak-preserving crimson extraction
-    // (matching white text's lerp(avg, peak, 0.85)) so thin 1px red ASCII letters and borders
-    // keep vivid ruby-crimson energy while white/grey pixels (r - max(g, b) <= 0) get 0.0.
-    half r0 = saturate((s0.r - max(s0.g, s0.b) - half(0.012)) * half(18.0));
-    half r1 = saturate((s1.r - max(s1.g, s1.b) - half(0.012)) * half(18.0));
-    half r2 = saturate((s2.r - max(s2.g, s2.b) - half(0.012)) * half(18.0));
-    half r3 = saturate((s3.r - max(s3.g, s3.b) - half(0.012)) * half(18.0));
-    half r_avg = (r0 + r1 + r2 + r3) * half(0.25);
-    half r_max = max(max(r0, r1), max(r2, r3));
-    half red_hit = lerp(r_avg, r_max, half(0.85));
-    c += half3(0.48, 0.008, 0.015) * (red_hit * _TintColor.r);
-    // Alpha = 1.0 signals menu/ASCII mode to vita-bloom-down1.frag.cg.
+    // Emulate PC TerminalRedBloom (r > 0.08 && g < 0.05) with smooth proportional average
+    // across the 4 bilinear taps (no morphological max dilation, which turned dense red ASCII
+    // paragraphs into blocky unreadable clouds). Full-res glyph crispness is restored in
+    // vita-bloom-menu-composite.frag.cg while this pyramid produces a clean, soft ruby halo.
+    half r0 = saturate((s0.r - max(s0.g, s0.b) - half(0.02)) * half(4.5));
+    half r1 = saturate((s1.r - max(s1.g, s1.b) - half(0.02)) * half(4.5));
+    half r2 = saturate((s2.r - max(s2.g, s2.b) - half(0.02)) * half(4.5));
+    half r3 = saturate((s3.r - max(s3.g, s3.b) - half(0.02)) * half(4.5));
+    half red_hit = (r0 + r1 + r2 + r3) * half(0.25);
+    c += half3(0.28, 0.005, 0.022) * (red_hit * _TintColor.r);
     return half4(min(c, half3(1.0, 1.0, 1.0)), half(1.0));
 }
