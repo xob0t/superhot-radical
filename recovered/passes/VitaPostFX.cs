@@ -114,6 +114,7 @@ static class VitaPostFX
             sites += PatchReplaySetup(module, enabledRef, changed, log, errors);
             sites += PatchMonitorCapture(module, compatType, enabledRef, setEnabledRef, blitRef, changed, log, errors);
             sites += PatchSHGUIPrint(module, compatType, changed, log, errors);
+            sites += PatchAsciiUploads(module, compatType, changed, log, errors);
             sites += PatchGlobalShaderValueControl(module, compatType, enabledRef, changed, log, errors);
             sites += PatchRuntimeMaterialCleanup(module, compatType, coreRef, changed, log, errors);
             sites += PatchAsciiTextFontFilter(module, compatType, changed, log, errors);
@@ -1097,6 +1098,28 @@ static class VitaPostFX
 
         changed.Add(print);
         log.Add("VitaPostFX: added unchanged-frame deduplication to SHGUI.Print()");
+        return 1;
+    }
+
+    static int PatchAsciiUploads(ModuleDefinition module, TypeReference compatType,
+        List<MethodDefinition> changed, List<string> log, List<string> errors)
+    {
+        TypeDefinition ascii = module.GetType("AsciiText");
+        var draw = ascii == null ? null : ascii.Methods.SingleOrDefault(m => m.Name == "DrawBuffer" && m.HasBody &&
+            !m.IsStatic && m.Parameters.Count == 0 && m.ReturnType.MetadataType == MetadataType.Void);
+        if (draw == null)
+        {
+            errors.Add("VitaPostFX: AsciiText.DrawBuffer() not found");
+            return 0;
+        }
+        if (HasCompatCallTo(draw, "TryDrawAsciiRows")) return 0;
+        var upload = VitaIl.StaticRef(compatType, module.TypeSystem.Boolean, "TryDrawAsciiRows", ascii);
+        ILProcessor il = draw.Body.GetILProcessor();
+        Instruction first = draw.Body.Instructions[0];
+        VitaIl.EmitBefore(il, first, il.Create(OpCodes.Ldarg_0), il.Create(OpCodes.Call, upload),
+            il.Create(OpCodes.Brfalse, first), il.Create(OpCodes.Ret));
+        changed.Add(draw);
+        log.Add("VitaPostFX: upload changed ASCII rows in DrawBuffer");
         return 1;
     }
 
