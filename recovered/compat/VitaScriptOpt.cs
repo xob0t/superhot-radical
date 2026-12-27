@@ -9079,11 +9079,21 @@ namespace SHCompat
         static readonly GroundPosCacheEntry[] s_GroundPosCache = new GroundPosCacheEntry[GroundPosCacheSize];
         static int s_GroundPosWriteIdx;
 
+        static bool CoreAiOptActive()
+        {
+            if (!VitaPostFX.Enabled())
+                return false;
+            EnsureAnimConfigParsed();
+            if (!s_CoreAiBudget || !CoreFightActive())
+                return false;
+            SHReplays.SHReplaysManager replayMgr = SHReplays.SHReplaysManager.Instance;
+            return replayMgr == null || !replayMgr.Playback;
+        }
+
         public static Vector3 FastGetGroundPosition(Vector3 pos, int groundLayers)
         {
             int frame = Time.frameCount;
-            bool vita = VitaPostFX.Enabled();
-            int maxAge = vita ? 4 : 0;
+            int maxAge = CoreAiOptActive() ? 4 : 0;
 
             for (int i = 0; i < GroundPosCacheSize; i++)
             {
@@ -9167,7 +9177,8 @@ namespace SHCompat
 
             int frame = Time.frameCount;
             int cid = ctrl != null ? ctrl.GetInstanceID() : 0;
-            if (VitaPostFX.Enabled() && cid != 0)
+            bool coreAi = cid != 0 && CoreAiOptActive();
+            if (coreAi)
             {
                 WeaponPosCacheEntry ce;
                 if (s_WeaponPosCache.TryGetValue(cid, out ce))
@@ -9195,7 +9206,7 @@ namespace SHCompat
             float dist = (float)Math.Sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z);
             bool blocked = Physics.Raycast(eyePos, diff, dist, groundLayers);
 
-            if (cid != 0)
+            if (coreAi)
             {
                 WeaponPosCacheEntry ne;
                 ne.Frame = frame;
@@ -9253,10 +9264,10 @@ namespace SHCompat
             return (dx * dx + dz * dz) >= dims.RadiusSq;
         }
 
-        // --- 11i. Vita SHGUI fast integer random (replaces Random.Range in SHGUIscramblebar / SHGUIScrambHotswitch) ---
+        // --- 11i. Core stage 3 SHGUI fast integer random (replaces Random.Range in SHGUIscramblebar / SHGUIScrambHotswitch) ---
         public static int FastRandomRangeInt(int min, int max)
         {
-            if (!VitaPostFX.Enabled())
+            if (!CoreAiOptActive())
                 return UnityEngine.Random.Range(min, max);
             if (max <= min)
                 return min;

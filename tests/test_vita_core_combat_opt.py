@@ -817,6 +817,18 @@ class CoreCombatRepairedILTests(unittest.TestCase):
         cfg_il = self._dump("VitaScriptOpt::EnsureAnimConfigParsed()", assembly=compat)
         self.assertIn("SUPERHOT_VITA_CORE_AI", cfg_il)
 
+        # Multi-frame raycast caches and alternate SHGUI PRNG stay strictly gated to live Core stage 3.
+        core_gate_il = self._dump(
+            "VitaScriptOpt::FastGetGroundPosition(",
+            "VitaScriptOpt::FastIsWeaponInRightPosition(",
+            "VitaScriptOpt::FastRandomRangeInt(",
+            assembly=compat,
+        )
+        self.assertEqual(core_gate_il.count("VitaScriptOpt::CoreAiOptActive()"), 3)
+        core_helper_il = self._dump("VitaScriptOpt::CoreAiOptActive()", assembly=compat)
+        self.assertIn("VitaScriptOpt::CoreFightActive()", core_helper_il)
+        self.assertIn("SHReplays.SHReplaysManager::get_Playback()", core_helper_il)
+
         shgui_il = self._dump(
             "VitaPostFX::ShouldSkipIdleSHGUIUpdate(",
             "VitaPostFX::IsHsBarThrottleEnabled()",
