@@ -127,10 +127,11 @@ export async function installBase(py, fetchBytes, pinned, { names = PY_BASE_FILE
   return inputs;
 }
 
-// Checks the player's mounted Steam install against game-pack.json.
+// Checks the player's mounted install (Steam or GOG) against game-pack.json.
 export async function checkInstall(py, { fetchBytes, pinned, gameDir }) {
   const baseEntries = await installBase(py, fetchBytes, pinned, { names: PY_BASE_FILES, store: true, cg: true });
-  const verdict = py.globals.get('builder').inspect(gameDir, '/base/game-pack.json', pinned.build)
+  const siteBuilds = Array.isArray(pinned.builds) && pinned.builds.length ? pinned.builds : pinned.build;
+  const verdict = py.globals.get('builder').inspect(gameDir, '/base/game-pack.json', siteBuilds)
     .toJs({ dict_converter: Object.fromEntries });
   return { verdict, baseEntries };
 }

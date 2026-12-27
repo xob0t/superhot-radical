@@ -97,13 +97,13 @@ public static partial class ShAotExports
                 "Platform", "ReflectionCompat", "ProgressAot", "StringCompat",
                 "VitaTunnelsLazy", "VitaInput", "VitaPostFX", "VitaScriptOpt", "ReflectionPreserve",
             },
-            new[] { "com.rlabrecque.steamworks.net" },
-            new[] { "steam_api", "User32", "XInputInterface", "InControlNative", "ConvexDecompositionDll" }),
+            new[] { "com.rlabrecque.steamworks.net", "GalaxyCSharp", "UnityEngine.UnityAnalyticsModule" },
+            new[] { "steam_api", "Galaxy64", "GalaxyCSharpGlue", "User32", "XInputInterface", "InControlNative", "ConvexDecompositionDll" }),
         new AssemblyPassSpec(
             "Assembly-CSharp-firstpass",
             new[] { "Platform", "JsonAot", "VitaPostFX", "VitaScriptOpt", "ReflectionPreserve" },
-            Array.Empty<string>(),
-            new[] { "PS4NativeReplays", "InputProvider", "openvr_api" }),
+            new[] { "com.rlabrecque.steamworks.net", "GalaxyCSharp" },
+            new[] { "PS4NativeReplays", "InputProvider", "openvr_api", "Galaxy64", "GalaxyCSharpGlue" }),
         new AssemblyPassSpec(
             "UnityEngine.UI",
             Array.Empty<string>(),

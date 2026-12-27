@@ -72,6 +72,19 @@ class VitaStagingTests(unittest.TestCase):
             self.assertEqual(out[0][1], "resources.assets")
             self.assertEqual(out[1][0], orig)
 
+            # Build-specific check: GOG resources.assets accepts GOG_OVERLAY_SHA and rejects Steam OVERLAY_SHA.
+            orig_sha = stage_data.file_sha256(orig)
+            with patch.multiple(stage_data.stream_audio,
+                                GOG_ASSETS_SHA=orig_sha,
+                                GOG_OVERLAY_SHA=want_sha):
+                out_gog = stage_data.apply_audio_overlay(files, ovl)
+                self.assertEqual(out_gog[0][0], ovl.resolve())
+                steam_ovl = root / "steam_overlay.assets"
+                steam_ovl.write_bytes(b"steam_streamed")
+                with patch.object(stage_data.stream_audio, "OVERLAY_SHA", stage_data.file_sha256(steam_ovl)):
+                    with self.assertRaises(SystemExit):
+                        stage_data.apply_audio_overlay(files, steam_ovl)
+
     def test_schema_files_requires_both_unity_2020_bins(self):
         with tempfile.TemporaryDirectory() as tmp:
             d = Path(tmp)

@@ -188,59 +188,114 @@ def _validate_install_data_inventory(game_index: dict[str, Path], game: Path) ->
     return None
 
 
-def inspect(game_dir, game_pack_path, site_build):
-    """Checks the player's Steam install against the pinned build `site_build` in `game-pack.json`.
+def inspect(game_dir, game_pack_path, site_build=None):
+    """Checks the player's install (Steam or GOG) against supported builds in `game-pack.json`.
 
-    Returns {"ok": True, "build": name} or {"ok": False, "error": why}.
+    `site_build` may be `None` (all builds in `game-pack.json`), a single build name string, or an
+    iterable of build names from `base-manifest.json`'s `builds` list.
+    Returns {"ok": True, "build": matched_name} or {"ok": False, "error": why}.
     """
+    if hasattr(site_build, "to_py"):
+        site_build = site_build.to_py()
     game = Path(game_dir)
     gp = json.loads(Path(game_pack_path).read_text(encoding="utf-8"))
     game_cfg = gp.get("game") if isinstance(gp, dict) else None
-    if not isinstance(game_cfg, dict) or not isinstance(game_cfg.get("builds"), list):
+    if not isinstance(game_cfg, dict) or not isinstance(game_cfg.get("builds"), list) or not game_cfg["builds"]:
         return {"ok": False, "error": "This site's game-pack.json is malformed. Reload the page."}
     binary = game_cfg.get("binary")
     managed_dir = game_cfg.get("managed_dir")
     if not isinstance(binary, str) or not binary or not isinstance(managed_dir, str) or not managed_dir:
         return {"ok": False, "error": "This site's game-pack.json is incomplete. Reload the page."}
-    build = next((b for b in game_cfg["builds"] if isinstance(b, dict) and b.get("name") == site_build), None)
-    if build is None:
-        return {"ok": False, "error": f"This site's files don't agree ({site_build} isn't in game-pack.json). Reload the page."}
-    raw_files = build.get("files")
-    bin_sha = build.get("binary")
-    if not isinstance(raw_files, dict) or not raw_files or not isinstance(bin_sha, str) or not HEX64_RE.fullmatch(bin_sha):
-        return {"ok": False, "error": f"This site's game-pack.json has incomplete pins for {site_build}. Reload the page."}
-    expected = dict(raw_files)
-    expected[binary] = bin_sha
+
+    by_name = {}
+    for b in game_cfg["builds"]:
+        if isinstance(b, dict) and isinstance(b.get("name"), str) and b["name"]:
+            by_name[b["name"]] = b
+
+    if site_build is None:
+        candidates = list(game_cfg["builds"])
+    elif isinstance(site_build, str):
+        build = by_name.get(site_build)
+        if build is None:
+            return {"ok": False, "error": f"This site's files don't agree ({site_build} isn't in game-pack.json). Reload the page."}
+        candidates = [build]
+    else:
+        wanted = list(site_build)
+        if not wanted or not all(isinstance(n, str) and n for n in wanted):
+            return {"ok": False, "error": "This site's manifest has an invalid builds list. Reload the page."}
+        missing = [n for n in wanted if n not in by_name]
+        if missing:
+            return {"ok": False, "error": f"This site's files don't agree ({', '.join(missing)} isn't in game-pack.json). Reload the page."}
+        candidates = [by_name[n] for n in wanted]
+
     managed_prefix = managed_dir.rstrip("/") + "/"
-    if not any(k.startswith(managed_prefix) and k.endswith("/Assembly-CSharp.dll") for k in expected):
-        return {"ok": False, "error": f"This site's game-pack.json does not pin Assembly-CSharp.dll for {site_build}. Reload the page."}
-    for rel, sha in expected.items():
-        if not isinstance(rel, str) or not rel or not isinstance(sha, str) or not HEX64_RE.fullmatch(sha):
-            return {"ok": False, "error": f"This site's game-pack.json has a malformed pin for {rel!r}. Reload the page."}
+    validated = []
+    for build in candidates:
+        bname = build.get("name") if isinstance(build, dict) else None
+        raw_files = build.get("files") if isinstance(build, dict) else None
+        bin_sha = build.get("binary") if isinstance(build, dict) else None
+        if (not isinstance(bname, str) or not bname or not isinstance(raw_files, dict)
+                or not raw_files or not isinstance(bin_sha, str) or not HEX64_RE.fullmatch(bin_sha)):
+            return {"ok": False, "error": f"This site's game-pack.json has incomplete pins for {bname}. Reload the page."}
+        expected = dict(raw_files)
+        expected[binary] = bin_sha
+        if not any(k.startswith(managed_prefix) and k.endswith("/Assembly-CSharp.dll") for k in expected):
+            return {"ok": False, "error": f"This site's game-pack.json does not pin Assembly-CSharp.dll for {bname}. Reload the page."}
+        for rel, sha in expected.items():
+            if not isinstance(rel, str) or not rel or not isinstance(sha, str) or not HEX64_RE.fullmatch(sha):
+                return {"ok": False, "error": f"This site's game-pack.json has a malformed pin for {rel!r}. Reload the page."}
+        validated.append((bname, expected))
 
     try:
         game_index = _index_game_files(game)
     except Refused as e:
         return {"ok": False, "error": str(e)}
 
-    order = sorted(
-        expected,
-        key=lambda rel: (not rel.endswith(("Assembly-CSharp.dll", "globalgamemanagers")), rel),
-    )
-    for rel in order:
-        target = _resolve_game_file(game_index, game, rel)
-        if target is None or not target.is_file():
-            why = f"{rel} is missing"
-        elif sha256_file(target) != expected[rel]:
-            why = f"{rel} differs"
-        else:
-            continue
+    sha_cache: dict[str, str] = {}
+
+    def cached_sha(path: Path) -> str:
+        key = str(path)
+        got = sha_cache.get(key)
+        if got is None:
+            got = sha256_file(path)
+            sha_cache[key] = got
+        return got
+
+    matched_name = None
+    best_mismatch = None  # (matched_count, present_count, bname, why)
+    for bname, expected in validated:
+        order = sorted(
+            expected,
+            key=lambda rel: (not rel.endswith(("Assembly-CSharp.dll", "globalgamemanagers")), rel),
+        )
+        matched_count = 0
+        why = None
+        for rel in order:
+            target = _resolve_game_file(game_index, game, rel)
+            if target is None or not target.is_file():
+                why = f"{rel} is missing"
+                break
+            if cached_sha(target) != expected[rel]:
+                why = f"{rel} differs"
+                break
+            matched_count += 1
+        if why is None:
+            matched_name = bname
+            break
+        present_count = sum(1 for rel in expected if _resolve_game_file(game_index, game, rel) is not None)
+        cand_score = (matched_count, present_count, bname, why)
+        if best_mismatch is None or cand_score[:2] > best_mismatch[:2]:
+            best_mismatch = cand_score
+
+    if matched_name is None:
+        supported = " or ".join(bname for bname, _ in validated)
+        why = best_mismatch[3] if best_mismatch is not None else "no supported build matched"
         return {
             "ok": False,
             "error": (
-                f"This builder supports {site_build} of SUPERHOT. Your copy doesn't match ({why}). "
+                f"This builder supports {supported} of SUPERHOT. Your copy doesn't match ({why}). "
                 "Verify the game files in Steam (Library, SUPERHOT, Properties, Installed Files) "
-                "and select the folder again."
+                "or GOG Galaxy (Manage Installation, Verify / Repair) and select the folder again."
             ),
         }
 
@@ -251,10 +306,10 @@ def inspect(game_dir, game_pack_path, site_build):
             "error": (
                 f"Your SUPERHOT installation is incomplete ({missing_why}). "
                 "Verify the game files in Steam (Library, SUPERHOT, Properties, Installed Files) "
-                "and select the folder again."
+                "or GOG Galaxy (Manage Installation, Verify / Repair) and select the folder again."
             ),
         }
-    return {"ok": True, "build": site_build}
+    return {"ok": True, "build": matched_name}
 
 
 def scan_aot_hints(game_dir):
@@ -537,8 +592,16 @@ def check_inputs(game_dir, base_dir, build_name, log, progress, metadata=None):
     if not (steam_data / "globalgamemanagers").is_file():
         raise Refused(f"{DATA_DIR}/globalgamemanagers is missing")
     if not build_name:
-        gp = json.loads((base / "game-pack.json").read_text(encoding="utf-8"))
-        build_name = gp["game"]["builds"][-1]["name"]
+        gp_path = base / "game-pack.json"
+        if gp_path.is_file():
+            verdict = inspect(game_dir, gp_path)
+            if verdict.get("ok"):
+                build_name = verdict["build"]
+            else:
+                gp = json.loads(gp_path.read_text(encoding="utf-8"))
+                build_name = gp["game"]["builds"][0]["name"]
+        else:
+            raise Refused("build_name is required when base/game-pack.json is absent")
 
     progress(0.01, "Scanning SH_Data texture & stream inventory")
     t0 = time.time()

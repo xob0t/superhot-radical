@@ -59,13 +59,33 @@ class TestGamePackPin(unittest.TestCase):
         doc = stage_web.load_game_pack()
         self.assertEqual(doc["format"], 1)
         self.assertEqual(doc["vita"]["title_id"], "SPHT00001")
-        newest = doc["game"]["builds"][-1]
-        self.assertEqual(newest["name"], "Steam build 27089675")
-        files = newest["files"]
-        for rel, sha in files.items():
-            self.assertEqual(len(sha), 64, rel)
-            int(sha, 16)
-        self.assertIn("SH_Data/Managed/Assembly-CSharp.dll", files)
+        builds = {b["name"]: b for b in doc["game"]["builds"]}
+        self.assertIn("Steam build 27089675", builds)
+        self.assertIn("GOG build 59053193918415346", builds)
+        for bname, b in builds.items():
+            self.assertEqual(len(b["binary"]), 64, bname)
+            int(b["binary"], 16)
+            files = b["files"]
+            for rel, sha in files.items():
+                self.assertEqual(len(sha), 64, f"{bname}:{rel}")
+                int(sha, 16)
+            self.assertIn("SH_Data/Managed/Assembly-CSharp.dll", files)
+        self.assertIn(
+            "SH_Data/Managed/com.rlabrecque.steamworks.net.dll",
+            builds["Steam build 27089675"]["files"],
+        )
+        self.assertIn(
+            "SH_Data/Managed/GalaxyCSharp.dll",
+            builds["GOG build 59053193918415346"]["files"],
+        )
+        by_asm = {a["name"]: a for a in doc["assemblies"]}
+        self.assertIn("GalaxyCSharp", by_asm["Assembly-CSharp"]["forbid"])
+        self.assertIn("com.rlabrecque.steamworks.net", by_asm["Assembly-CSharp"]["forbid"])
+        self.assertIn("Galaxy64", by_asm["Assembly-CSharp"]["forbid_native"])
+        self.assertIn("GalaxyCSharpGlue", by_asm["Assembly-CSharp"]["forbid_native"])
+        self.assertIn("GalaxyCSharp", by_asm["Assembly-CSharp-firstpass"]["forbid"])
+        self.assertIn("Galaxy64", by_asm["Assembly-CSharp-firstpass"]["forbid_native"])
+        self.assertIn("GalaxyCSharpGlue", by_asm["Assembly-CSharp-firstpass"]["forbid_native"])
 
 
 class TestTextureCodecs(unittest.TestCase):
@@ -240,6 +260,163 @@ class TestBuilderHelpers(unittest.TestCase):
             bad = builder.inspect(game, gp, "Synthetic build 1")
             self.assertFalse(bad["ok"])
             self.assertIn("Assembly-CSharp.dll", bad["error"])
+
+    def test_inspect_multi_build_steam_and_gog_and_root_exclusions(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sh_exe = b"MZ-SHARED-SH-EXE"
+            steam_asm = b"MZ-STEAM-ASM"
+            steam_ggm = b"STEAM-GGM"
+            steam_sdk = b"STEAMWORKS-NET"
+            gog_asm = b"MZ-GOG-ASM"
+            gog_ggm = b"GOG-GGM"
+            gog_sdk = b"GALAXY-CSHARP"
+
+            gp = root / "game-pack.json"
+            gp.write_text(json.dumps({
+                "format": 1,
+                "game": {
+                    "binary": "SH.exe",
+                    "managed_dir": "SH_Data/Managed",
+                    "builds": [
+                        {
+                            "name": "Steam build 27089675",
+                            "binary": sha256_bytes(sh_exe),
+                            "files": {
+                                "SH_Data/Managed/Assembly-CSharp.dll": sha256_bytes(steam_asm),
+                                "SH_Data/Managed/com.rlabrecque.steamworks.net.dll": sha256_bytes(steam_sdk),
+                                "SH_Data/globalgamemanagers": sha256_bytes(steam_ggm),
+                            },
+                        },
+                        {
+                            "name": "GOG build 59053193918415346",
+                            "binary": sha256_bytes(sh_exe),
+                            "files": {
+                                "SH_Data/Managed/Assembly-CSharp.dll": sha256_bytes(gog_asm),
+                                "SH_Data/Managed/GalaxyCSharp.dll": sha256_bytes(gog_sdk),
+                                "SH_Data/globalgamemanagers": sha256_bytes(gog_ggm),
+                            },
+                        },
+                    ],
+                },
+            }), encoding="utf-8")
+
+            def make_install(name, asm, sdk_name, sdk_bytes, ggm, extra=()):
+                g = root / name
+                (g / "SH_Data" / "Managed").mkdir(parents=True)
+                (g / "SH_Data" / "Resources").mkdir(parents=True)
+                (g / "SH.exe").write_bytes(sh_exe)
+                (g / "SH_Data" / "Managed" / "Assembly-CSharp.dll").write_bytes(asm)
+                (g / "SH_Data" / "Managed" / sdk_name).write_bytes(sdk_bytes)
+                (g / "SH_Data" / "globalgamemanagers").write_bytes(ggm)
+                (g / "SH_Data" / "globalgamemanagers.assets").write_bytes(b"GGMA")
+                (g / "SH_Data" / "resources.assets").write_bytes(b"RES")
+                (g / "SH_Data" / "Resources" / "unity_builtin_extra").write_bytes(b"UBE")
+                (g / "SH_Data" / "Resources" / "unity default resources").write_bytes(b"UDR")
+                (g / "SH_Data" / "level0").write_bytes(b"LVL0")
+                for rel, data in extra:
+                    p = g / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(data)
+                return g
+
+            steam_game = make_install(
+                "SteamSH", steam_asm, "com.rlabrecque.steamworks.net.dll", steam_sdk, steam_ggm,
+            )
+            gog_game = make_install(
+                "GogSH", gog_asm, "GalaxyCSharp.dll", gog_sdk, gog_ggm,
+                extra=[
+                    ("SUPERHOT.exe", b"ELECTRON-LAUNCHER"),
+                    ("goggame-1456141688.info", b"{}"),
+                    ("locales/en-US.pak", b"PAK"),
+                    ("ffmpeg.dll", b"FFMPEG"),
+                ],
+            )
+            all_builds = ["Steam build 27089675", "GOG build 59053193918415346"]
+
+            with patch.object(builder, "_read_build_settings_scene_count", return_value=1), \
+                    patch.object(builder, "_read_serialized_externals", return_value=[]):
+                # Multi-build list matches Steam and GOG to their exact build names.
+                res_steam = builder.inspect(steam_game, gp, all_builds)
+                self.assertTrue(res_steam["ok"], res_steam)
+                self.assertEqual(res_steam["build"], "Steam build 27089675")
+
+                res_gog = builder.inspect(gog_game, gp, all_builds)
+                self.assertTrue(res_gog["ok"], res_gog)
+                self.assertEqual(res_gog["build"], "GOG build 59053193918415346")
+
+                # site_build=None checks all builds in game-pack.json.
+                res_gog_none = builder.inspect(gog_game, gp, None)
+                self.assertTrue(res_gog_none["ok"], res_gog_none)
+                self.assertEqual(res_gog_none["build"], "GOG build 59053193918415346")
+
+                # Unknown build name in site manifest fails closed.
+                bad_site = builder.inspect(gog_game, gp, ["Unknown build 999"])
+                self.assertFalse(bad_site["ok"])
+                self.assertIn("Unknown build 999", bad_site["error"])
+
+                # Tampered GOG GalaxyCSharp.dll fails and names both supported builds.
+                (gog_game / "SH_Data" / "Managed" / "GalaxyCSharp.dll").write_bytes(b"TAMPERED")
+                bad_gog = builder.inspect(gog_game, gp, all_builds)
+                self.assertFalse(bad_gog["ok"])
+                self.assertIn("GalaxyCSharp.dll", bad_gog["error"])
+                self.assertIn("GOG build 59053193918415346", bad_gog["error"])
+
+            # Verify web/app.js scanFileEntries excludes GOG Electron root files & desktop plugins.
+            node = shutil.which("node")
+            if node:
+                site_dir = root / "site"
+                stage_web.assemble_site(site_dir, radical_root=RADICAL)
+                app_js = site_dir / "web" / "app.js"
+                with app_js.open("a", encoding="utf-8") as fh:
+                    fh.write("\nexport { scanFileEntries, entriesFromFileList };\n")
+                script = r"""
+import assert from 'node:assert/strict';
+const ids = 'favicon version heading hint status drop drop-label drag-hint save save-label cancel progress log-box log dir-input meter step counter';
+globalThis.document = {
+  body: { classList: { toggle() {} } },
+  querySelectorAll: () => ids.split(' ').map((id) => ({ id, href: '', classList: { toggle() {} }, addEventListener() {} })),
+  addEventListener() {},
+};
+globalThis.window = { showSaveFilePicker() {} };
+globalThis.fetch = async () => ({ ok: false });
+const { scanFileEntries, entriesFromFileList } = await import(process.argv[1]);
+const rawFiles = [
+  'SUPERHOT/SH.exe',
+  'SUPERHOT/UnityPlayer.dll',
+  'SUPERHOT/SUPERHOT.exe',
+  'SUPERHOT/goggame-1456141688.info',
+  'SUPERHOT/ffmpeg.dll',
+  'SUPERHOT/chrome_100_percent.pak',
+  'SUPERHOT/locales/en-US.pak',
+  'SUPERHOT/resources/app.asar',
+  'SUPERHOT/SH_Data/globalgamemanagers',
+  'SUPERHOT/SH_Data/Managed/Assembly-CSharp.dll',
+  'SUPERHOT/SH_Data/Managed/GalaxyCSharp.dll',
+  'SUPERHOT/SH_Data/Plugins/x86_64/Galaxy64.dll',
+  'SUPERHOT/SH_Data/Plugins/x86_64/GalaxyCSharpGlue.dll',
+  'SUPERHOT/SH_Data/FFMPEGEncoding/ffmpeg.exe',
+  'SUPERHOT/SH_Data/StreamingAssets/IDENT.mp4',
+  'SUPERHOT/SH_Data/StreamingAssets/SaveIcon.png',
+].map((p) => ({ name: p.split('/').pop(), webkitRelativePath: p, size: 4 }));
+const { rootName, entries } = entriesFromFileList(rawFiles);
+const picked = scanFileEntries(rootName, entries).map((e) => e.relPath).sort();
+assert.deepEqual(picked, [
+  'SH.exe',
+  'SH_Data/Managed/Assembly-CSharp.dll',
+  'SH_Data/Managed/GalaxyCSharp.dll',
+  'SH_Data/StreamingAssets/SaveIcon.png',
+  'SH_Data/globalgamemanagers',
+  'UnityPlayer.dll',
+]);
+console.log('GOG_SCAN_OK');
+"""
+                r = subprocess.run([node, "--input-type=module", "-e", script, app_js.as_uri()],
+                                   capture_output=True, text=True, check=False)
+                self.assertEqual(r.returncode, 0, f"stdout={r.stdout}\nstderr={r.stderr}")
+                self.assertEqual(r.stdout.strip(), "GOG_SCAN_OK")
 
     def test_isolated_pyodide_layout_imports(self):
         with tempfile.TemporaryDirectory() as td:

@@ -1,5 +1,5 @@
 // SUPERHOT browser builder: Pyodide coordinator & helper Web Worker (zero encryption, 100% client-side data prep + qem_decimate.wasm).
-// Mounts the player's Steam folder read-only at /game via WORKERFS (with bounded read buffering so 3 GiB of .resS
+// Mounts the player's SUPERHOT folder (Steam or GOG) read-only at /game via WORKERFS (with bounded read buffering so 3 GiB of .resS
 // streams are never copied into browser RAM) and runs web/builder.py across up to 4 parallel Pyodide helpers
 // (with automatic 1-worker fallback) to pack Vita textures, compact Cubemap .resS streams, decimate static meshes
 // via WASI qem_decimate.wasm, consolidate static batches, generate cg-jobs.bin, compose LiveArea art, and pack TROPHY.TRP.

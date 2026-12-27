@@ -3,7 +3,7 @@
 PS Vita port of [SUPERHOT](https://store.steampowered.com/app/322500/). Play the campaign, challenges, and
 Endless arenas natively on PS Vita at full `960×544` resolution.
 
-You'll need your own Windows copy from **Steam** (build `27089675`). No game files are included.
+You'll need your own Windows copy from **Steam** (build `27089675`) or **GOG** (build `59053193918415346`). No game files are included.
 
 ## [Build the game for your Vita in the browser →](https://xob0t.github.io/superhot-radical/web/)
 
@@ -12,8 +12,9 @@ It reads your game folder without changing or uploading any files. There's nothi
 
 1. On a Vita with HENkaku or Ensō and VitaShell, [install `libshacccg.suprx`](https://cimmerian.gitbook.io/vita-troubleshooting-guide/shader-compiler/extract-libshacccg.suprx)
    in `ur0:data/` or `ur0:data/external/`. You don't need kubridge or FdFix.
-2. Find your game folder in **Steam**: right-click **SUPERHOT** and choose **Manage → Browse local files**. Go up one
-   folder so you can see the `SUPERHOT` folder.
+2. Find your game folder:
+   - **Steam:** right-click **SUPERHOT** and choose **Manage → Browse local files**, then go up one folder so you can see `SUPERHOT`.
+   - **GOG:** locate your install folder containing `SH.exe` (for example `C:\GOG Games\SUPERHOT`, or in GOG Galaxy choose **Manage Installation → Show Folder**).
 3. Open the web builder in desktop Chrome or Edge and drop that folder onto the page. You can also click
    **Select game folder**. When it's ready, click **Save VPK**.
 4. Copy `SUPERHOT.vpk` to `ux0:VPK/` over USB or FTP and install it with VitaShell. Leave **2.5 GB free**
@@ -62,8 +63,8 @@ For the experimental Switch homebrew build, see [prepare, cross-compile and stag
 Requires a built checkout of [xob0t/radical](https://github.com/xob0t/radical) next to this repository as
 `../radical` (or pointed to by `RADICAL_ROOT`) built with `-DRADICAL_PHYSICS3D=ON -DRADICAL_NAVMESH=ON`,
 Python 3.11+ with `UnityPy`, `Pillow`, `numpy`, and `lz4`, .NET Framework `csc`, the .NET 11 SDK, and
-Radical's pinned `dn2cpp` checkout. Set `SUPERHOT_GAME` to your Steam `SUPERHOT` folder if it isn't in the
-default Steam library path.
+Radical's pinned `dn2cpp` checkout. Set `SUPERHOT_GAME` to your Steam or GOG `SUPERHOT` folder if it isn't in a
+default Steam or GOG library path.
 
 ```powershell
 python -I port.py build

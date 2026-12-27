@@ -61,6 +61,32 @@ class StreamAudioTests(unittest.TestCase):
                 self.assertEqual(list(overlay.iterdir()), [overlay / source.name])
                 self.assertEqual((overlay / source.name).read_bytes(), expected)
 
+    def test_gog_build_overlay_mapping_and_build(self):
+        self.assertEqual(audio.expected_overlay_sha(audio.ASSETS_SHA), audio.OVERLAY_SHA)
+        self.assertEqual(audio.expected_overlay_sha(audio.GOG_ASSETS_SHA), audio.GOG_OVERLAY_SHA)
+        self.assertTrue(audio.is_known_overlay_sha(audio.OVERLAY_SHA))
+        self.assertTrue(audio.is_known_overlay_sha(audio.GOG_OVERLAY_SHA))
+        self.assertFalse(audio.is_known_overlay_sha("0" * 64))
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            audio.expected_overlay_sha("0" * 64)
+
+        gog_orig = b"gog!\x01\0\0\0tail"
+        gog_expected = b"gog!\x02\0\0\0tail"
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            data = root / "game/SH_Data"
+            data.mkdir(parents=True)
+            (data / "resources.assets").write_bytes(gog_orig)
+            (data / "resources.resource").write_bytes(b"audio")
+            overlay = root / "work/audio-overlay"
+            with patch.multiple(audio, OVERLAY=overlay,
+                                GOG_ASSETS_SHA=hashlib.sha256(gog_orig).hexdigest(),
+                                BANK_SHA=hashlib.sha256(b"audio").hexdigest(),
+                                GOG_OVERLAY_SHA=hashlib.sha256(gog_expected).hexdigest()), \
+                    patch.object(audio, "read_offsets", return_value=[4]):
+                self.assertEqual(audio.build(data.parent), 1)
+                self.assertEqual((overlay / "resources.assets").read_bytes(), gog_expected)
+
 
 if __name__ == "__main__":
     unittest.main()

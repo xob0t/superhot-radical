@@ -625,7 +625,8 @@ def stage_open_base(
     ver = version if version is not None else git_version(repo_root)
     radical_sources = export_base._radical_sources_digest(radical)
     gp_doc = load_game_pack(repo_root / "recovered" / "game-pack.json")
-    build_name = gp_doc["game"]["builds"][-1]["name"]
+    build_names = [b["name"] for b in gp_doc["game"]["builds"]]
+    build_name = build_names[0]
     vita_cfg = gp_doc["vita"]
     gp_ns = SimpleNamespace(
         name=gp_doc["name"],
@@ -751,6 +752,7 @@ def stage_open_base(
             "layout": "app0",
             "title_id": TITLE_ID,
             "build": build_name,
+            "builds": build_names,
             "provenance": {
                 "radical_sources": radical_sources,
             },
@@ -872,6 +874,21 @@ def validate_base_dir(base_dir: Path, *, radical_root: Path | None = None) -> di
         got_sha = sha256_file(p)
         if got_sha != want_sha:
             raise ValueError(f"{p}: sha256 {got_sha} != manifest {want_sha}")
+
+    gp_doc = load_game_pack(base / "game-pack.json")
+    gp_builds = [b["name"] for b in gp_doc["game"]["builds"]]
+    if manifest.get("build") not in gp_builds:
+        raise ValueError(
+            f"{manifest_path}: build {manifest.get('build')!r} is not in game-pack.json ({gp_builds})"
+        )
+    if "builds" in manifest:
+        m_builds = manifest.get("builds")
+        if (not isinstance(m_builds, list) or not m_builds
+                or not all(isinstance(b, str) and b for b in m_builds)
+                or set(m_builds) != set(gp_builds)):
+            raise ValueError(
+                f"{manifest_path}: builds {m_builds!r} does not match game-pack.json ({gp_builds})"
+            )
 
     la_cfg = superhot_livearea.load_config(base / "livearea.json")
     want_store = {f"{STORE_DIR}/{name}": sha for name, (_remote, sha) in la_cfg["sources"].items()}

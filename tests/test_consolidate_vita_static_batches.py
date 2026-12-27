@@ -476,9 +476,11 @@ class ConsolidateVitaStaticBatchesSceneTests(unittest.TestCase):
 
         # level23 (HackerRoom): MonitorScreenDistributorSwitcher blocks cross-controller screen merge
         # on its 22 ending monitors while still consolidating all 30 concrete monitor casings.
+        # Steam build 27089675 assigns path_id 1849; GOG build 59053193918415346 assigns 1850.
         lv23_bytes = (sh_data / "level23").read_bytes()
         plan23 = consol.plan_level_consolidation(lv23_bytes, sh_data, "level23")
-        self.assertIn(1849, plan23["monitor_switcher_gos"])
+        self.assertEqual(len(plan23["monitor_switcher_gos"]), 1)
+        self.assertTrue(plan23["monitor_switcher_gos"].issubset({1849, 1850}), plan23["monitor_switcher_gos"])
         _, sum23 = consol.consolidate_level_bytes(lv23_bytes, sh_data, "level23")
         self.assertGreaterEqual(sum23["draws_saved"], 1720)
 

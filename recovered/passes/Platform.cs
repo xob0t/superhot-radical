@@ -8,6 +8,8 @@ using Mono.Cecil.Cil;
 static class Platform
 {
     const string Steam = "com.rlabrecque.steamworks.net";
+    const string Galaxy = "GalaxyCSharp";
+    const string Analytics = "UnityEngine.UnityAnalyticsModule";
     const string Tag = "OFFLINE";
 
     public static int Run(ModuleDefinition module, List<string> log, List<string> errors)
@@ -19,10 +21,12 @@ static class Platform
             LocalAccount(module, changed);
             ReplayClock(module, changed);
             InputPlatform(module, changed);
-            OfflineAchievements(module, changed, log);
+            OfflineAchievements(module, changed, log, errors);
             // Launch analytics schedules retries before any network API is called.
             // Disable the component and its coroutine state machines at the source.
             PlatformStubs.StubType(module, "GameSight", Tag, changed, log, errors);
+            // GOG's build still invokes Unity Analytics telemetry from AnalProbe; stub it on all builds.
+            PlatformStubs.StubType(module, "AnalProbe", Tag, changed, log, errors);
             // Use InControl's Unity input path. Its separate XInput plug-in starts a
             // polling thread and tries to abort it when the device manager stops.
             PlatformStubs.StubType(module, "InControl.XInputDeviceManager", Tag, changed, log, errors);
@@ -31,10 +35,23 @@ static class Platform
             PlatformStubs.StubType(module, "Utilities.Replays.FFMPEGReplayCapturer",
                                    Tag, changed, log, errors);
             Stub(Method(module, "Utilities.Replays.ReplayManager", "get_VideoRecordingSupported"), changed, errors);
-            foreach (string type in new[] { "SteamSystemAccount", "SteamUser", "SHSteam.SHSteamAPI" })
-                PlatformStubs.StubType(module, type, Tag, changed, log, errors);
-            // StubType skips constructors. This type initializer also calls SteamAPI.Init.
-            Stub(Method(module, "SteamSystemAccount", ".cctor"), changed, errors);
+            PlatformStubs.StubType(module, "SHSteam.SHSteamAPI", Tag, changed, log, errors);
+            // StubType skips constructors; type initializers on store accounts also call SDK Init.
+            if (module.GetType("SteamSystemAccount") != null)
+            {
+                PlatformStubs.StubType(module, "SteamSystemAccount", Tag, changed, log, errors);
+                Stub(Method(module, "SteamSystemAccount", ".cctor"), changed, errors);
+                PlatformStubs.StubType(module, "SteamUser", Tag, changed, log, errors);
+            }
+            else if (module.GetType("GOGSystemAccount") != null)
+            {
+                PlatformStubs.StubType(module, "GOGSystemAccount", Tag, changed, log, errors);
+                Stub(Method(module, "GOGSystemAccount", ".cctor"), changed, errors);
+            }
+            else
+            {
+                errors.Add(Tag + ": missing both SteamSystemAccount and GOGSystemAccount");
+            }
             // The optional convex decomposition bridge marshals its callback before calling the
             // absent desktop DLL. Return no generated hulls without touching authored colliders.
             PlatformStubs.StubType(module, "UltimateFracturing.ConcaveColliderInterface",
@@ -98,8 +115,116 @@ static class Platform
         int n = changed.Count;
         if (game && errors.Count == 0)
         {
+            n += PruneDerivedTypes(module, Galaxy, log, errors);
             n += PlatformStubs.Prune(module, Steam, Tag, log, errors);
-            n += PlatformStubs.Drop(module, new[] { Steam }, new[] { "steam_api" }, Tag, log, errors);
+            n += PlatformStubs.Prune(module, Galaxy, Tag, log, errors);
+            n += PlatformStubs.Prune(module, Analytics, Tag, log, errors);
+            n += PlatformStubs.Drop(
+                module,
+                new[] { Steam, Galaxy, Analytics },
+                new[] { "steam_api", "Galaxy64", "GalaxyCSharpGlue" },
+                Tag, log, errors);
+        }
+        return n;
+    }
+
+    static bool ReferencesType(TypeReference type, HashSet<TypeDefinition> targets, int depth = 0)
+    {
+        if (type == null || depth > 32) return false;
+        var git = type as GenericInstanceType;
+        if (git != null && git.GenericArguments.Any(a => ReferencesType(a, targets, depth + 1)))
+            return true;
+        var mod = type as IModifierType;
+        if (mod != null && ReferencesType(mod.ModifierType, targets, depth + 1))
+            return true;
+        var fp = type as FunctionPointerType;
+        if (fp != null &&
+            (ReferencesType(fp.ReturnType, targets, depth + 1) ||
+             fp.Parameters.Any(p => ReferencesType(p.ParameterType, targets, depth + 1))))
+            return true;
+        var spec = type as TypeSpecification;
+        if (spec != null)
+            return ReferencesType(spec.ElementType, targets, depth + 1);
+        if (type.IsGenericParameter) return false;
+        var def = type as TypeDefinition;
+        if (def == null)
+        {
+            try { def = type.Resolve(); } catch (AssemblyResolutionException) { def = null; }
+        }
+        return def != null && targets.Contains(def);
+    }
+
+    static int PruneDerivedTypes(ModuleDefinition module, string assembly, List<string> log, List<string> errors)
+    {
+        var derived = new HashSet<TypeDefinition>(
+            AssemblyRefs.AllTypes(module.Types)
+                .Where(t => t.BaseType != null && AssemblyRefs.Names(t.BaseType, assembly)));
+        if (derived.Count == 0) return 0;
+
+        var usedFields = new HashSet<FieldDefinition>();
+        foreach (TypeDefinition t in AssemblyRefs.AllTypes(module.Types))
+        {
+            if (derived.Contains(t)) continue;
+            foreach (MethodDefinition m in t.Methods.Where(m => m.HasBody))
+            {
+                foreach (Instruction ins in m.Body.Instructions)
+                {
+                    var fr = ins.Operand as FieldReference;
+                    if (fr != null)
+                    {
+                        try { var fd = fr.Resolve(); if (fd != null) usedFields.Add(fd); }
+                        catch (AssemblyResolutionException) { }
+                    }
+                    var mr = ins.Operand as MemberReference;
+                    if (mr != null)
+                    {
+                        var tr = mr as TypeReference;
+                        if ((tr != null && ReferencesType(tr, derived)) ||
+                            (mr.DeclaringType != null && ReferencesType(mr.DeclaringType, derived)))
+                        {
+                            errors.Add(Tag + " prune derived: " + m.FullName + " still uses " + mr.FullName);
+                        }
+                    }
+                }
+                foreach (VariableDefinition v in m.Body.Variables)
+                {
+                    if (ReferencesType(v.VariableType, derived))
+                        v.VariableType = module.TypeSystem.Object;
+                }
+                foreach (ExceptionHandler h in m.Body.ExceptionHandlers)
+                {
+                    if (h.CatchType != null && ReferencesType(h.CatchType, derived))
+                        errors.Add(Tag + " prune derived: " + m.FullName + " catches " + h.CatchType.FullName);
+                }
+            }
+        }
+
+        int n = 0;
+        foreach (TypeDefinition t in AssemblyRefs.AllTypes(module.Types).ToArray())
+        {
+            if (derived.Contains(t)) continue;
+            foreach (FieldDefinition f in t.Fields.ToArray())
+            {
+                if (!ReferencesType(f.FieldType, derived)) continue;
+                if (usedFields.Contains(f))
+                {
+                    errors.Add(Tag + " prune derived: field " + t.FullName + "::" + f.Name + " is still used");
+                    continue;
+                }
+                t.Fields.Remove(f);
+                log.Add(Tag + " prune field " + t.FullName + "::" + f.Name + " : " + f.FieldType.FullName);
+                n++;
+            }
+        }
+        if (errors.Count > 0) return n;
+
+        foreach (TypeDefinition d in derived)
+        {
+            string fullName = d.FullName;
+            if (d.DeclaringType != null) d.DeclaringType.NestedTypes.Remove(d);
+            else module.Types.Remove(d);
+            log.Add(Tag + " prune type " + fullName);
+            n++;
         }
         return n;
     }
@@ -195,7 +320,8 @@ static class Platform
             m => m.IsConstructor && !m.IsStatic && m.Parameters.Count == 0);
         var awake = Method(module, "PlayerManager", "OnAwake");
         awake.Body.Instructions.Single(i => i.OpCode == OpCodes.Newobj &&
-            ((MethodReference)i.Operand).DeclaringType.FullName == "SteamSystemAccount").Operand = local;
+            (((MethodReference)i.Operand).DeclaringType.FullName == "SteamSystemAccount" ||
+             ((MethodReference)i.Operand).DeclaringType.FullName == "GOGSystemAccount")).Operand = local;
         changed.Add(awake);
         var user = local.Body.Instructions.Single(i => i.Operand is MethodReference &&
             ((MethodReference)i.Operand).FullName == "System.String System.Environment::get_UserName()");
@@ -204,12 +330,18 @@ static class Platform
         changed.Add(local);
     }
 
-    static void OfflineAchievements(ModuleDefinition module, ISet<MethodDefinition> changed, List<string> log)
+    static void OfflineAchievements(ModuleDefinition module, ISet<MethodDefinition> changed,
+                                    List<string> log, List<string> errors)
     {
         // Keep the local achievement manager alive. Finish async operations through its original
         // null-safe callback helpers, with empty online lists and the original local state, while
         // forwarding save-load catch-up and live unlocks to SHCompat.VitaTrophies.
-        var manager = module.GetType("SteamSystemAchievements");
+        var manager = module.GetType("SteamSystemAchievements") ?? module.GetType("GOGSystemAchievements");
+        if (manager == null)
+        {
+            errors.Add(Tag + ": missing both SteamSystemAchievements and GOGSystemAchievements");
+            return;
+        }
         var ok = module.GetType("GameAchievements.AchievementResult").Fields.Single(f => f.Name == "OK");
         var achievementState = module.GetType("GameAchievements.AchievementState");
         var changeType = module.GetType("GameAchievements.AchievementStateChangeType");

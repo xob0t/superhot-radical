@@ -230,6 +230,19 @@ export function readBaseManifest(manifest) {
     throw new Error('base/base-manifest.json is missing aot/sh-aot-wasm/_framework/dotnet.js.');
   }
 
+  if (manifest.builds !== undefined) {
+    if (!Array.isArray(manifest.builds) || manifest.builds.length === 0
+      || manifest.builds.some((b) => typeof b !== 'string' || !b)) {
+      throw new Error('base/base-manifest.json has an invalid builds list.');
+    }
+    if (manifest.build && !manifest.builds.includes(manifest.build)) {
+      throw new Error(`base/base-manifest.json build "${manifest.build}" is not in builds.`);
+    }
+  }
+  const builds = Array.isArray(manifest.builds)
+    ? [...manifest.builds]
+    : (manifest.build ? [manifest.build] : []);
+
   const extra = Object.keys(files)
     .filter((p) => p.startsWith('cg/') || p.startsWith('typetrees/'))
     .sort()
@@ -242,6 +255,7 @@ export function readBaseManifest(manifest) {
     aotBackend: 'dn2cpp',
     aotToolchain: tc,
     build: manifest.build,
+    builds,
     titleId: manifest.title_id,
     radicalSources: prov.radical_sources,
     version: (manifest.web && manifest.web.version) || '',

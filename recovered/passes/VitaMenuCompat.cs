@@ -570,8 +570,19 @@ static class VitaMenuCompat
             }
         }
 
-        // 5b. APPGraphicsSettings.Update(): skip Screen.fullScreen / windowedButton sync on Vita.
+        // 5b-5d. Steam's resolution/windowed-mode build overrides Update(), PreApply(Settings), and
+        // Apply(Settings) to sync Screen.fullScreen / Screen.SetResolution / Screenmanager PlayerPrefs.
+        // GOG's build predates the in-game resolution/monitor menu and has none of those three overrides.
         MethodDefinition update = VitaIl.Method(graphics, "Update", 0);
+        MethodDefinition preApply = VitaIl.Method(graphics, "PreApply", 1);
+        MethodDefinition apply = VitaIl.Method(graphics, "Apply", 1);
+        if (update == null && preApply == null && apply == null)
+        {
+            log.Add("VitaMenuCompat: APPGraphicsSettings has no Update/PreApply/Apply overrides; skipping PC display-mode guards");
+            return sites;
+        }
+
+        // 5b. APPGraphicsSettings.Update(): skip Screen.fullScreen / windowedButton sync on Vita.
         if (update == null)
         {
             errors.Add("VitaMenuCompat: missing APPGraphicsSettings.Update()");
@@ -597,7 +608,6 @@ static class VitaMenuCompat
         }
 
         // 5c. APPGraphicsSettings.PreApply(Settings): skip Screen.SetResolution() / monitor restart check on Vita.
-        MethodDefinition preApply = VitaIl.Method(graphics, "PreApply", 1);
         if (preApply == null)
         {
             errors.Add("VitaMenuCompat: missing APPGraphicsSettings.PreApply(Settings)");
@@ -623,7 +633,6 @@ static class VitaMenuCompat
         }
 
         // 5d. APPGraphicsSettings.Apply(Settings): skip PC Screenmanager PlayerPrefs writes on Vita.
-        MethodDefinition apply = VitaIl.Method(graphics, "Apply", 1);
         if (apply == null)
         {
             errors.Add("VitaMenuCompat: missing APPGraphicsSettings.Apply(Settings)");

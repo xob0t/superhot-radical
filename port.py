@@ -42,6 +42,13 @@ def locate():
 
 
 def cecil():
+    env_cecil = os.environ.get("MONO_CECIL")
+    if env_cecil:
+        path = Path(env_cecil)
+        if path.is_file():
+            if hashlib.sha256(path.read_bytes()).hexdigest() != CECIL_SHA:
+                sys.exit(f"Unexpected Mono.Cecil version in {path}")
+            return path
     path = WORK / "Mono.Cecil.dll"
     if not path.exists():
         with urlopen(CECIL_URL, timeout=60) as response, ZipFile(io.BytesIO(response.read())) as archive:
@@ -107,8 +114,12 @@ def play(engine, game, frames):
 
 
 def installed_game(locator):
-    steam = Path(os.environ.get("ProgramFiles(x86)", os.environ.get("ProgramFiles", "."))) / "Steam/steamapps/common"
-    return locator.game("SUPERHOT_GAME", steam / "SUPERHOT")
+    prog86 = Path(os.environ.get("ProgramFiles(x86)", os.environ.get("ProgramFiles", ".")))
+    steam = prog86 / "Steam/steamapps/common/SUPERHOT"
+    system_drive = os.environ.get("SystemDrive", "C:")
+    gog = Path(f"{system_drive}/GOG Games/SUPERHOT")
+    gog_galaxy = prog86 / "GOG Galaxy/Games/SUPERHOT"
+    return locator.game("SUPERHOT_GAME", (steam, gog, gog_galaxy))
 
 
 def main():

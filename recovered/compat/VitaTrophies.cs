@@ -5,8 +5,8 @@
 // Radical's native SceNpTrophy icalls (Radical.Trophy.Unlock / Radical.Trophy.Available).
 //
 // Hooked by recovered/passes/Platform.cs (OfflineAchievements):
-//   - SteamSystemAchievements.SyncWithLocalState -> SHCompat.VitaTrophies.SyncState
-//   - SteamSystemAchievements.OnAchievementStateChanged -> SHCompat.VitaTrophies.OnStateChanged
+//   - SteamSystemAchievements / GOGSystemAchievements.SyncWithLocalState -> SHCompat.VitaTrophies.SyncState
+//   - SteamSystemAchievements / GOGSystemAchievements.OnAchievementStateChanged -> SHCompat.VitaTrophies.OnStateChanged
 //
 // All Radical.Trophy icalls are wrapped in try/catch and gated by Available() so PC runs
 // without RADICAL_TROPHIES_TEST=1 and .NET Framework offline tests never throw or spam logs.

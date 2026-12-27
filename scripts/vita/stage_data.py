@@ -360,23 +360,33 @@ def data_files(root, data):
     return out
 
 
+def _expected_audio_overlay_sha(orig_assets_sha: str | None) -> str | None:
+    if orig_assets_sha and orig_assets_sha in stream_audio.known_overlays():
+        return stream_audio.expected_overlay_sha(orig_assets_sha)
+    return None
+
+
 def apply_audio_overlay(files, overlay_path: Path):
     """Replace resources.assets with stream_audio.py's verified streaming overlay."""
     overlay_path = Path(overlay_path).resolve(strict=True)
     got = file_sha256(overlay_path)
-    if got != stream_audio.OVERLAY_SHA:
+    orig_res = next((f for f, name in files if name.lower() == "resources.assets"), None)
+    if orig_res is None:
+        sys.exit("SH_Data has no resources.assets to replace with the audio overlay")
+    want = _expected_audio_overlay_sha(file_sha256(orig_res))
+    if want is not None:
+        if got != want:
+            sys.exit(f"audio overlay {overlay_path} has SHA-256 {got}, expected {want}: "
+                     "run tools/stream_audio.py again")
+    elif not stream_audio.is_known_overlay_sha(got):
         sys.exit(f"audio overlay {overlay_path} has SHA-256 {got}, expected {stream_audio.OVERLAY_SHA}: "
                  "run tools/stream_audio.py again")
-    replaced = False
     out = []
     for f, name in files:
         if name.lower() == "resources.assets":
             out.append((overlay_path, name))
-            replaced = True
         else:
             out.append((f, name))
-    if not replaced:
-        sys.exit("SH_Data has no resources.assets to replace with the audio overlay")
     return out
 
 
@@ -560,10 +570,16 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
         if res_folder == "compacted" or (res_folder == "decimated" and res_entry.get("base") == "compacted"):
             ovl_sha = res_entry.get("audio_overlay_sha256")
             if want_audio_overlay:
-                if ovl_sha != stream_audio.OVERLAY_SHA:
+                res_orig_sha = recorded["resources.assets"]["sha256"] if "resources.assets" in recorded else None
+                want_ovl = _expected_audio_overlay_sha(res_orig_sha)
+                ok_ovl = (ovl_sha == want_ovl) if want_ovl is not None else (
+                    isinstance(ovl_sha, str) and stream_audio.is_known_overlay_sha(ovl_sha)
+                )
+                if not ok_ovl:
+                    expected_desc = want_ovl or stream_audio.OVERLAY_SHA
                     sys.exit(
                         f"{res_folder} resources.assets has audio_overlay_sha256={ovl_sha!r}, "
-                        f"expected {stream_audio.OVERLAY_SHA}: run tools/compact_vita_streams.py with audio overlay "
+                        f"expected {expected_desc}: run tools/compact_vita_streams.py with audio overlay "
                         "or pass --no-audio-overlay"
                     )
                 audio_overlay_applied = True
