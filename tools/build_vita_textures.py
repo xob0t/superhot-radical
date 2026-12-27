@@ -35,6 +35,14 @@ REPO = HERE.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+# The browser worker supplies a zero-copy V8-JIT block encoder (web/dxt.js).
+superhot_dxt = None
+if sys.platform == "emscripten":
+    try:
+        import superhot_dxt
+    except ImportError:
+        pass
+
 VITA_MAX_TEXTURE = 1024
 VITA_MAX_LIGHTMAP = 512
 VITA_MAX_ALPHA8 = 1024
@@ -128,6 +136,21 @@ def _downsample_straight(rgba):
     return np.clip(a + 0.5, 0, 255).astype(np.uint8)
 
 
+def _encode_level(subst_mod, rgba, fmt):
+    """Encodes one mip level, using V8-JIT `superhot_dxt` for aligned DXT levels in Pyodide."""
+    if superhot_dxt is not None and fmt in (subst_mod.DXT1, subst_mod.DXT1A, subst_mod.DXT5):
+        h, w = rgba.shape[:2]
+        if w >= 4 and h >= 4 and not (w & 3 or h & 3):
+            import numpy as np
+
+            fmt_name = subst_mod.FORMAT_NAMES[fmt]
+            rgba_c = np.ascontiguousarray(rgba, dtype=np.uint8)
+            out = bytearray((w // 4) * (h // 4) * (16 if fmt == subst_mod.DXT5 else 8))
+            superhot_dxt.encode(memoryview(rgba_c), w, h, fmt_name, memoryview(out))
+            return bytes(out)
+    return subst_mod.encode(rgba, fmt)
+
+
 def encode_mip_chain(subst_mod, rgba, fmt, mips, *, premultiply_alpha=True):
     """Encode `mips` levels using `subst_mod`, preserving straight alpha when `premultiply_alpha=False`.
 
@@ -135,6 +158,13 @@ def encode_mip_chain(subst_mod, rgba, fmt, mips, *, premultiply_alpha=True):
     supports it, and falls back cleanly to straight-alpha per-channel box downsampling +
     `subst_mod.encode()` on older `subst.py` checkouts.
     """
+    if superhot_dxt is not None and fmt in (subst_mod.DXT1, subst_mod.DXT1A, subst_mod.DXT5):
+        out, level = [], rgba
+        for m in range(mips):
+            if m:
+                level = subst_mod.downsample(level) if premultiply_alpha else _downsample_straight(level)
+            out.append(_encode_level(subst_mod, level, fmt))
+        return b"".join(out)
     if premultiply_alpha:
         return subst_mod.mip_chain(rgba, fmt, mips)
     import inspect
@@ -257,8 +287,8 @@ def decode_rgba(tex, raw: bytes):
     return np.ascontiguousarray(a[::-1])
 
 
-def build_file(job):
-    """Worker: decode, resample, and encode a chunk of Texture2Ds from one serialized file."""
+def iter_file(job):
+    """Streaming worker: decode, resample, and encode a chunk of Texture2Ds one at a time."""
     data_dir, name, only, path_ids, radical_root, max_size, lightmap_cap, alpha8_cap = job
     if radical_root:
         subst_dir = str(Path(radical_root) / "tools" / "texture-subst")
@@ -274,7 +304,6 @@ def build_file(job):
         "RGBA4444": w_subst.RGBA4444, "RGBA8": w_subst.RGBA8, "A8": w_subst.A8, "R8": w_subst.R8,
     }
     env = UnityPy.load(str(Path(data_dir) / name))
-    out = []
     for obj in env.objects:
         if obj.assets_file.name != name or obj.type.name != "Texture2D":
             continue
@@ -289,8 +318,10 @@ def build_file(job):
         try:
             raw = texture_bytes(Path(data_dir), tex)
             rgba = decode_rgba(tex, raw)
+        except MemoryError:
+            raise
         except Exception as e:  # noqa: BLE001
-            out.append(((name, obj.path_id), None, None, 0, 0, 0, None, {"name": tex.m_Name, "error": str(e)}))
+            yield ((name, obj.path_id), None, None, 0, 0, 0, None, {"name": tex.m_Name, "error": str(e)})
             continue
         sha = hashlib.sha256(raw).digest()
         info = w_subst.asset_info(tex, sha)
@@ -321,9 +352,13 @@ def build_file(job):
             "texel_bytes": len(texels),
             "seconds": round(time.time() - t0, 3),
         }
-        out.append(((name, obj.path_id), info.__dict__, fmt, w, h, mips, texels, decision))
-        del rgba, level, raw
-    return out
+        yield ((name, obj.path_id), info.__dict__, fmt, w, h, mips, texels, decision)
+        del rgba, level, raw, texels
+
+
+def build_file(job):
+    """Worker: decode, resample, and encode a chunk of Texture2Ds from one serialized file."""
+    return list(iter_file(job))
 
 
 def plan_jobs(textures, data_dir: Path, only, radical_root: Path | None, max_size, lightmap_cap, alpha8_cap,

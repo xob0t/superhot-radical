@@ -505,52 +505,45 @@ def iter_serialized_files(data_dir: Path) -> list[Path]:
     ]
 
 
-def scan_mesh_references(data_dir: Path) -> tuple[
+def _scan_mesh_references(data_dir: Path) -> tuple[
     set[tuple[str, int]],
     set[tuple[str, int]],
     set[tuple[str, int]],
     set[tuple[str, int]],
     set[tuple[str, int]],
     set[tuple[str, int, int | None]],
+    set[str],
 ]:
-    """Scan all serialized files in `data_dir` to classify Mesh safety and usage.
+    """Single-pass serialized-file scan classifying Mesh safety, usage, and files containing Meshes.
 
-    Returns `(collider_meshes, skinned_meshes, particle_meshes,
-              static_readable_meshes, non_lightmapped_meshes, excluded_submeshes)`
-    where the first five sets contain `(filename_lower, path_id)` keys and
-    `excluded_submeshes` contains `(filename_lower, path_id, submesh_idx_or_None)`
-    entries for meshes/submeshes owned by excluded components/names (e.g. `Wire`),
-    including static-batched submeshes inside non-readable `Combined Mesh` assets.
+    Collects MonoScript class names alongside raw per-file hierarchy/MonoBehaviour references in one
+    pass over all serialized files (avoiding parsing every file twice), then resolves cross-file
+    MonoScript PPtrs in memory.
     """
     import UnityPy
 
     files = iter_serialized_files(data_dir)
 
-    # Pass 1: collect MonoScript class names across all files (PPtrs can cross files).
     script_names: dict[tuple[str, int], str] = {}
-    for p in files:
-        try:
-            env = UnityPy.load(str(p))
-        except Exception:  # noqa: BLE001
-            continue
-        af = getattr(env, "file", None)
-        if af is None or not hasattr(af, "objects"):
-            continue
-        fname = af.name.lower()
-        for obj in af.objects.values():
-            if obj.type.name == "MonoScript":
-                cname = str(obj.parse_as_dict().get("m_ClassName", ""))
-                if cname:
-                    script_names[(fname, obj.path_id)] = cname
-
     collider_meshes: set[tuple[str, int]] = set()
     skinned_meshes: set[tuple[str, int]] = set()
     particle_meshes: set[tuple[str, int]] = set()
     excluded_submeshes: set[tuple[str, int, int | None]] = set()
-    # key -> list of (is_level, has_mr, is_lightmapped, has_dynamic_comp, mb_names)
-    mesh_usages: dict[tuple[str, int], list[tuple[bool, bool, bool, bool, frozenset[str]]]] = {}
+    files_with_meshes: set[str] = set()
+    # Deferred per-file state resolved once script_names is complete across all files.
+    per_file_state: list[tuple[
+        bool,
+        dict[int, str],
+        dict[int, int],
+        dict[int, int],
+        dict[int, int],
+        set[int],
+        dict[int, list[tuple[str, int] | None]],
+        dict[int, list[tuple[str, int]]],
+        dict[int, int],
+        dict[int, tuple[int, ...]],
+    ]] = []
 
-    # Pass 2: collect exclusions, Transform hierarchies, MeshRenderers, and MonoBehaviours.
     for p in files:
         try:
             env = UnityPy.load(str(p))
@@ -567,14 +560,20 @@ def scan_mesh_references(data_dir: Path) -> tuple[
         go_to_tf: dict[int, int] = {}
         tf_parent: dict[int, int] = {}
         go_dynamic: set[int] = set()
-        go_mbs: dict[int, set[str]] = {}
+        go_mb_refs: dict[int, list[tuple[str, int] | None]] = {}
         go_mf: dict[int, list[tuple[str, int]]] = {}
         go_mr_lm: dict[int, int] = {}
         go_mr_submeshes: dict[int, tuple[int, ...]] = {}
 
         for pid, obj in af.objects.items():
             tname = obj.type.name
-            if tname == "GameObject":
+            if tname == "Mesh":
+                files_with_meshes.add(fname)
+            elif tname == "MonoScript":
+                cname = str(obj.parse_as_dict().get("m_ClassName", ""))
+                if cname:
+                    script_names[(fname, obj.path_id)] = cname
+            elif tname == "GameObject":
                 d = obj.parse_as_dict()
                 go_names[pid] = str(d.get("m_Name", ""))
             elif tname in ("Transform", "RectTransform"):
@@ -641,11 +640,27 @@ def scan_mesh_references(data_dir: Path) -> tuple[
                         go_fid, go_pid, _, sc_fid, sc_pid = struct.unpack_from("<iqIiq", raw, 0)
                         if go_fid == 0 and go_pid != 0:
                             sc_ref = _resolve_pptr(af, {"m_FileID": sc_fid, "m_PathID": sc_pid})
-                            sname = script_names.get(sc_ref, "?") if sc_ref is not None else "?"
-                            go_mbs.setdefault(go_pid, set()).add(sname)
+                            go_mb_refs.setdefault(go_pid, []).append(sc_ref)
                 except Exception:  # noqa: BLE001
                     pass
 
+        if go_mf:
+            per_file_state.append((
+                is_level, go_names, tf_to_go, go_to_tf, tf_parent,
+                go_dynamic, go_mb_refs, go_mf, go_mr_lm, go_mr_submeshes,
+            ))
+
+    # key -> list of (is_level, has_mr, is_lightmapped, has_dynamic_comp, mb_names)
+    mesh_usages: dict[tuple[str, int], list[tuple[bool, bool, bool, bool, frozenset[str]]]] = {}
+
+    for (
+        is_level, go_names, tf_to_go, go_to_tf, tf_parent,
+        go_dynamic, go_mb_refs, go_mf, go_mr_lm, go_mr_submeshes,
+    ) in per_file_state:
+        go_mbs: dict[int, set[str]] = {
+            gpid: {script_names.get(sc_ref, "?") if sc_ref is not None else "?" for sc_ref in refs}
+            for gpid, refs in go_mb_refs.items()
+        }
         for gpid, mrefs in go_mf.items():
             has_dyn = gpid in go_dynamic
             mbs = set(go_mbs.get(gpid, ()))
@@ -698,7 +713,28 @@ def scan_mesh_references(data_dir: Path) -> tuple[
         static_readable_meshes,
         non_lightmapped_meshes,
         excluded_submeshes,
+        files_with_meshes,
     )
+
+
+def scan_mesh_references(data_dir: Path) -> tuple[
+    set[tuple[str, int]],
+    set[tuple[str, int]],
+    set[tuple[str, int]],
+    set[tuple[str, int]],
+    set[tuple[str, int]],
+    set[tuple[str, int, int | None]],
+]:
+    """Scan all serialized files in `data_dir` to classify Mesh safety and usage.
+
+    Returns `(collider_meshes, skinned_meshes, particle_meshes,
+              static_readable_meshes, non_lightmapped_meshes, excluded_submeshes)`
+    where the first five sets contain `(filename_lower, path_id)` keys and
+    `excluded_submeshes` contains `(filename_lower, path_id, submesh_idx_or_None)`
+    entries for meshes/submeshes owned by excluded components/names (e.g. `Wire`),
+    including static-batched submeshes inside non-readable `Combined Mesh` assets.
+    """
+    return _scan_mesh_references(data_dir)[:6]
 
 
 def scan_excluded_meshes(data_dir: Path) -> tuple[set[tuple[str, int]], set[tuple[str, int]]]:
@@ -998,16 +1034,25 @@ class QemWorker:
         self.close()
 
 
-def compute_mesh_sparse_edits(src_assets: Path, mesh_patches: dict[int, dict[int, bytes]]) -> dict[int, bytes]:
+def compute_mesh_sparse_edits(
+    src_assets: Path,
+    mesh_patches: dict[int, dict[int, bytes]],
+    *,
+    env=None,
+    parsed_meshes: dict[int, dict] | None = None,
+) -> dict[int, bytes]:
     """Compute exact `{abs_offset: new_bytes}` sparse edits for decimated Mesh submeshes.
 
     Reads only each target Mesh object's bytes from `src_assets` (never buffering `resources.assets`).
+    When `env` / `parsed_meshes` are provided by a caller that already loaded `src_assets`, reuses
+    them instead of parsing the serialized file a second time.
     """
     import UnityPy
 
     if not mesh_patches:
         return {}
-    env = UnityPy.load(str(src_assets))
+    if env is None:
+        env = UnityPy.load(str(src_assets))
     if env.file.header.endian != "<":
         raise ValueError(f"{src_assets}: expected little-endian serialized file, got {env.file.header.endian!r}")
 
@@ -1019,7 +1064,7 @@ def compute_mesh_sparse_edits(src_assets: Path, mesh_patches: dict[int, dict[int
                 continue
             if obj.type.name != "Mesh":
                 raise ValueError(f"{src_assets} pid={obj.path_id}: expected Mesh, got {obj.type.name}")
-            parsed = obj.parse_as_dict()
+            parsed = parsed_meshes[obj.path_id] if parsed_meshes and obj.path_id in parsed_meshes else obj.parse_as_dict()
             fh.seek(obj.byte_start)
             blob = fh.read(obj.byte_size)
             node = _typetree_node_for(obj)
@@ -1109,7 +1154,8 @@ def plan_decimation_sparse(
         static_readable_meshes,
         non_lightmapped_meshes,
         excluded_submeshes,
-    ) = scan_mesh_references(data_dir)
+        files_with_meshes,
+    ) = _scan_mesh_references(data_dir)
 
     edits_by_file: dict[str, dict[int, bytes]] = {}
     total_meshes = 0
@@ -1117,7 +1163,7 @@ def plan_decimation_sparse(
     total_tris_before = 0
     total_tris_after = 0
     only_keys = {f.lower() for f in only_files} if only_files is not None else None
-    ser_files = iter_serialized_files(data_dir)
+    ser_files = [p for p in iter_serialized_files(data_dir) if p.name.lower() in files_with_meshes]
 
     with QemWorker(qem_exe, runner=qem_runner) as worker:
         for idx_f, src_orig in enumerate(ser_files):
@@ -1136,6 +1182,7 @@ def plan_decimation_sparse(
             fname = src_orig.name
             fkey = fname.lower()
             mesh_patches: dict[int, dict[int, bytes]] = {}
+            parsed_meshes: dict[int, dict] = {}
             for pid in sorted(af.objects):
                 obj = af.objects[pid]
                 if obj.type.name != "Mesh":
@@ -1209,9 +1256,12 @@ def plan_decimation_sparse(
                     total_submeshes += 1
                 if sub_patches:
                     mesh_patches[pid] = sub_patches
+                    parsed_meshes[pid] = d
                     total_meshes += 1
             if mesh_patches:
-                edits_by_file[fname] = compute_mesh_sparse_edits(src_orig, mesh_patches)
+                edits_by_file[fname] = compute_mesh_sparse_edits(
+                    src_orig, mesh_patches, env=env, parsed_meshes=parsed_meshes,
+                )
 
     return edits_by_file, {
         "files": len(edits_by_file),

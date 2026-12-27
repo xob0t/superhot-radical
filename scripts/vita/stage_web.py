@@ -158,6 +158,7 @@ WEB_FILES = (
     "favicon.svg",
     "favicon-rec.svg",
     "app.js",
+    "dxt.js",
     "worker.js",
     "aot_sh_worker.js",
     "pyrun.js",

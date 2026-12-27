@@ -8,7 +8,7 @@ import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
 import { gunzipBytes, unpackTarGz } from './aot_tar.js';
 import { buildVitaEboot, detectCxxVersion, recommendWorkerCount } from './aot_compile.js';
 import { createBrowserCompilePool } from './aot_pool.js';
-import { loadShAotWasm } from './sh_aot_wasm.mjs';
+import { loadShAotWasm } from './sh_aot_wasm.mjs?v=4';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
 const fetchBytes = (url) => downloadBytes(url, HINT);
@@ -44,16 +44,29 @@ function stripPrefix(map, prefix) {
   return out;
 }
 
-bindWorkerApi({
-  async buildEboot({
-    baseManifest,
-    managedDlls,
-    engineClassesBytes = null,
-    persistentCallsBytes = null,
-  }) {
-    const line = (text) => self.postMessage({ event: 'line', text });
-    const step = (fraction, text) => self.postMessage({ event: 'step', fraction, text });
+const line = (text) => self.postMessage({ event: 'line', text });
+const step = (fraction, text) => self.postMessage({ event: 'step', fraction, text });
 
+async function loadTranslator(filesByPath, fwPrefix, frameworkJsNames) {
+  const fwBaseUrl = new URL(`base/${fwPrefix}`, self.location.href).href;
+  return loadShAotWasm(fwBaseUrl, {
+    frameworkJsNames,
+    verifyResource: (name) => fetchBaseVerified(filesByPath, `${fwPrefix}${name}`),
+    onStdout: (txt) => {
+      if (txt.startsWith('[') || txt.startsWith('pass ')) line(`  ${txt}`);
+    },
+    onStderr: (txt) => {
+      if (txt.includes('ERROR') || txt.includes('fatal')) line(`  [aot] ${txt}`);
+    },
+  });
+}
+
+// This worker belongs to a single build. Initialize it while the page reads
+// the managed DLLs and the data worker scans Unity engine classes.
+let toolchain = null;
+
+bindWorkerApi({
+  async prepareManaged(baseManifest) {
     if (!baseManifest || baseManifest.format !== 3 || baseManifest.aot_mode !== 'browser') {
       throw new Error('SUPERHOT browser AOT requires a format-3 open-source base manifest.');
     }
@@ -73,31 +86,21 @@ bindWorkerApi({
     step(0.02, 'Downloading open-source AOT toolchain...');
     line('Downloading verified open-source AOT toolchain (llvm.wasm, sdk-3d, headers, BCL, ShAotWasm)...');
 
-    const [sourcesGz, bclGz, headersGz, sdkGz, llvmGz, vecWasm] = await Promise.all([
+    const [sourcesGz, bclGz, headersGz, sdkGz, llvmGz, vecWasm, shAot] = await Promise.all([
       fetchBaseVerified(filesByPath, 'aot/sources.tar.gz'),
       fetchBaseVerified(filesByPath, 'aot/bcl-win-11.tar.gz'),
       fetchBaseVerified(filesByPath, 'aot/headers.tar.gz'),
       fetchBaseVerified(filesByPath, 'aot/sdk.tar.gz'),
       fetchBaseVerified(filesByPath, 'aot/llvm.wasm.gz'),
       fetchBaseVerified(filesByPath, 'aot/vita-elf-create.wasm'),
+      loadTranslator(filesByPath, fwPrefix, frameworkJsNames),
     ]);
 
     step(0.10, 'Unpacking AOT toolchain archives...');
-    const [sourcesMap, bclMap, headersMap, sdkMap, llvmBytes] = await Promise.all([
+    const [sourcesMap, bclMap] = await Promise.all([
       unpackTarGz(sourcesGz, { maxTotalBytes: 32 * 1024 * 1024, maxArchiveBytes: 32 * 1024 * 1024 }),
       unpackTarGz(bclGz, { maxTotalBytes: 256 * 1024 * 1024, maxArchiveBytes: 256 * 1024 * 1024 }),
-      unpackTarGz(headersGz, { maxTotalBytes: 256 * 1024 * 1024, maxArchiveBytes: 256 * 1024 * 1024 }),
-      unpackTarGz(sdkGz, { maxTotalBytes: MAX_TAR_BYTES, maxArchiveBytes: MAX_TAR_BYTES }),
-      gunzipBytes(llvmGz, null, { maxBytes: MAX_LLVM_BYTES }),
     ]);
-
-    if (llvmBytes.byteLength !== llvmUncomp.size) {
-      throw new Error(`Decompressed llvm.wasm size mismatch (${llvmBytes.byteLength} != ${llvmUncomp.size})`);
-    }
-    const llvmSha = await sha256Hex(llvmBytes);
-    if (llvmSha !== llvmUncomp.sha256) {
-      throw new Error(`Decompressed llvm.wasm SHA-256 mismatch (${llvmSha.slice(0, 12)}... != ${llvmUncomp.sha256.slice(0, 12)}...)`);
-    }
 
     const compatSources = stripPrefix(sourcesMap, 'compat/');
     const bclDlls = [...bclMap.entries()].map(([k, v]) => [k.replace(/^bcl-win-11\//, ''), v]);
@@ -105,18 +108,16 @@ bindWorkerApi({
       throw new Error('aot/sources.tar.gz contains no compat/*.cs sources.');
     }
 
-    step(0.15, 'Loading .NET 11 WASM managed AOT compiler...');
-    const fwBaseUrl = new URL(`base/${fwPrefix}`, self.location.href).href;
-    const shAot = await loadShAotWasm(fwBaseUrl, {
-      frameworkJsNames,
-      verifyResource: (name) => fetchBaseVerified(filesByPath, `${fwPrefix}${name}`),
-      onStdout: (txt) => {
-        if (txt.startsWith('[') || txt.startsWith('pass ')) line(`  ${txt}`);
-      },
-      onStderr: (txt) => {
-        if (txt.includes('ERROR') || txt.includes('fatal')) line(`  [aot] ${txt}`);
-      },
-    });
+    toolchain = { shAot, bclDlls, compatSources, headersGz, sdkGz, llvmGz, vecWasm, llvmUncomp };
+  },
+
+  async buildManaged({
+    managedDlls,
+    engineClassesBytes = null,
+    persistentCallsBytes = null,
+  }) {
+    const { shAot, bclDlls, compatSources, headersGz, sdkGz, llvmGz, vecWasm, llvmUncomp } = toolchain;
+    toolchain = null;
 
     step(0.20, 'Repairing assemblies, building SHCompat, and transpiling IL to C++...');
     line(`Running SUPERHOT managed AOT pipeline on ${managedDlls.length} player DLLs...`);
@@ -133,6 +134,43 @@ bindWorkerApi({
     const managedSec = ((performance.now() - tManaged) / 1000).toFixed(1);
     line(`Managed AOT done in ${managedSec} s (generated.h ${(generatedH.byteLength / 1048576).toFixed(1)} MiB, ${cppFiles.size} C++ TUs)`);
 
+    // Return owned buffers. The caller can now terminate the entire .NET
+    // worker, reclaiming its heap before the PCH and Clang instances coexist.
+    return {
+      generatedH,
+      cppFiles,
+      headersGz,
+      sdkGz,
+      llvmGz,
+      vecWasm,
+      llvmUncomp,
+      transfer: [generatedH, ...cppFiles.values(), headersGz, sdkGz, llvmGz, vecWasm].map((b) => b.buffer),
+    };
+  },
+
+  async buildEboot({
+    generatedH,
+    cppFiles,
+    headersGz,
+    sdkGz,
+    llvmGz,
+    vecWasm,
+    llvmUncomp,
+  }) {
+    const [headersMap, sdkMap, llvmBytes] = await Promise.all([
+      unpackTarGz(headersGz, { maxTotalBytes: 256 * 1024 * 1024, maxArchiveBytes: 256 * 1024 * 1024 }),
+      unpackTarGz(sdkGz, { maxTotalBytes: MAX_TAR_BYTES, maxArchiveBytes: MAX_TAR_BYTES }),
+      gunzipBytes(llvmGz, null, { maxBytes: MAX_LLVM_BYTES }),
+    ]);
+
+    if (llvmBytes.byteLength !== llvmUncomp.size) {
+      throw new Error(`Decompressed llvm.wasm size mismatch (${llvmBytes.byteLength} != ${llvmUncomp.size})`);
+    }
+    const llvmSha = await sha256Hex(llvmBytes);
+    if (llvmSha !== llvmUncomp.sha256) {
+      throw new Error(`Decompressed llvm.wasm SHA-256 mismatch (${llvmSha.slice(0, 12)}... != ${llvmUncomp.sha256.slice(0, 12)}...)`);
+    }
+
     step(0.45, 'Compiling WebAssembly Clang/LLD modules...');
     const [llvmModule, vitaElfCreateModule] = await Promise.all([
       WebAssembly.compile(llvmBytes),
@@ -140,9 +178,15 @@ bindWorkerApi({
     ]);
 
     const cxxVersion = detectCxxVersion(headersMap);
-    // Cap workers to 6 for SUPERHOT because its generated.h PCH is ~108 MiB per worker.
-    const workerCount = recommendWorkerCount({ maxWorkers: 6 });
+    // With both Pyodide and the managed heap gone, allow one Clang instance per
+    // pair of hardware threads on larger desktops. Keep the 6-worker memory cap on smaller devices.
+    const workerCount = navigator.deviceMemory >= 8 && navigator.hardwareConcurrency >= 8
+      ? Math.min(8, Math.floor(navigator.hardwareConcurrency / 2))
+      : recommendWorkerCount({ maxWorkers: 6 });
     const workerUrl = new URL('./aot_worker.js', self.location.href).href;
+    // Instantiate shared templates once while writing the PCH, and pass the
+    // exact same flags to the compile pool for every translation unit.
+    const extraCcFlags = ['-fpch-instantiate-templates'];
     const compilePool = createBrowserCompilePool({
       workerUrl,
       workerCount,
@@ -150,8 +194,10 @@ bindWorkerApi({
       headers: headersMap,
       generatedH,
       cxxVersion,
+      extraFlags: extraCcFlags,
     });
 
+    line(`Compiling for ARMv7 with ${workerCount} workers`);
     const res = await buildVitaEboot({
       llvmModule,
       vitaElfCreateModule,
@@ -161,15 +207,21 @@ bindWorkerApi({
       cppFiles,
       cxxVersion,
       compilePool,
+      extraCcFlags,
       fselfOptions: { safe: true },
-      onProgress: ({ fraction, text }) => {
+      onProgress: ({ stage, done, total, fraction, text }) => {
+        if (stage !== 'compile' || !done || done % 32 === 0 || done === total) line(text);
         step(0.48 + 0.50 * Math.max(0, Math.min(1, fraction || 0)), text || 'Compiling PS Vita executable...');
       },
     });
 
-    const tuCount = res.stats.tuCount;
+    const { tuCount, pchMs, compileWallMs, linkMs } = res.stats;
+    const seconds = (ms) => (ms / 1000).toFixed(1);
+    line(`ARM timings: header ${seconds(pchMs)} s, compilation ${seconds(compileWallMs)} s, link ${seconds(linkMs)} s`);
     const ebootBytes = res.ebootBytes instanceof Uint8Array ? res.ebootBytes : new Uint8Array(res.ebootBytes);
-    const outBuf = ebootBytes.slice().buffer;
+    const outBuf = ebootBytes.byteOffset === 0 && ebootBytes.byteLength === ebootBytes.buffer.byteLength
+      ? ebootBytes.buffer
+      : ebootBytes.slice().buffer;
     line(`Compiled eboot.bin: ${(outBuf.byteLength / 1048576).toFixed(2)} MiB (${tuCount} TUs, ${workerCount} workers)`);
     step(1.0, 'eboot.bin compiled');
     return {
