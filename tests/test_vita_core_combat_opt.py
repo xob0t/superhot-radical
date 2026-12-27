@@ -577,6 +577,32 @@ class CoreCombatOptMathTests(unittest.TestCase):
 
         self.assertEqual(rejected_near_misses, 100)
 
+    def test_wave11_review_followup_contracts(self):
+        script_opt = (REPO / "recovered" / "compat" / "VitaScriptOpt.cs").read_text(encoding="utf-8")
+        postfx = (REPO / "recovered" / "compat" / "VitaPostFX.cs").read_text(encoding="utf-8")
+
+        # ApplyCrystalFocus must bail without caching when propId == 0 (before Start() runs).
+        apply_body = script_opt.split("static void ApplyCrystalFocus(", 1)[1].split("public static void FastCrystalSetFocus(", 1)[0]
+        self.assertIn("if (container == null || propId == 0)", apply_body)
+        self.assertLess(apply_body.index("propId == 0"), apply_body.index("s_CrystalCache.TryGetValue"))
+
+        # PruneWave11SceneCaches must reset s_CcPosFrame.
+        prune_body = script_opt.split("static void PruneWave11SceneCaches()", 1)[1]
+        self.assertIn("s_CcPosFrame = -1;", prune_body)
+
+        # Core stage 3 12m look-at culls must depend on CoreAiOptActive(), not s_CoreCrowd/s_CorePoseBudget.
+        look_ik = script_opt.split("public static bool ShouldSkipLookAtIK(", 1)[1].split("static bool IsDescendantOf(", 1)[0]
+        self.assertIn("if (CoreAiOptActive() && sqrDist > 144f)", look_ik)
+        self.assertNotIn("s_CoreCrowd", look_ik)
+        target_upd = script_opt.split("public static void FastPejAiTargetUpdate(", 1)[1].split("if (!vita)", 1)[0]
+        self.assertIn("if (CoreAiOptActive() && IsCrowdActive() && (self is PejAiLookAtTarget))", target_upd)
+        self.assertNotIn("s_CoreCrowd", target_upd)
+
+        # VitaPostFX.OnSceneUnloaded and idle SHGUI early returns must clear s_LastHsBarDrawn.
+        unload_body = postfx.split("internal static void OnSceneUnloaded(", 1)[1].split("for (int i = s_BlitSHGUIs", 1)[0]
+        self.assertIn("s_LastHsBarDrawn = false;", unload_body)
+        self.assertIn("s_LastHsBarCells = -1;", unload_body)
+
 
 class CoreCombatRepairedILTests(unittest.TestCase):
     def _dump(self, *filters, assembly=REPAIRED_ACS):
