@@ -59,9 +59,15 @@ and `--env RADICAL_DATA_OVERLAY=ux0:data/radical-test/SPHT00001/core3-overlay`. 
 screenshots and profiling off. Clean up the sandbox after the run.
 
 `python -I scripts/vita/check_perf.py <run-directory> --scene core3` checks frames 505 through 644
-including the full-speed strafe and shots. It requires the overlay, third controller, both opening
-casualties, scripted movement and fire, and no restart. The default display budget is zero missed
-refreshes. A successful process exit alone does not qualify the run.
+including the full-speed strafe and shots. The overlay and third controller also select this
+check in auto mode. It requires both opening casualties, both strafe directions, both shots,
+physics activity and no restart. The default display budget is zero missed refreshes.
+
+Compare the separate 515–580 strafe results before attributing a gain to an optimization.
+Check fixed step counts alongside FPS, missed refreshes and CPU time for frames that ran physics.
+A shorter fight can produce fewer simulation steps and a better average without reducing the
+cost of those frames. Runs overriding `SUPERHOT_VITA_FIXED_DT` or `SUPERHOT_VITA_MAX_DT` are
+diagnostics only. Use `--allow-profiled` to inspect them.
 
 ### Replay Regression (`tools/check_vita_replay.py`)
 

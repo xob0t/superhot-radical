@@ -34,6 +34,7 @@ from pathlib import Path
 
 FRAME_BUDGET_MS = 33.33
 TWENTY_FPS_HOLD_MS = 50.0
+CORE_STRAFE = (515, 580)
 
 
 def parse_window(value: str) -> tuple[int, int]:
@@ -81,6 +82,7 @@ def load_frames_tsv(path: Path) -> dict[int, dict]:
                 "frame_ms": frame_ms,
                 "gpu_wait_ms": gpu_wait_ms,
                 "cpu_ms": cpu_ms,
+                "fixed_steps": int(row["fixed_steps"]) if "fixed_steps" in row else None,
                 "has_disp": has_disp,
                 "disp_flips": int(row["disp_flips"]) if has_disp else 0,
                 "disp_missed": int(row["disp_missed"]) if has_disp else 0,
@@ -126,8 +128,11 @@ def parse_log_evidence(log_text: str) -> dict:
         "scene_loads": scene_loads,
         "core3": "messages of TowerTop3FlowControlVariant3:" in log_text,
         "core3_overlay": "level33: from the overlay " in log_text,
-        "core3_move": "input-script frame 515: axis joystick1 0 1" in log_text,
-        "core3_shot": "input-script frame 535: button joystick1 5 down" in log_text,
+        "core3_move": all(f"input-script frame {f}: axis joystick1 0 {x}" in log_text
+                          for f, x in ((515, 1), (550, -1), (580, 0))),
+        "core3_shot": all(f"input-script frame {f}: button joystick1 5 down" in log_text
+                          for f in (535, 566)),
+        "core3_pacing_override": bool(re.search(r"\benv SUPERHOT_VITA_(?:FIXED|MAX)_DT=", log_text)),
         "ragdolls": log_text.count("AddComponent(GlassBreaker) on 'Hips'"),
         "contact_shadows": contact_shadows,
         "wpn_pistol_fire": pistol_fire,
@@ -142,6 +147,8 @@ def parse_log_evidence(log_text: str) -> dict:
 
 def detect_scene(evidence: dict) -> str:
     names = [name for _, _, name in evidence["scene_loads"]]
+    if "TowerTop3" in names and evidence["core3_overlay"] and evidence["core3"]:
+        return "core3"
     if "hallOfFame" in names:
         return "hallOfFame"
     if "CageFight" in names:
@@ -272,6 +279,27 @@ def compute_metrics(frames: dict[int, dict], first: int, last: int) -> dict:
     }
 
 
+def core_strafe_metrics(frames: dict[int, dict]) -> dict:
+    """Measure frames that ran physics separately from the total simulation workload."""
+    first, last = CORE_STRAFE
+    rows = [frames[f] for f in range(first, last + 1)]
+    if any(r["fixed_steps"] is None for r in rows):
+        raise ValueError("Core stage 3 needs fixed_steps in frames.tsv")
+    step_cpu = sorted(r["cpu_ms"] for r in rows if r["fixed_steps"])
+    duration = math.fsum(r["frame_ms"] for r in rows)
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("invalid Core stage 3 movement duration")
+    return {
+        "window": [first, last],
+        "fps": round(1000 * len(rows) / duration, 2),
+        "disp_missed": sum(r["disp_missed"] for r in rows),
+        "fixed_steps": sum(r["fixed_steps"] for r in rows),
+        "step_frames": len(step_cpu),
+        "step_frame_cpu_ms_p50": round(percentile(step_cpu, 50), 2) if step_cpu else None,
+        "step_frame_cpu_ms_p95": round(percentile(step_cpu, 95), 2) if step_cpu else None,
+    }
+
+
 def resolve_inputs(target: Path) -> tuple[Path, Path]:
     if target.is_dir():
         frames_path = target / "frames.tsv"
@@ -311,6 +339,8 @@ def main(argv=None) -> int:
         scene = detect_scene(evidence) if args.scene == "auto" else args.scene
         first, last = args.window if args.window else default_window_for(frames, evidence, scene)
         metrics = compute_metrics(frames, first, last)
+        if scene == "core3" and first <= CORE_STRAFE[0] and last >= CORE_STRAFE[1]:
+            metrics["strafe"] = core_strafe_metrics(frames)
     except (OSError, ValueError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -325,8 +355,12 @@ def main(argv=None) -> int:
             failures.append("run had RADICAL_RENDER_SHOT enabled (readbacks invalidate timings)")
 
     if scene == "core3" and not args.no_combat_check:
-        if first > 515 or last < 580:
+        if "strafe" not in metrics:
             failures.append("Core stage 3 window must include the movement burst at 515-580")
+        elif not metrics["strafe"]["step_frames"]:
+            failures.append("no physics steps during Core stage 3 movement")
+        if evidence["core3_pacing_override"] and not args.allow_profiled:
+            failures.append("Core stage 3 needs default physics timing (use --allow-profiled for diagnostics)")
         if not metrics["has_disp"] or metrics["disp_flips"] <= 0:
             failures.append("Core stage 3 requires Vita display counters")
         if args.max_missed is None:
@@ -363,6 +397,13 @@ def main(argv=None) -> int:
         print(json.dumps(report, indent=2))
     else:
         print(f"Scene: {scene}  Window: f{first}-f{last} ({metrics['frame_count']} frames)")
+        if "strafe" in metrics:
+            burst = metrics["strafe"]
+            print(
+                f"Core strafe: f{CORE_STRAFE[0]}-f{CORE_STRAFE[1]}  {burst['fps']:.2f} FPS  "
+                f"disp_missed={burst['disp_missed']}  {burst['fixed_steps']} steps in {burst['step_frames']} frames  "
+                f"step-frame CPU ms p50={burst['step_frame_cpu_ms_p50']} p95={burst['step_frame_cpu_ms_p95']}"
+            )
         print(
             f"Combat evidence: VitaContactShadow={evidence['contact_shadows']}  "
             f"wpn_pistol_fire={evidence['wpn_pistol_fire']}  "
