@@ -7,8 +7,15 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <WasmMainJSPath>sh_aot_wasm.mjs</WasmMainJSPath>
-    <RunAOTCompilation>false</RunAOTCompilation>
-    <PublishTrimmed>false</PublishTrimmed>
+    <!-- Compile the open-source translator itself to WASM at site publish time.
+         Keep IL for reflection-driven repair passes and generic fallbacks. -->
+    <UseMonoRuntime>true</UseMonoRuntime>
+    <RunAOTCompilation>true</RunAOTCompilation>
+    <WasmStripILAfterAOT>false</WasmStripILAfterAOT>
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <!-- stage_web copies only raw JS and WASM. -->
+    <CompressionEnabled>false</CompressionEnabled>
     <InvariantGlobalization>true</InvariantGlobalization>
     <NoWarn>$(NoWarn);CS0168;CS0169;CS0219;CS0414;CS0618;CS0649;CS8632;SYSLIB0050</NoWarn>
     <RadicalRoot Condition="'$(RadicalRoot)' == ''">$(MSBuildThisFileDirectory)..\..\..\radical</RadicalRoot>

@@ -31,6 +31,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import struct
 import sys
 import time
@@ -435,23 +436,203 @@ def _list_sh_data_files(steam_data: Path) -> list[tuple[str, Path]]:
     return out
 
 
-def build(
-    game_dir,
-    base_dir,
+def split_texture_work(work_plan: dict, count: int) -> list[dict]:
+    """LPT-partitions distinct texture-bearing files across `count` workers by total source byte size."""
+    count = max(1, int(count))
+    weights: dict[str, int] = {}
+    for entry in work_plan.get("textures", ()):
+        if not _eligible_texture_entry(entry):
+            continue
+        fname = entry["file"]
+        weights[fname] = weights.get(fname, 0) + int((entry.get("info") or {}).get("data_size", 0))
+    buckets = [{"files": [], "weight": 0} for _ in range(count)]
+    for fname, w in sorted(weights.items(), key=lambda kv: (-kv[1], kv[0])):
+        target = min(range(count), key=lambda idx: (buckets[idx]["weight"], idx))
+        buckets[target]["files"].append(fname)
+        buckets[target]["weight"] += w
+    return [{"files": b["files"]} for b in buckets]
+
+
+def prepare_part(game_dir, out_dir, index, count, work_plan_json, log, progress):
+    """Packs textures for one disjoint LPT-scheduled worker slice into `<out_dir>/part-<index>`."""
+    work_plan = json.loads(work_plan_json)
+    names = set(split_texture_work(work_plan, count)[index]["files"])
+    if not names:
+        progress(1.0, "Batch complete")
+        return []
+    steam_data = Path(game_dir) / DATA_DIR
+    pack_dir = Path(out_dir) / f"part-{index}"
+    _, _, stats = build_texture_pack(
+        steam_data, work_plan["build"], work_plan, pack_dir, log, progress, (0.0, 1.0), only_files=names,
+    )
+    gc.collect()
+    progress(1.0, "Batch complete")
+    return [str(pack_dir / name) for name in ["manifest.bin", *stats["containers"]]]
+
+
+def merge_parts(build_name, expected_textures, out_dir, count, progress):
+    """Consumes temporary worker packs without recompressing LZ4 blocks, preserving sorted manifest order."""
+    import subst
+
+    t0 = time.time()
+    out = Path(out_dir)
+    pack_dir = out / "data" / subst.DEFAULT_FOLDER
+    writer = subst.Writer(build_name, lz4=True)
+    expected = {(t["file"], t["path_id"]) for t in expected_textures}
+    by_format = collections.Counter()
+    try:
+        for i in range(count):
+            folder = out / f"part-{i}"
+            if not folder.exists():
+                continue
+            manifest = subst.read_manifest((folder / "manifest.bin").read_bytes())
+            if manifest.build != writer.build or [name for name, _ in manifest.containers] != [subst.CONTAINER]:
+                raise Refused(f"unexpected texture pack from worker {i + 1}")
+            with (folder / subst.CONTAINER).open("rb") as f:
+                for r in manifest.textures:
+                    key = (r.file, r.path_id)
+                    if key not in expected:
+                        raise Refused(f"unexpected or duplicate texture {r.file} {r.path_id}")
+                    expected.remove(key)
+                    f.seek(r.offset)
+                    block = f.read(r.stored_size)
+                    if len(block) != r.stored_size or hashlib.sha256(block).digest() != r.sha256:
+                        raise Refused(f"damaged texture {r.file} {r.path_id} from worker {i + 1}")
+                    writer.add_stored(
+                        r.file, r.path_id, r.asset, r.fmt, r.width, r.height, r.mips,
+                        block, r.codec, layout=r.layout, approved_readable=r.asset.readable,
+                    )
+                    by_format[subst.FORMAT_NAMES[r.fmt]] += r.texel_bytes
+            (folder / subst.CONTAINER).unlink()
+            (folder / "manifest.bin").unlink()
+            folder.rmdir()
+            progress(0.02 + 0.04 * (i + 1) / max(1, count), "Joining texture packs")
+        if expected:
+            raise Refused(f"{len(expected)} missing textures from workers")
+    finally:
+        for i in range(count):
+            folder = out / f"part-{i}"
+            if folder.exists():
+                shutil.rmtree(folder, ignore_errors=True)
+    writer.items.sort(key=lambda it: (it[0], it[1]))
+    manifest_path = writer.write(pack_dir)
+    m, digests = subst.verify_pack(manifest_path)
+    return m, digests[manifest_path.name], {
+        "textures": len(m.textures),
+        "containers": [cname for cname, _ in m.containers],
+        "seconds": round(time.time() - t0, 1),
+        "texel_bytes": dict(by_format),
+        "stored": sum(s for _, s in m.containers),
+    }
+
+
+def check_inputs(game_dir, base_dir, build_name, log, progress, metadata=None):
+    """Scans SH_Data inventory once (shared by texture pack + stream compaction) and validates referenced streams."""
+    import subst
+
+    t_start = time.time()
+    game = Path(game_dir)
+    steam_data = game / DATA_DIR
+    base = Path(base_dir)
+    if not (steam_data / "globalgamemanagers").is_file():
+        raise Refused(f"{DATA_DIR}/globalgamemanagers is missing")
+    if not build_name:
+        gp = json.loads((base / "game-pack.json").read_text(encoding="utf-8"))
+        build_name = gp["game"]["builds"][-1]["name"]
+
+    progress(0.01, "Scanning SH_Data texture & stream inventory")
+    t0 = time.time()
+    inv = subst.inventory(steam_data)
+    top_sizes = {p.name.lower(): p.stat().st_size for p in steam_data.iterdir() if p.is_file()}
+    missing_streams = set()
+    max_stream_end: dict[str, int] = {}
+    for s in inv.get("streams", ()):
+        key = subst.stream_key(s["path"])
+        if key not in top_sizes:
+            missing_streams.add(key)
+            continue
+        off = int(s["offset"])
+        sz = int(s["size"])
+        if off < 0 or sz < 0:
+            raise Refused(f"Corrupt stream reference for {key} (offset={off}, size={sz})")
+        end_pos = off + sz
+        if end_pos > max_stream_end.get(key, 0):
+            max_stream_end[key] = end_pos
+    if missing_streams:
+        missing_list = sorted(missing_streams)
+        raise Refused(
+            f"Incomplete SUPERHOT install: missing referenced stream file(s): {', '.join(missing_list[:5])}"
+        )
+    truncated_streams = [
+        f"{key} ({top_sizes[key]} < {req_end} bytes)"
+        for key, req_end in sorted(max_stream_end.items())
+        if top_sizes[key] < req_end
+    ]
+    if truncated_streams:
+        raise Refused(
+            f"Incomplete SUPERHOT install: truncated stream file(s): {', '.join(truncated_streams[:5])}"
+        )
+    log(f"inventory: {len(inv.get('textures', ()))} textures scanned ({time.time() - t0:.1f} s)")
+
+    if metadata is None:
+        metadata = scan_aot_hints(game_dir)
+
+    eligible_textures = [t for t in inv.get("textures", ()) if _eligible_texture_entry(t)]
+    compact_textures = [
+        {
+            "file": t["file"],
+            "path_id": t["path_id"],
+            "info": {
+                "readable": False,
+                "width": int(t["info"]["width"]),
+                "height": int(t["info"]["height"]),
+                "data_size": int(t["info"].get("data_size", 0)),
+            },
+        }
+        for t in eligible_textures
+    ]
+    plan_json = json.dumps({"build": build_name, "textures": compact_textures}, separators=(",", ":"))
+    return {
+        "t_start": t_start,
+        "game": game,
+        "steam_data": steam_data,
+        "base": base,
+        "build_name": build_name,
+        "inv": inv,
+        "eligible_textures": eligible_textures,
+        "worker_plan_json": plan_json,
+        "metadata": metadata,
+    }
+
+
+def worker_plan_json(inputs):
+    return inputs["worker_plan_json"]
+
+
+def prepare_coordinator_work(inputs, out_dir, log, run_cg_jobs=True):
+    """Runs independent cg-jobs.bin, LiveArea art, and trophy generation on the coordinator while helpers pack textures."""
+    out = Path(out_dir)
+    if run_cg_jobs:
+        inputs["cg_jobs"] = make_cg_jobs(inputs["steam_data"], inputs["base"], out, log=log)
+    inputs["art"] = (
+        make_livearea(inputs["base"], out, log),
+        make_trophies(inputs["base"], out, log),
+    )
+
+
+def finish_build(
+    inputs,
     out_dir,
     log=print,
     progress=lambda f, t: None,
+    parts=0,
     only_textures=None,
     qem_runner=None,
-    build_name=None,
     run_mesh_decimation=True,
     run_static_batch=True,
     run_cg_jobs=True,
 ):
-    """Builds all VPK data, cg-jobs.bin, LiveArea art, and trophy entries client-side from SH_Data.
-
-    Returns {"entries": [...], "summary": {...}}.
-    """
+    """Finalizes VPK data preparation using worker texture packs when `parts > 0`, or serial execution otherwise."""
     import asset_patches
     import compact_vita_streams
     import consolidate_vita_static_batches
@@ -459,40 +640,28 @@ def build(
     import stream_audio
     import subst
 
-    t_start = time.time()
-    game = Path(game_dir)
-    steam_data = game / DATA_DIR
-    base = Path(base_dir)
+    t_start = inputs["t_start"]
+    game = inputs["game"]
+    steam_data = inputs["steam_data"]
+    base = inputs["base"]
+    build_name = inputs["build_name"]
+    inv = inputs["inv"]
     out = Path(out_dir)
     out_data = out / "data"
-    if not build_name:
-        gp = json.loads((base / "game-pack.json").read_text(encoding="utf-8"))
-        build_name = gp["game"]["builds"][-1]["name"]
 
     vpk = []
     summary = {"build": build_name}
 
-    # 1. Scan SH_Data inventory once (shared by texture pack + stream compaction) and verify referenced streams.
-    progress(0.01, "Scanning SH_Data texture & stream inventory")
-    t0 = time.time()
-    inv = subst.inventory(steam_data)
-    top_by_lower = {p.name.lower(): p for p in steam_data.iterdir() if p.is_file()}
-    missing_streams = sorted({
-        subst.stream_key(s["path"])
-        for s in inv.get("streams", ())
-        if subst.stream_key(s["path"]) not in top_by_lower
-    })
-    if missing_streams:
-        raise Refused(
-            f"Incomplete SUPERHOT install: missing referenced stream file(s): {', '.join(missing_streams[:5])}"
-        )
-    log(f"inventory: {len(inv.get('textures', ()))} textures scanned ({time.time() - t0:.1f} s)")
-
-    # 2. Build Vita texture substitution pack (DXT/A8/RGBA8, 512px lightmaps, 1024px cap).
+    # 2. Build or merge Vita texture substitution pack (DXT/A8/RGBA8, 512px lightmaps, 1024px cap).
     pack_dir = out_data / subst.DEFAULT_FOLDER
-    manifest, manifest_sha, tex_stats = build_texture_pack(
-        steam_data, build_name, inv, pack_dir, log, progress, (0.04, 0.56), only_files=only_textures,
-    )
+    if parts:
+        manifest, manifest_sha, tex_stats = merge_parts(
+            build_name, inputs["eligible_textures"], out, parts, progress,
+        )
+    else:
+        manifest, manifest_sha, tex_stats = build_texture_pack(
+            steam_data, build_name, inv, pack_dir, log, progress, (0.04, 0.56), only_files=only_textures,
+        )
     summary["texture_pack"] = tex_stats | {"manifest_sha256": manifest_sha}
     log(
         f"texture pack: {tex_stats['textures']} textures, {tex_stats['stored'] / 2**20:.1f} MiB stored, "
@@ -507,11 +676,16 @@ def build(
     vpk.append([f"data/{REQUIRED_PACK_MARKER}", "out", str(req_path)])
 
     # 3. Plan Cubemap .resS compaction + resources.resource video-tail trimming.
-    progress(0.57, "Compacting cubemap streams")
+    p_base = 0.08 if parts else 0.57
+    p_scale = (1.0 - p_base) / 0.43 if parts else 1.0
+    p_at = lambda f: p_base + (f - 0.57) * p_scale  # noqa: E731
+
+    progress(p_at(0.57), "Compacting cubemap streams")
     t0 = time.time()
     skippable = subst.skippable_streams(manifest, inv)
     skip_lower = {s.lower() for s in skippable}
     cplan, tplan = compact_vita_streams.plan_compaction(manifest, inv, steam_data, skippable)
+    inputs["inv"] = None
     del inv
     gc.collect()
 
@@ -523,7 +697,7 @@ def build(
         dst = out_data / sname
         _write_compacted_stream(src, dst, item["ranges"])
         vpk.append([f"data/{sname}", "out", str(dst)])
-        progress(0.57 + 0.04 * (idx + 1) / max(1, len(cplan)), f"Compacting streams: {idx + 1} of {len(cplan)}")
+        progress(p_at(0.57 + 0.04 * (idx + 1) / max(1, len(cplan))), f"Compacting streams: {idx + 1} of {len(cplan)}")
 
     trimmed_by_lower = {}
     for item in tplan:
@@ -559,13 +733,13 @@ def build(
 
     # 4c. QEM static mesh decimation via qem_decimate.wasm (or native helper in desktop tests).
     if run_mesh_decimation:
-        progress(0.62, "Decimating static meshes (QEM)")
+        progress(p_at(0.62), "Decimating static meshes (QEM)")
         t0 = time.time()
         dec_edits, dec_stats = decimate_vita_meshes.plan_decimation_sparse(
             steam_data,
             qem_runner=qem_runner,
             on_file=lambda idx_f, total_f, fn: progress(
-                0.62 + 0.16 * idx_f / max(1, total_f),
+                p_at(0.62 + 0.16 * idx_f / max(1, total_f)),
                 f"Decimating meshes ({idx_f + 1}/{total_f}): {fn}",
             ),
         )
@@ -579,7 +753,7 @@ def build(
         gc.collect()
 
     # 4d. Static-batch consolidation on level* files (each <= 9 MiB) + emit RSHP patch files.
-    progress(0.79, "Consolidating level static batches")
+    progress(p_at(0.79), "Consolidating level static batches")
     t0 = time.time()
     patch_dir = out / "patches"
     patch_dir.mkdir(parents=True, exist_ok=True)
@@ -604,7 +778,7 @@ def build(
                 con_levels += 1
                 con_draws_saved += int(lsum["draws_saved"])
             progress(
-                0.79 + 0.08 * (idx_l + 1) / max(1, len(level_files)),
+                p_at(0.79 + 0.08 * (idx_l + 1) / max(1, len(level_files))),
                 f"Consolidating static batches ({idx_l + 1}/{len(level_files)})",
             )
         summary["consolidation"] = {"levels": con_levels, "draws_saved": con_draws_saved}
@@ -644,19 +818,27 @@ def build(
     summary["untouched_files"] = untouched
 
     # 6. First-launch shader jobs (cg-jobs.bin) generated client-side.
+    # Serial fallback clears /out, including any speculative coordinator outputs.
     if run_cg_jobs:
-        progress(0.88, "Preparing shader compilation jobs (cg-jobs.bin)")
-        cg_entries, cg_stats = make_cg_jobs(steam_data, base, out, log=log)
+        progress(p_at(0.88), "Preparing shader compilation jobs (cg-jobs.bin)")
+        if parts and "cg_jobs" in inputs and Path(inputs["cg_jobs"][0][0][2]).is_file():
+            cg_entries, cg_stats = inputs["cg_jobs"]
+        else:
+            cg_entries, cg_stats = make_cg_jobs(steam_data, base, out, log=log)
         vpk += cg_entries
         summary["cg_jobs"] = cg_stats
 
     # 7. LiveArea artwork from pinned store images.
-    progress(0.94, "LiveArea art")
-    vpk += make_livearea(base, out, log)
+    progress(p_at(0.94), "LiveArea art")
+    if parts and "art" in inputs and all(Path(e[2]).is_file() for e in (*inputs["art"][0], *inputs["art"][1])):
+        livearea_entries, trophy_entries = inputs["art"]
+    else:
+        livearea_entries = make_livearea(base, out, log)
+        trophy_entries = make_trophies(base, out, log)
+    vpk += livearea_entries
 
     # 8. Native PS Vita trophies (TROPHY.TRP).
-    progress(0.97, "PS Vita trophies")
-    trophy_entries = make_trophies(base, out, log)
+    progress(p_at(0.97), "PS Vita trophies")
     vpk += trophy_entries
     summary["trophies"] = {
         "path": trophy_entries[0][0],
@@ -670,4 +852,33 @@ def build(
     summary["seconds"] = round(time.time() - t_start, 1)
     summary["data_bytes"] = sum(os.path.getsize(v[2]) if v[1] == "out" else 0 for v in vpk)
     progress(1.0, "Ready to save the VPK")
-    return {"entries": vpk, "summary": summary}
+    return {"entries": vpk, "summary": summary, "aot_metadata": inputs["metadata"]}
+
+
+def build(
+    game_dir,
+    base_dir,
+    out_dir,
+    log=print,
+    progress=lambda f, t: None,
+    only_textures=None,
+    qem_runner=None,
+    build_name=None,
+    run_mesh_decimation=True,
+    run_static_batch=True,
+    run_cg_jobs=True,
+):
+    """Serial end-to-end data preparation entrypoint."""
+    inputs = check_inputs(game_dir, base_dir, build_name, log, progress)
+    return finish_build(
+        inputs,
+        out_dir,
+        log=log,
+        progress=progress,
+        parts=0,
+        only_textures=only_textures,
+        qem_runner=qem_runner,
+        run_mesh_decimation=run_mesh_decimation,
+        run_static_batch=run_static_batch,
+        run_cg_jobs=run_cg_jobs,
+    )

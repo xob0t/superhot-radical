@@ -16,7 +16,7 @@ copied whole into browser RAM) and builds the entire PS Vita VPK locally:
 |---|---|---|
 | PS Vita executable (`eboot.bin`) | Player's `SH_Data/Managed/*.dll` + open-source `recovered/compat/*.cs` + `recovered/passes/*.cs` | `ShAotWasm` (`.NET 11` Browser WASM) runs SUPERHOT's Cecil passes, compiles `SHCompat.dll` with Roslyn, and transpiles to C++17 via `RadicalDn2Cpp`; `llvm.wasm` compiles all TUs in parallel Web Workers and links via `ld.lld --target2=rel` against Radical's open-source `sdk-3d.tar.gz` (PhysX 5 + Detour NavMesh), then `vita-elf-create.wasm` → `relpack.js` → `fself.js` emits `eboot.bin` (~19.7 MiB) |
 | First-launch shader jobs (`cg-jobs.bin`) | Player's `SH_Data` + open-source `base/builtin-cg.json` + `base/cg/` | Generated client-side by Radical's `tools/web-builder/cg_jobs.py` (1,907 jobs) |
-| Texture substitution pack | `SH_Data` serialized files + `.resS` ranges read on demand from `WORKERFS` | Built client-side by `tools/build_vita_textures.py` + pure-NumPy `tools/texture_codecs.py` + Pillow (`512px` lightmaps, `1024px` cap, straight-alpha DXT5nm normal maps) |
+| Texture substitution pack | `SH_Data` serialized files + `.resS` ranges read on demand from `WORKERFS` | Built client-side by `tools/build_vita_textures.py` + `tools/texture_codecs.py` + V8-JIT `web/dxt.js` + Pillow across up to `min(4, floor(hardwareConcurrency / 2), floor(deviceMemory / 2))` parallel Pyodide Web Workers with automatic 1-worker fallback (`512px` lightmaps, `1024px` cap, straight-alpha DXT5nm normal maps) |
 | Cubemap `.resS` compaction & video trim | Player's 35 Cubemap-bearing `.resS` files + `resources.resource` | Planned and sliced directly from `WORKERFS` (`compact_vita_streams.py`), omitting 4 texture-only `.resS` files and trimming 10 unplayable tail VideoClips via zero-copy `File.slice()` |
 | In-place patched `.assets` / `level*` | Player's 70 `.assets` / `level*` files (`580 MiB`, including `334 MiB` `resources.assets`) | Computed client-side as sparse `RSHP` v1 byte patches (`stream_audio.py`, `compact_vita_streams.py`, `decimate_vita_meshes.py` via `qem_decimate.wasm`, `consolidate_vita_static_batches.py`) in O(edits) RAM and streamed into the VPK via zero-copy composite `Blob`s (`web/vpk.js`) |
 | LiveArea artwork | Site-hosted `base/store/` copies of Steam store art pinned by `recovered/livearea.json` | Composed and validated in-browser by `tools/superhot_livearea.py` + Radical's `livearea.py` |
@@ -38,11 +38,20 @@ The Pages workflow (`.github/workflows/web-builder.yml`) builds and deploys **[h
 4. Runs `scripts/vita/stage_web.py --assemble-site`, `--stage-open-base`, and `--verify-base`.
 5. Uploads and deploys `site/` to GitHub Pages.
 
+### Timing and resource use
+
+The build log uses local clock time on every line. It reports the elapsed time from selecting the game folder to readiness and a separate duration for writing the VPK. Time spent in the save picker is excluded. The builder reuses verified Cg shader sources from install verification when saving and checks the remaining archive inputs before packing starts.
+
+The site compiles the open-source `.NET` translator (`ShAotWasm`) to WebAssembly during publication, retaining IL for reflection-driven repair passes. The player's assemblies are processed locally. On desktops reporting at least 8 GiB of memory and eight logical CPUs, the builder loads the translator and reads the managed DLLs while scanning Unity engine classes, then runs managed translation alongside Pyodide data preparation. Smaller or unknown devices run data preparation and translation consecutively. Both Pyodide and `.NET` workers exit and release their heaps before Clang starts. Large desktops use up to eight Clang workers (one per two reported logical CPUs), while smaller devices keep the 6-worker/memory cap.
+
+Within Pyodide data preparation, each worker buffers small `WORKERFS` reads in a bounded per-file window (`bufferWorkerReads`) to avoid redundant synchronous file reads during Unity asset scans. Helper workers boot while the coordinator scans the texture inventory, and pack disjoint LPT-scheduled texture slices using V8-JIT `web/dxt.js` while the coordinator builds `cg-jobs.bin`, LiveArea artwork, and trophies. A single-worker fallback runs these steps in sequence without repeating the inventory scan, while validation refusals fail immediately without retrying. DLL reads are limited to eight at a time and retain sorted assembly order. The translator unlinks each generated file from its virtual filesystem as it transfers the output. Clang instantiates shared templates when building the precompiled header (`-fpch-instantiate-templates`), keeping the existing ARM optimization level, and logs header, parallel compilation, and link times separately.
+
 ## Tests
 
 ```powershell
 python -I -m unittest discover -s tests -p test_web_builder.py -v
 node --check web/app.js
+node --check web/dxt.js
 node --check web/worker.js
 node --check web/aot_sh_worker.js
 node --check web/pyrun.js

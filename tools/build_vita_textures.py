@@ -35,6 +35,14 @@ REPO = HERE.parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
+# The browser worker supplies a zero-copy V8-JIT block encoder (web/dxt.js).
+superhot_dxt = None
+if sys.platform == "emscripten":
+    try:
+        import superhot_dxt
+    except ImportError:
+        pass
+
 VITA_MAX_TEXTURE = 1024
 VITA_MAX_LIGHTMAP = 512
 VITA_MAX_ALPHA8 = 1024
@@ -128,6 +136,21 @@ def _downsample_straight(rgba):
     return np.clip(a + 0.5, 0, 255).astype(np.uint8)
 
 
+def _encode_level(subst_mod, rgba, fmt):
+    """Encodes one mip level, using V8-JIT `superhot_dxt` for aligned DXT levels in Pyodide."""
+    if superhot_dxt is not None and fmt in (subst_mod.DXT1, subst_mod.DXT1A, subst_mod.DXT5):
+        h, w = rgba.shape[:2]
+        if w >= 4 and h >= 4 and not (w & 3 or h & 3):
+            import numpy as np
+
+            fmt_name = subst_mod.FORMAT_NAMES[fmt]
+            rgba_c = np.ascontiguousarray(rgba, dtype=np.uint8)
+            out = bytearray((w // 4) * (h // 4) * (16 if fmt == subst_mod.DXT5 else 8))
+            superhot_dxt.encode(memoryview(rgba_c), w, h, fmt_name, memoryview(out))
+            return bytes(out)
+    return subst_mod.encode(rgba, fmt)
+
+
 def encode_mip_chain(subst_mod, rgba, fmt, mips, *, premultiply_alpha=True):
     """Encode `mips` levels using `subst_mod`, preserving straight alpha when `premultiply_alpha=False`.
 
@@ -135,6 +158,13 @@ def encode_mip_chain(subst_mod, rgba, fmt, mips, *, premultiply_alpha=True):
     supports it, and falls back cleanly to straight-alpha per-channel box downsampling +
     `subst_mod.encode()` on older `subst.py` checkouts.
     """
+    if superhot_dxt is not None and fmt in (subst_mod.DXT1, subst_mod.DXT1A, subst_mod.DXT5):
+        out, level = [], rgba
+        for m in range(mips):
+            if m:
+                level = subst_mod.downsample(level, premultiply_alpha=premultiply_alpha) if premultiply_alpha else _downsample_straight(level)
+            out.append(_encode_level(subst_mod, level, fmt))
+        return b"".join(out)
     if premultiply_alpha:
         return subst_mod.mip_chain(rgba, fmt, mips)
     import inspect

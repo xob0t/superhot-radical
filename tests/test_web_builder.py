@@ -363,7 +363,7 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
             stage_web.assemble_site(site, radical_root=RADICAL)
             for rel in (
                 "index.html", ".nojekyll", stage_web.SITE_MARKER,
-                "web/index.html", "web/app.js", "web/worker.js", "web/aot_sh_worker.js",
+                "web/index.html", "web/app.js", "web/dxt.js", "web/worker.js", "web/aot_sh_worker.js",
                 "web/pyrun.js", "web/vpk.js", "web/sh_aot_wasm.mjs", "web/aot-toolchain.json",
                 "web/zip_stream.js", "web/worker_helpers.js", "web/aot_tar.js", "web/aot_compile.js",
                 "web/aot_pool.js", "web/aot_worker.js", "web/wasi_vfs.js", "web/relpack.js", "web/fself.js",
@@ -411,6 +411,7 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
             if node:
                 for jf in (
                     REPO / "web" / "app.js",
+                    REPO / "web" / "dxt.js",
                     REPO / "web" / "worker.js",
                     REPO / "web" / "aot_sh_worker.js",
                     REPO / "web" / "pyrun.js",
@@ -422,9 +423,26 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
 
                 vpk_url = (site / "web" / "vpk.js").as_uri()
                 pyrun_url = (site / "web" / "pyrun.js").as_uri()
+                dxt_url = (site / "web" / "dxt.js").as_uri()
                 aot_worker_url = (site / "web" / "aot_sh_worker.js").as_uri()
                 loader_url = (site / "web" / "sh_aot_wasm.mjs").as_uri()
                 cg_text = (base / "cg" / "cg-programs.txt").read_text(encoding="utf-8")
+
+                # Prepare reference DXT1 / DXT1A / DXT5 outputs from Python for byte-exact parity against web/dxt.js.
+                import subst as rad_subst
+
+                rng = np.random.default_rng(2026)
+                dxt_rgba = rng.integers(0, 256, size=(12, 12, 4), dtype=np.uint8)
+                dxt_rgba[0:4, 0:4, :] = (214, 24, 34, 255)   # solid block
+                dxt_rgba[4:8, 0:4, 3] = 0                    # fully transparent block
+                dxt_rgba[8:12, 0:4, 3] = np.where((np.arange(16).reshape(4, 4) & 1) == 0, 255, 0)
+                want_dxt1 = texture_codecs.compress_bc1(dxt_rgba.tobytes(), 12, 12)
+                want_dxt5 = texture_codecs.compress_bc3(dxt_rgba.tobytes(), 12, 12)
+                want_dxt1a = rad_subst.bc1a_encode(
+                    dxt_rgba,
+                    lambda a: texture_codecs.compress_bc1(np.ascontiguousarray(a).tobytes(), a.shape[1], a.shape[0]),
+                )
+
                 script = f"""
 import assert from 'node:assert/strict';
 // Provide minimal Worker global so importing aot_sh_worker.js links the real ES module graph
@@ -435,27 +453,116 @@ globalThis.self = {{
   postMessage() {{}},
 }};
 import {{ readBaseManifest, parseDeclaredCgPrograms, writeVpk }} from {json.dumps(vpk_url)};
-import {{ runBuild }} from {json.dumps(pyrun_url)};
+import * as pyrun from {json.dumps(pyrun_url)};
+import {{ encodeBlocks }} from {json.dumps(dxt_url)};
 import {{ loadShAotWasm }} from {json.dumps(loader_url)};
 await import({json.dumps(aot_worker_url)});
 
-// Verify runBuild passes undefined (not null, which Pyodide 314 turns into JsNull) for only_textures.
-let seenOnlyArg = 'UNSET';
+// Verify web/dxt.js matches texture_codecs.py and subst.bc1a_encode byte-for-byte.
+const dxtIn = new Uint8Array(Buffer.from({json.dumps(dxt_rgba.tobytes().hex())}, 'hex'));
+for (const [fmt, wantHex, outLen] of [
+  ['DXT1', {json.dumps(want_dxt1.hex())}, 72],
+  ['DXT1A', {json.dumps(want_dxt1a.hex())}, 72],
+  ['DXT5', {json.dumps(want_dxt5.hex())}, 144],
+]) {{
+  const out = new Uint8Array(outLen);
+  encodeBlocks(dxtIn, 12, 12, fmt, out);
+  assert.equal(Buffer.from(out).toString('hex'), wantHex, `dxt.js mismatch for ${{fmt}}`);
+}}
+
+// Verify that short WORKERFS reads share a window without mixing different File objects.
+let reads = 0;
+const fs = {{ stream_ops: {{ read(stream, dest, offset, length, pos) {{
+  reads++;
+  const data = stream.node.contents.data.subarray(pos, pos + length);
+  dest.set(data, offset);
+  return data.length;
+}} }} }};
+pyrun.bufferWorkerReads(fs, 8, 2);
+const stream = (baseVal) => ({{ node: {{ contents: {{ size: 12, data: Uint8Array.from({{ length: 12 }}, (_, i) => i + baseVal) }} }} }});
+const first = stream(0), second = stream(30), third = stream(60);
+const dest = new Uint8Array(20);
+const readWin = (s, pos, size) => {{
+  dest.fill(255);
+  const n = fs.stream_ops.read(s, dest, 2, size, pos);
+  assert.equal(n, Math.min(size, Math.max(0, 12 - pos)));
+  assert.deepEqual(dest.slice(2, 2 + n), s.node.contents.data.slice(pos, pos + n));
+  assert.equal(dest[1], 255);
+  assert.equal(dest[n + 2], 255);
+}};
+readWin(first, 0, 2);
+readWin(first, 3, 4);
+readWin(first, 12, 3);
+readWin(first, 1, 0);
+assert.equal(reads, 1);
+readWin(second, 0, 4);
+readWin(third, 0, 4);
+readWin(first, 0, 4);
+assert.equal(reads, 4);
+readWin(first, 7, 3);
+readWin(first, 11, 4);
+readWin(first, 1, 11);
+readWin(first, 0, 1);
+
+// Verify runBuild passes undefined (not null) for onlyTextures and shares checkInputs on serial fallback.
+let seenOnlyArg = 'UNSET', inventoryCalls = 0;
 const fakePy = {{
   globals: {{
     get(name) {{
       assert.equal(name, 'builder');
       return {{
-        build(_gameDir, _baseDir, _outDir, _log, _progress, onlyArg, _qemRunner) {{
-          seenOnlyArg = onlyArg;
-          return {{ toJs: () => ({{ entries: [], summary: {{}} }}) }};
+        check_inputs(_gameDir, _baseDir, _buildName, _log, _progress, roots) {{
+          assert.equal(roots, 42);
+          inventoryCalls++;
+          return {{ destroy() {{}} }};
         }},
+        finish_build(_inputs, _outDir, _log, _progress, _parts, onlyArg, _qemRunner) {{
+          seenOnlyArg = onlyArg;
+          return {{ toJs: () => ({{ entries: [], summary: {{}} }}), destroy() {{}} }};
+        }},
+        destroy() {{}},
       }};
     }},
   }},
 }};
-runBuild(fakePy, {{ gameDir: '/game', log: () => {{}}, progress: () => {{}}, qemRunner: () => new Uint8Array(0) }});
+await pyrun.runBuild(fakePy, {{ metadata: 42, gameDir: '/game', buildName: 'b', log: () => {{}}, progress: () => {{}}, qemRunner: () => new Uint8Array(0) }});
 assert.equal(seenOnlyArg, undefined);
+assert.equal(inventoryCalls, 1);
+await pyrun.runBuild(fakePy, {{
+  metadata: 42, gameDir: '/game', buildName: 'b', log: () => {{}}, progress: () => {{}},
+  prepare(checkInputs) {{
+    assert.equal(inventoryCalls, 1);
+    assert.equal(checkInputs(), checkInputs());
+    return 0;
+  }},
+}});
+assert.equal(inventoryCalls, 2);
+// Coordinator validation refusals wrap in BuildFailure and abort without retrying.
+let failCalls = 0;
+const refusingPy = {{
+  globals: {{
+    get() {{
+      return {{
+        check_inputs() {{ failCalls++; throw new Error('missing stream file'); }},
+        destroy() {{}},
+      }};
+    }},
+  }},
+}};
+await assert.rejects(
+  () => pyrun.runBuild(refusingPy, {{
+    gameDir: '/game', buildName: 'b', log: () => {{}}, progress: () => {{}},
+    prepare(checkInputs) {{
+      try {{ checkInputs(); }} catch (err) {{
+        assert.ok(err instanceof pyrun.BuildFailure);
+        throw err;
+      }}
+      return 0;
+    }},
+  }}),
+  /missing stream file/,
+);
+assert.equal(failCalls, 1);
 
 const ok = readBaseManifest({json.dumps(manifest)});
 assert.equal(ok.titleId, 'SPHT00001');
@@ -638,21 +745,19 @@ console.log('SH_JS_OK');
             la_path.write_bytes(orig_la)
             smuggled.unlink()
 
-            # Verify app.js checks buildSeq immediately after awaiting entry.file.arrayBuffer()
-            # and before terminating workers on stale catch/finally paths.
-            app_js = (REPO / "web" / "app.js").read_text(encoding="utf-8")
-            self.assertIn("const buf = await entry.file.arrayBuffer();\n      if (seq !== buildSeq) return;", app_js)
-            self.assertIn("if (seq === buildSeq) terminateAotWorker();", app_js)
-            self.assertIn("} catch (e) {\n    if (seq !== buildSeq) return;\n    terminateAotWorker();", app_js)
-
             # Behavioral Node regression: cancelled build's rejected deferred arrayBuffer()
             # must NOT terminate an active retry's AOT worker.
             node = shutil.which("node")
             if node:
-                app_path = REPO / "web" / "app.js"
                 site_dir = root / "cancel-site"
                 stage_web.assemble_site(site_dir, radical_root=RADICAL)
                 app_url = (site_dir / "web" / "app.js").as_uri()
+                manifest_json = json.loads(orig)
+                manifest_json["files"] = [
+                    e for e in manifest_json["files"]
+                    if not (e["path"].startswith("cg/") or e["path"].startswith("typetrees/"))
+                    or e["path"] in ("cg/cg-programs.txt", "typetrees/2020.3.24f1.bin", "typetrees/2020.3.22f1.bin")
+                ]
                 cancel_script = f"""
 import assert from 'node:assert/strict';
 const listeners = new Map();
@@ -680,7 +785,19 @@ globalThis.document = {{
   addEventListener() {{}},
 }};
 globalThis.window = {{ showSaveFilePicker: () => {{}} }};
-globalThis.fetch = async () => ({{ ok: true, json: async () => ({json.dumps(json.loads(orig))}) }});
+Object.defineProperty(globalThis, 'navigator', {{
+  value: {{ deviceMemory: 8, hardwareConcurrency: 16 }},
+  configurable: true,
+}});
+const baseDir = {json.dumps(str(base))};
+import fs from 'node:fs';
+import path from 'node:path';
+globalThis.fetch = async (url) => {{
+  const rel = String(url).replace(/^base\\//, '');
+  if (rel === 'base-manifest.json') return {{ ok: true, json: async () => ({json.dumps(json.loads(orig))}) }};
+  const data = fs.readFileSync(path.join(baseDir, rel));
+  return {{ ok: true, arrayBuffer: async () => data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) }};
+}};
 
 let aotWorkers = [];
 let activeAotBuild = null;
@@ -700,10 +817,18 @@ class MockWorker {{
   }}
   postMessage(msg) {{
     if (this.url.includes('aot_sh_worker')) {{
-      activeAotBuild = {{ worker: this, id: msg.id }};
+      if (msg.fn === 'prepareManaged') {{
+        queueMicrotask(() => this._emit('message', {{ data: {{ id: msg.id, result: undefined }} }}));
+      }} else if (msg.fn === 'buildManaged') {{
+        activeAotBuild = {{ worker: this, id: msg.id, fn: msg.fn }};
+      }} else if (msg.fn === 'buildEboot') {{
+        queueMicrotask(() => this._emit('message', {{ data: {{ id: msg.id, result: {{ ebootBytes: new ArrayBuffer(8) }} }} }}));
+      }}
     }} else if (this.url.includes('worker.js')) {{
       if (msg.fn === 'check') {{
-        queueMicrotask(() => this._emit('message', {{ data: {{ id: msg.id, result: {{ ok: true, build: 'Steam build 27089675', engineClassCount: 56 }} }} }}));
+        queueMicrotask(() => this._emit('message', {{ data: {{ id: msg.id, result: {{ ok: true, build: 'Steam build 27089675', cgEntries: [] }} }} }}));
+      }} else if (msg.fn === 'scanMetadata') {{
+        queueMicrotask(() => this._emit('message', {{ data: {{ id: msg.id, result: {{ engineClassesBytes: new ArrayBuffer(4), engineClassCount: 56 }} }} }}));
       }} else if (msg.fn === 'build') {{
         queueMicrotask(() => this._emit('message', {{ data: {{ id: msg.id, result: {{ summary: {{ texture_pack: {{ textures: 1 }}, cg_jobs: {{ jobs: 1 }} }}, outputs: [], game: [], gameSlices: [], patched: [] }} }} }}));
       }}
@@ -727,31 +852,45 @@ byId('dir-input').files = [
   {{ name: 'Assembly-CSharp.dll', webkitRelativePath: 'SUPERHOT/SH_Data/Managed/Assembly-CSharp.dll', size: 4, arrayBuffer: () => dll1Promise }},
 ];
 const p1 = onChange();
-for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 5));
+for (let i = 0; i < 30 && aotWorkers.length === 0; i++) await new Promise((r) => setTimeout(r, 5));
 // Cancel Build 1 while DLL 1 is pending.
 onCancel();
-assert.equal(aotWorkers.length, 0);
+const build1Workers = aotWorkers.length;
 
-// Build 2 (retry): starts and enters buildEboot on a new AOT worker.
+// Build 2 (retry): starts and enters buildManaged on a new AOT worker.
 byId('dir-input').files = [
   {{ name: 'SH.exe', webkitRelativePath: 'SUPERHOT/SH.exe', size: 4, arrayBuffer: async () => new ArrayBuffer(4) }},
   {{ name: 'globalgamemanagers', webkitRelativePath: 'SUPERHOT/SH_Data/globalgamemanagers', size: 4, arrayBuffer: async () => new ArrayBuffer(4) }},
   {{ name: 'Assembly-CSharp.dll', webkitRelativePath: 'SUPERHOT/SH_Data/Managed/Assembly-CSharp.dll', size: 4, arrayBuffer: async () => new ArrayBuffer(4) }},
 ];
 const p2 = onChange();
-for (let i = 0; i < 20 && !activeAotBuild; i++) await new Promise((r) => setTimeout(r, 5));
-assert.equal(aotWorkers.length, 1);
-assert.equal(aotWorkers[0].terminated, false);
+for (let i = 0; i < 40 && !activeAotBuild; i++) await new Promise((r) => setTimeout(r, 5));
+assert.ok(activeAotBuild, 'Build 2 did not reach buildManaged');
+assert.equal(activeAotBuild.worker.terminated, false);
+assert.equal(aotWorkers.length, build1Workers + 1);
 
 // Now Build 1's deferred DLL read rejects! It MUST NOT terminate Build 2's active AOT worker.
 rejectDll1(new Error('stale file read error'));
 await p1;
 await new Promise((r) => setTimeout(r, 20));
-assert.equal(aotWorkers[0].terminated, false, 'stale cancelled build terminated retry AOT worker');
+assert.equal(activeAotBuild.worker.terminated, false, 'stale cancelled build terminated retry AOT worker');
 
-// Complete Build 2 cleanly so no dangling intervals remain.
-activeAotBuild.worker._emit('message', {{ data: {{ id: activeAotBuild.id, result: {{ ebootBytes: new ArrayBuffer(8) }} }} }});
+// Complete Build 2 cleanly (buildManaged -> terminates .NET worker -> buildEboot in fresh worker).
+const b2 = new Uint8Array([1]);
+activeAotBuild.worker._emit('message', {{
+  data: {{
+    id: activeAotBuild.id,
+    result: {{
+      generatedH: b2, cppFiles: new Map([['a.cpp', new Uint8Array([2])]]),
+      headersGz: new Uint8Array([3]), sdkGz: new Uint8Array([4]),
+      llvmGz: new Uint8Array([5]), vecWasm: new Uint8Array([6]),
+      llvmUncomp: {{ size: 1, sha256: '0'.repeat(64) }},
+    }},
+  }},
+}});
 await p2;
+assert.equal(activeAotBuild.worker.terminated, true, '.NET worker was not terminated before Clang');
+assert.equal(aotWorkers.length, build1Workers + 2, 'buildEboot must run in a fresh worker');
 console.log('CANCEL_RETRY_OK');
 """
                 cscript = root / "check_cancel_retry.mjs"
@@ -768,6 +907,249 @@ console.log('CANCEL_RETRY_OK');
             with self.assertRaisesRegex(ValueError, "sha256"):
                 stage_web.validate_base_dir(base, radical_root=RADICAL)
             sfo_p.write_bytes(saved)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_managed_output_transfers_owned_buffers_and_releases_files(self):
+        loader = (REPO / "tools" / "web-aot" / "sh_aot_wasm.mjs").as_uri()
+        with tempfile.TemporaryDirectory() as td:
+            # A small .NET loader fixture with the same owned-array readFile contract as MEMFS.
+            root = Path(td)
+            (root / "dotnet.js").write_text("export const dotnet = globalThis.dotnet;", encoding="utf-8")
+            (root / "package.json").write_text('{"type":"module"}', encoding="utf-8")
+            script = r"""
+import assert from 'node:assert/strict';
+const { loadShAotWasm } = await import(process.argv[1]);
+const names = new Set(['generated.h', 'a.cpp', 'b.cpp']);
+const reads = new Map();
+let previous = null;
+const FS = {
+  mkdirTree() {}, rmdir() {},
+  readdir(path) { return path.endsWith('/out') ? [...names] : []; },
+  readFile(path) {
+    assert.ok(!names.has(previous));
+    previous = path.split('/').pop();
+    const bytes = Uint8Array.of(reads.size, 17);
+    reads.set(previous, bytes);
+    return bytes;
+  },
+  unlink(path) { assert.ok(names.delete(path.split('/').pop())); },
+};
+globalThis.dotnet = {
+  withModuleConfig() { return this; },
+  async create() {
+    return {
+      Module: { FS },
+      getAssemblyExports: async () => ({
+        ShAotExports: { RunFullShManagedPipeline: () => 0 },
+      }),
+    };
+  },
+};
+const app = await loadShAotWasm(process.argv[2]);
+const out = app.runPipeline({ managedDlls: [], bclDlls: [], compatSources: [] });
+assert.equal(names.size, 0);
+assert.equal(out.generatedH, reads.get('generated.h'));
+for (const [name, bytes] of out.cppFiles) assert.equal(bytes, reads.get(name));
+const transfer = [...reads.values()].map((bytes) => bytes.buffer);
+const moved = structuredClone(out, { transfer });
+assert.equal(moved.cppFiles.size, 2);
+assert.deepEqual([...moved.cppFiles.get('b.cpp')], [2, 17]);
+assert.ok(transfer.every((b) => b.byteLength === 0));
+"""
+            subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, loader, root.as_uri()], check=True)
+
+    @unittest.skipUnless(shutil.which("node"), "Node is required")
+    def test_packing_failure_cancels_pending_dll_read_and_respects_machine_limits(self):
+        # Exercise web/app.js with a delayed DLL read, failing data worker, low-RAM/low-core devices,
+        # and out-of-order concurrent DLL reads. Only the worker/DOM boundary is mocked.
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            stage_web.assemble_site(root / "site", radical_root=RADICAL)
+            app = root / "site" / "web" / "app.js"
+            with app.open("a", encoding="utf-8") as f:
+                f.write("""
+export { startFromEntries, ui, readManagedDlls, buildSeq };
+loadBase = async () => ({ raw: {}, titleId: 'SPHT00001', build: 'test', radicalSources: '0'.repeat(64), aotToolchain: { sdk_variant: '3d' }, vpkEntries: [] });
+callPy = async (fn) => {
+  if (fn === 'build') {
+    if (globalThis.sequential) assert.equal(globalThis.calls.length, 0);
+    throw Error('packing failed');
+  }
+  if (fn === 'scanMetadata') assert.ok(!globalThis.sequential);
+  return { ok: true, build: 'test', cgEntries: [] };
+};
+""")
+            script = r"""
+import assert from 'node:assert/strict';
+globalThis.assert = assert;
+const ids = 'favicon version heading hint status drop drop-label drag-hint save save-label cancel progress log-box log dir-input meter step counter';
+globalThis.document = {
+  body: { classList: { toggle() {} } },
+  querySelectorAll: () => ids.split(' ').map((id) => ({ id, href: '', classList: { toggle() {} }, addEventListener() {} })),
+  addEventListener() {},
+};
+globalThis.window = { showSaveFilePicker() {} };
+globalThis.fetch = async () => ({ ok: false });
+Object.defineProperty(globalThis, 'navigator', { value: { deviceMemory: 8, hardwareConcurrency: 16 }, configurable: true });
+globalThis.calls = [];
+let stopped = 0;
+globalThis.Worker = class {
+  addEventListener(name, fn) { this[name] = fn; }
+  postMessage({ id, fn }) {
+    calls.push(fn);
+    queueMicrotask(() => this.message({ data: { id } }));
+  }
+  terminate() { stopped++; }
+};
+const page = await import(process.argv[1]);
+const { startFromEntries, ui, readManagedDlls } = page;
+let finish, reads = 0;
+const delayed = new Promise((resolve) => { finish = resolve; });
+const file = { arrayBuffer() { reads++; return delayed; } };
+const dllPaths = [
+  'SH_Data/Managed/Assembly-CSharp.dll',
+  ...Array.from({ length: 9 }, (_, i) => `SH_Data/Managed/${i}.dll`),
+];
+await startFromEntries('test', ['SH.exe', 'SH_Data/globalgamemanagers', ...dllPaths]
+  .map((relPath) => ({ relPath, file })));
+assert.equal(ui.state, 'failed');
+assert.match(ui.log.at(-1), /^\[\d{2}:\d{2}:\d{2}\] Build failed: packing failed/);
+finish(new ArrayBuffer(1));
+await new Promise((resolve) => setImmediate(resolve));
+assert.equal(reads, 8); // No second batch after failure.
+assert.deepEqual(calls, ['prepareManaged']);
+assert.equal(stopped, 1);
+
+// Smaller or unknown machines must finish packing before starting .NET.
+globalThis.sequential = true;
+calls.length = 0;
+for (const [memory, cores] of [[2, 2], [4, 16], [8, 4], [undefined, 16]]) {
+  navigator.deviceMemory = memory;
+  navigator.hardwareConcurrency = cores;
+  await startFromEntries('test', ['SH.exe', 'SH_Data/globalgamemanagers', 'SH_Data/Managed/Assembly-CSharp.dll']
+    .map((relPath) => ({ relPath, file })));
+  assert.equal(ui.state, 'failed');
+  assert.match(ui.log.at(-1), /packing failed/);
+  assert.deepEqual(calls, []);
+}
+
+// Concurrent reads complete out of order. The compiler must get sorted names.
+let active = 0, peak = 0;
+const names = Array.from({ length: 19 }, (_, i) => `${String(i).padStart(2, '0')}.dll`);
+const files = new Map([...names].reverse().map((name) => [`SH_Data/Managed/${name}`, {
+  async arrayBuffer() {
+    peak = Math.max(peak, ++active);
+    await new Promise((resolve) => setTimeout(resolve, 20 - parseInt(name, 10)));
+    active--;
+    return name;
+  },
+}]));
+const dlls = await readManagedDlls(page.buildSeq, files);
+assert.ok(peak > 1 && peak <= 8);
+assert.deepEqual(dlls, names.map((n) => [n, n]));
+"""
+            subprocess.run([shutil.which("node"), "--input-type=module", "-e", script, app.as_uri()], check=True)
+
+    def test_parallel_texture_parts_merge_matches_serial_and_coordinator_refusal_contract(self):
+        from unittest.mock import patch
+        import subst
+
+        rng = np.random.default_rng(77)
+        # 4 synthetic textures across 3 files so 2 workers get disjoint slices.
+        fake_records = {}
+        inv_textures = []
+        for idx, (fname, pid, fmt_name) in enumerate([
+            ("level0", 10, "DXT1"),
+            ("level1", 20, "DXT5"),
+            ("level1", 21, "RGBA8"),
+            ("sharedassets0.assets", 30, "A8"),
+        ]):
+            rgba = rng.integers(0, 256, size=(8, 8, 4), dtype=np.uint8)
+            raw = rgba.tobytes()
+            sha = hashlib.sha256(raw).digest()
+            info_dict = {
+                "name": f"tex_{idx}",
+                "width": 8,
+                "height": 8,
+                "texture_format": 1 if fmt_name == "A8" else 4,
+                "mip_count": 1,
+                "complete_image_size": len(raw),
+                "data_kind": subst.INLINE,
+                "stream_path": None,
+                "data_offset": 0,
+                "data_size": len(raw) * (idx + 1),
+                "source_sha256": sha,
+                "readable": False,
+            }
+            fmt_id = getattr(subst, fmt_name)
+            texels = subst.encode(rgba, fmt_id)
+            fake_records[(fname, pid)] = ((fname, pid), info_dict, fmt_name, 8, 8, 1, texels, {"name": f"tex_{idx}"})
+            inv_textures.append({
+                "file": fname,
+                "path_id": pid,
+                "info": {
+                    "readable": False,
+                    "width": 8,
+                    "height": 8,
+                    "data_size": len(raw) * (idx + 1),
+                },
+            })
+
+        def fake_build_file(job):
+            _data_dir, fname, _only, path_ids, *_rest = job
+            return [fake_records[(fname, pid)] for pid in sorted(path_ids)]
+
+        work_plan = {"build": "Synthetic build 1", "textures": inv_textures}
+        plan_json = json.dumps(work_plan, separators=(",", ":"))
+        splits = builder.split_texture_work(work_plan, 2)
+        self.assertEqual(len(splits), 2)
+        self.assertEqual(set(splits[0]["files"]) & set(splits[1]["files"]), set())
+        self.assertEqual(set(splits[0]["files"]) | set(splits[1]["files"]), {"level0", "level1", "sharedassets0.assets"})
+
+        with tempfile.TemporaryDirectory() as td, patch.object(bvt, "build_file", side_effect=fake_build_file):
+            root = Path(td)
+            game = root / "game"
+            (game / "SH_Data").mkdir(parents=True)
+
+            serial_out = root / "serial"
+            m_ser, sha_ser, stats_ser = builder.build_texture_pack(
+                game / "SH_Data", work_plan["build"], work_plan, serial_out,
+                log=lambda *_: None, progress=lambda *_: None,
+            )
+
+            par_out = root / "parallel"
+            for i in range(2):
+                paths = builder.prepare_part(
+                    game, par_out, i, 2, plan_json, log=lambda *_: None, progress=lambda *_: None,
+                )
+                self.assertTrue(paths)
+            m_par, sha_par, stats_par = builder.merge_parts(
+                work_plan["build"], inv_textures, par_out, 2, progress=lambda *_: None,
+            )
+
+            self.assertEqual(sha_par, sha_ser)
+            self.assertEqual(stats_par["textures"], stats_ser["textures"])
+            self.assertEqual(
+                (par_out / "data" / subst.DEFAULT_FOLDER / "manifest.bin").read_bytes(),
+                (serial_out / "manifest.bin").read_bytes(),
+            )
+            self.assertEqual(
+                (par_out / "data" / subst.DEFAULT_FOLDER / "textures.bin").read_bytes(),
+                (serial_out / "textures.bin").read_bytes(),
+            )
+
+        # Verify worker.js propagates coordinator validation refusals without retrying,
+        # and aot_sh_worker.js enables PCH template instantiation + timing logs.
+        worker_js = (REPO / "web" / "worker.js").read_text(encoding="utf-8")
+        self.assertIn("if (error instanceof BuildFailure || error?.type === 'Refused') throw error;", worker_js)
+        self.assertIn("bufferWorkerReads(py.FS.filesystems.WORKERFS);", worker_js)
+        aot_worker_js = (REPO / "web" / "aot_sh_worker.js").read_text(encoding="utf-8")
+        self.assertIn("extraCcFlags: ['-fpch-instantiate-templates']", aot_worker_js)
+        self.assertIn("ARM timings: header", aot_worker_js)
+        csproj = (REPO / "tools" / "web-aot" / "ShAotWasm.csproj").read_text(encoding="utf-8")
+        self.assertIn("<RunAOTCompilation>true</RunAOTCompilation>", csproj)
+        self.assertIn("<WasmStripILAfterAOT>false</WasmStripILAfterAOT>", csproj)
+        self.assertIn("<TrimMode>partial</TrimMode>", csproj)
 
 
 if __name__ == "__main__":

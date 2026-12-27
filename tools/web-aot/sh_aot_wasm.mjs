@@ -173,12 +173,14 @@ export async function loadShAotWasm(frameworkBaseUrl, {
           let generatedH = null;
           const cppFiles = new Map();
           for (const name of FS.readdir(outDir)) {
-            if (name === '.' || name === '..') continue;
-            if (name === 'generated.h') {
-              generatedH = new Uint8Array(FS.readFile(`${outDir}/${name}`));
-            } else if (name.endsWith('.cpp')) {
-              cppFiles.set(name, new Uint8Array(FS.readFile(`${outDir}/${name}`)));
-            }
+            if (name !== 'generated.h' && !name.endsWith('.cpp')) continue;
+            // Emscripten readFile allocates an independent Uint8Array. Release
+            // each MEMFS original now instead of retaining two whole trees.
+            const path = `${outDir}/${name}`;
+            const bytes = FS.readFile(path);
+            FS.unlink(path);
+            if (name === 'generated.h') generatedH = bytes;
+            else cppFiles.set(name, bytes);
           }
           if (!generatedH || cppFiles.size === 0) {
             throw new Error('SUPERHOT managed AOT pipeline produced no generated C++ sources');
