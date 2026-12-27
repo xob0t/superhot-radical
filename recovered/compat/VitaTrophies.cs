@@ -108,7 +108,7 @@ namespace SHCompat
             return Unlock(trophyId);
         }
 
-        // Hooked into SteamSystemAchievements.OnAchievementStateChanged for every live unlock.
+        // Hooked into SteamSystemAchievements / GOGSystemAchievements.OnAchievementStateChanged for every live unlock.
         public static void OnStateChanged(AchievementState state, AchievementStateChangeType changeType)
         {
             try
@@ -123,7 +123,7 @@ namespace SHCompat
             }
         }
 
-        // Hooked into SteamSystemAchievements.SyncWithLocalState for save-load catch-up and
+        // Hooked into SteamSystemAchievements / GOGSystemAchievements.SyncWithLocalState for save-load catch-up and
         // legacy save migration. Radical's native SceNpTrophy worker deduplicates against
         // sceNpTrophyGetTrophyUnlockState, so already-unlocked Vita trophies do not re-toast.
         public static void SyncState(AchievementState localState)

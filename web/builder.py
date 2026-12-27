@@ -1,6 +1,6 @@
 # Layout after xob0t/mrb-radical's web/builder.py and xob0t/rubinite-radical's web/builder.py (MIT, (c) 2026 xob0t).
 """Builds SUPERHOT's PS Vita data, texture pack, cg-jobs.bin, LiveArea art, and 25-trophy TRP
-100% client-side in the browser from the player's own Steam copy of the game (zero encryption,
+100% client-side in the browser from the player's own Steam or GOG copy of the game (zero encryption,
 zero hosted plan.json / asset-patches.bin / cg-jobs.bin / eboot.bin).
 
 web/worker.js runs this under Pyodide next to:
@@ -220,8 +220,11 @@ def inspect(game_dir, game_pack_path, site_build=None):
             return {"ok": False, "error": f"This site's files don't agree ({site_build} isn't in game-pack.json). Reload the page."}
         candidates = [build]
     else:
-        wanted = list(site_build)
-        if not wanted or not all(isinstance(n, str) and n for n in wanted):
+        try:
+            wanted = list(site_build)
+        except TypeError:
+            return {"ok": False, "error": "This site's manifest has an invalid builds list. Reload the page."}
+        if not wanted or not all(isinstance(n, str) and n for n in wanted) or len(set(wanted)) != len(wanted):
             return {"ok": False, "error": "This site's manifest has an invalid builds list. Reload the page."}
         missing = [n for n in wanted if n not in by_name]
         if missing:

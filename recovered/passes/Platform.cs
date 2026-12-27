@@ -131,6 +131,8 @@ static class Platform
     static bool ReferencesType(TypeReference type, HashSet<TypeDefinition> targets, int depth = 0)
     {
         if (type == null || depth > 32) return false;
+        if (type.DeclaringType != null && ReferencesType(type.DeclaringType, targets, depth + 1))
+            return true;
         var git = type as GenericInstanceType;
         if (git != null && git.GenericArguments.Any(a => ReferencesType(a, targets, depth + 1)))
             return true;
@@ -154,41 +156,190 @@ static class Platform
         return def != null && targets.Contains(def);
     }
 
+    static bool ReferencesMethodSignature(MethodReference mr, HashSet<TypeDefinition> targets)
+    {
+        if (mr == null) return false;
+        if (ReferencesType(mr.DeclaringType, targets) || ReferencesType(mr.ReturnType, targets))
+            return true;
+        if (mr.HasParameters && mr.Parameters.Any(p => ReferencesType(p.ParameterType, targets)))
+            return true;
+        var gim = mr as GenericInstanceMethod;
+        if (gim != null && gim.GenericArguments.Any(a => ReferencesType(a, targets)))
+            return true;
+        return false;
+    }
+
+    static bool ReferencesAttrArg(CustomAttributeArgument arg, HashSet<TypeDefinition> targets)
+    {
+        if (ReferencesType(arg.Type, targets)) return true;
+        var tr = arg.Value as TypeReference;
+        if (tr != null && ReferencesType(tr, targets)) return true;
+        var arr = arg.Value as CustomAttributeArgument[];
+        if (arr != null && arr.Any(a => ReferencesAttrArg(a, targets))) return true;
+        return false;
+    }
+
+    static bool ReferencesCustomAttributes(ICustomAttributeProvider provider, HashSet<TypeDefinition> targets)
+    {
+        if (provider == null || !provider.HasCustomAttributes) return false;
+        foreach (CustomAttribute ca in provider.CustomAttributes)
+        {
+            if (ReferencesType(ca.AttributeType, targets) || ReferencesMethodSignature(ca.Constructor, targets))
+                return true;
+            if (ca.HasConstructorArguments && ca.ConstructorArguments.Any(a => ReferencesAttrArg(a, targets)))
+                return true;
+            if (ca.HasFields && ca.Fields.Any(f => ReferencesAttrArg(f.Argument, targets)))
+                return true;
+            if (ca.HasProperties && ca.Properties.Any(p => ReferencesAttrArg(p.Argument, targets)))
+                return true;
+        }
+        return false;
+    }
+
+    static TypeReference ConstraintTypeOf(object constraint)
+    {
+        var tr = constraint as TypeReference;
+        if (tr != null) return tr;
+        if (constraint == null) return null;
+        var prop = constraint.GetType().GetProperty("ConstraintType");
+        return prop != null ? prop.GetValue(constraint, null) as TypeReference : null;
+    }
+
+    static bool ReferencesGenericConstraints(IGenericParameterProvider provider, HashSet<TypeDefinition> targets)
+    {
+        if (provider == null || !provider.HasGenericParameters) return false;
+        foreach (GenericParameter gp in provider.GenericParameters)
+        {
+            if (ReferencesCustomAttributes(gp, targets)) return true;
+            if (gp.HasConstraints)
+            {
+                foreach (object c in gp.Constraints)
+                {
+                    if (ReferencesType(ConstraintTypeOf(c), targets)) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static int LocalIndexOf(Instruction ins)
+    {
+        var vd = ins.Operand as VariableDefinition;
+        if (vd != null) return vd.Index;
+        switch (ins.OpCode.Code)
+        {
+            case Code.Ldloc_0: case Code.Stloc_0: return 0;
+            case Code.Ldloc_1: case Code.Stloc_1: return 1;
+            case Code.Ldloc_2: case Code.Stloc_2: return 2;
+            case Code.Ldloc_3: case Code.Stloc_3: return 3;
+            default: return -1;
+        }
+    }
+
     static int PruneDerivedTypes(ModuleDefinition module, string assembly, List<string> log, List<string> errors)
     {
+        TypeDefinition[] allTypes = AssemblyRefs.AllTypes(module.Types).ToArray();
         var derived = new HashSet<TypeDefinition>(
-            AssemblyRefs.AllTypes(module.Types)
-                .Where(t => t.BaseType != null && AssemblyRefs.Names(t.BaseType, assembly)));
+            allTypes.Where(t => t.BaseType != null && AssemblyRefs.Names(t.BaseType, assembly)));
         if (derived.Count == 0) return 0;
 
+        // Close transitively over indirect subclasses and all nested types of derived types.
+        bool grew = true;
+        while (grew)
+        {
+            grew = false;
+            foreach (TypeDefinition t in allTypes)
+            {
+                if (derived.Contains(t)) continue;
+                bool isNestedOfDerived = t.DeclaringType != null && derived.Contains(t.DeclaringType);
+                bool isSubOfDerived = t.BaseType != null && ReferencesType(t.BaseType, derived);
+                if (isNestedOfDerived || isSubOfDerived)
+                {
+                    derived.Add(t);
+                    grew = true;
+                }
+            }
+        }
+
         var usedFields = new HashSet<FieldDefinition>();
-        foreach (TypeDefinition t in AssemblyRefs.AllTypes(module.Types))
+        foreach (TypeDefinition t in allTypes)
         {
             if (derived.Contains(t)) continue;
-            foreach (MethodDefinition m in t.Methods.Where(m => m.HasBody))
+            if (t.BaseType != null && ReferencesType(t.BaseType, derived))
+                errors.Add(Tag + " prune derived: " + t.FullName + " inherits from pruned type " + t.BaseType.FullName);
+            if (t.HasInterfaces && t.Interfaces.Any(i => ReferencesType(i.InterfaceType, derived)))
+                errors.Add(Tag + " prune derived: " + t.FullName + " implements pruned interface");
+            if (ReferencesGenericConstraints(t, derived) || ReferencesCustomAttributes(t, derived))
+                errors.Add(Tag + " prune derived: " + t.FullName + " metadata references pruned type");
+            foreach (PropertyDefinition p in t.Properties)
             {
+                if (ReferencesType(p.PropertyType, derived) || ReferencesCustomAttributes(p, derived))
+                    errors.Add(Tag + " prune derived: property " + t.FullName + "::" + p.Name + " references pruned type");
+            }
+            foreach (EventDefinition e in t.Events)
+            {
+                if (ReferencesType(e.EventType, derived) || ReferencesCustomAttributes(e, derived))
+                    errors.Add(Tag + " prune derived: event " + t.FullName + "::" + e.Name + " references pruned type");
+            }
+            foreach (FieldDefinition f in t.Fields)
+            {
+                if (ReferencesCustomAttributes(f, derived))
+                    errors.Add(Tag + " prune derived: field " + t.FullName + "::" + f.Name + " attribute references pruned type");
+            }
+            foreach (MethodDefinition m in t.Methods)
+            {
+                if (ReferencesType(m.ReturnType, derived) ||
+                    (m.HasParameters && m.Parameters.Any(p =>
+                        ReferencesType(p.ParameterType, derived) || ReferencesCustomAttributes(p, derived))) ||
+                    ReferencesGenericConstraints(m, derived) ||
+                    ReferencesCustomAttributes(m, derived) ||
+                    (m.HasOverrides && m.Overrides.Any(ov => ReferencesMethodSignature(ov, derived))))
+                {
+                    errors.Add(Tag + " prune derived: signature of " + m.FullName + " references pruned type");
+                }
+                if (!m.HasBody) continue;
+                var usedLocals = new HashSet<int>();
                 foreach (Instruction ins in m.Body.Instructions)
                 {
+                    int li = LocalIndexOf(ins);
+                    if (li >= 0) usedLocals.Add(li);
                     var fr = ins.Operand as FieldReference;
                     if (fr != null)
                     {
                         try { var fd = fr.Resolve(); if (fd != null) usedFields.Add(fd); }
                         catch (AssemblyResolutionException) { }
+                        if (ReferencesType(fr.DeclaringType, derived) || ReferencesType(fr.FieldType, derived))
+                            errors.Add(Tag + " prune derived: " + m.FullName + " still uses field " + fr.FullName);
+                        continue;
                     }
-                    var mr = ins.Operand as MemberReference;
-                    if (mr != null)
+                    var mref = ins.Operand as MethodReference;
+                    if (mref != null)
                     {
-                        var tr = mr as TypeReference;
-                        if ((tr != null && ReferencesType(tr, derived)) ||
-                            (mr.DeclaringType != null && ReferencesType(mr.DeclaringType, derived)))
-                        {
-                            errors.Add(Tag + " prune derived: " + m.FullName + " still uses " + mr.FullName);
-                        }
+                        if (ReferencesMethodSignature(mref, derived))
+                            errors.Add(Tag + " prune derived: " + m.FullName + " still uses method " + mref.FullName);
+                        continue;
+                    }
+                    var tr = ins.Operand as TypeReference;
+                    if (tr != null)
+                    {
+                        if (ReferencesType(tr, derived))
+                            errors.Add(Tag + " prune derived: " + m.FullName + " still uses type " + tr.FullName);
+                        continue;
+                    }
+                    var cs = ins.Operand as CallSite;
+                    if (cs != null &&
+                        (ReferencesType(cs.ReturnType, derived) ||
+                         (cs.HasParameters && cs.Parameters.Any(p => ReferencesType(p.ParameterType, derived)))))
+                    {
+                        errors.Add(Tag + " prune derived: " + m.FullName + " still uses callsite referencing pruned type");
                     }
                 }
                 foreach (VariableDefinition v in m.Body.Variables)
                 {
-                    if (ReferencesType(v.VariableType, derived))
+                    if (!ReferencesType(v.VariableType, derived)) continue;
+                    if (usedLocals.Contains(v.Index))
+                        errors.Add(Tag + " prune derived: " + m.FullName + " still uses local V_" + v.Index + " : " + v.VariableType.FullName);
+                    else
                         v.VariableType = module.TypeSystem.Object;
                 }
                 foreach (ExceptionHandler h in m.Body.ExceptionHandlers)
@@ -200,7 +351,7 @@ static class Platform
         }
 
         int n = 0;
-        foreach (TypeDefinition t in AssemblyRefs.AllTypes(module.Types).ToArray())
+        foreach (TypeDefinition t in allTypes)
         {
             if (derived.Contains(t)) continue;
             foreach (FieldDefinition f in t.Fields.ToArray())
@@ -220,6 +371,8 @@ static class Platform
 
         foreach (TypeDefinition d in derived)
         {
+            if (d.DeclaringType != null && derived.Contains(d.DeclaringType))
+                continue;
             string fullName = d.FullName;
             if (d.DeclaringType != null) d.DeclaringType.NestedTypes.Remove(d);
             else module.Types.Remove(d);

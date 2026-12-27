@@ -3,8 +3,8 @@
 // Cubemap streams, QEM decimation, static-batch consolidation, cg-jobs.bin, LiveArea art, and 25 trophies,
 // and streams SUPERHOT.vpk directly to disk with zero encrypted base assets.
 import { ZipStreamWriter } from './zip_stream.js';
-import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=4';
-import { readBaseManifest, writeVpk } from './vpk.js?v=4';
+import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=5';
+import { readBaseManifest, writeVpk } from './vpk.js?v=5';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
 
@@ -68,7 +68,7 @@ function renderProgress() {
 function render() {
   const { state } = ui;
   const working = state === 'building' || state === 'saving';
-  const icon = working ? 'favicon-rec.svg?v=4' : 'favicon.svg?v=4';
+  const icon = working ? 'favicon-rec.svg?v=5' : 'favicon.svg?v=5';
   if (el.favicon && !el.favicon.href.endsWith(icon)) el.favicon.href = icon;
 
   el.heading.textContent = {
@@ -130,7 +130,7 @@ function stopAotWorker() {
 
 function callPy(fn, ...args) {
   if (!workerClient) {
-    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=4', { type: 'module' }), {
+    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=5', { type: 'module' }), {
       onLine(text) {
         logLine(text);
         render();
@@ -173,7 +173,7 @@ async function readManagedDlls(seq, filesMap) {
 }
 
 async function withAotWorker(run) {
-  const aotClient = attachCoordinatorWorker(new Worker('aot_sh_worker.js?v=4', { type: 'module' }), {
+  const aotClient = attachCoordinatorWorker(new Worker('aot_sh_worker.js?v=5', { type: 'module' }), {
     onLine(text) {
       logLine(text);
       render();

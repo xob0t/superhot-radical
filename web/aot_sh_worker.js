@@ -8,7 +8,7 @@ import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
 import { gunzipBytes, unpackTarGz } from './aot_tar.js';
 import { buildVitaEboot, detectCxxVersion, recommendWorkerCount } from './aot_compile.js';
 import { createBrowserCompilePool } from './aot_pool.js';
-import { loadShAotWasm } from './sh_aot_wasm.mjs?v=4';
+import { loadShAotWasm } from './sh_aot_wasm.mjs?v=5';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
 const fetchBytes = (url) => downloadBytes(url, HINT);

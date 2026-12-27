@@ -885,6 +885,7 @@ def validate_base_dir(base_dir: Path, *, radical_root: Path | None = None) -> di
         m_builds = manifest.get("builds")
         if (not isinstance(m_builds, list) or not m_builds
                 or not all(isinstance(b, str) and b for b in m_builds)
+                or len(m_builds) != len(set(m_builds))
                 or set(m_builds) != set(gp_builds)):
             raise ValueError(
                 f"{manifest_path}: builds {m_builds!r} does not match game-pack.json ({gp_builds})"

@@ -40,7 +40,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
-          ref: a67ca13097b0f836acd4dd9099adaf04a94361bd
+          ref: a5d833038ddaa83f703ec94802ad0a4586202b99
           path: radical
 
       - name: Checkout pinned dn2cpp + apply Radical patch

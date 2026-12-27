@@ -574,6 +574,23 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
             self.assertNotIn("encryption", manifest)
             self.assertEqual(export_base.read_sfo_title_id((base / "param.sfo").read_bytes()), "SPHT00001")
 
+            # validate_base_dir rejects duplicate/mismatched builds and unknown primary build.
+            mpath = base / "base-manifest.json"
+            orig_m_text = mpath.read_text(encoding="utf-8")
+            try:
+                for mut in (
+                    lambda d: d.__setitem__("builds", [d["build"], d["build"]]),
+                    lambda d: d.__setitem__("builds", [d["build"]]),
+                    lambda d: d.__setitem__("build", "Unknown build 999"),
+                ):
+                    bad_m = json.loads(orig_m_text)
+                    mut(bad_m)
+                    mpath.write_text(json.dumps(bad_m), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "game-pack.json"):
+                        stage_web.validate_base_dir(base, radical_root=RADICAL)
+            finally:
+                mpath.write_text(orig_m_text, encoding="utf-8")
+
             paths = {e["path"] for e in manifest["files"]}
             for forbidden in ("eboot.bin", "plan.json", "asset-patches.bin", "cg-jobs.bin", "shader-cache.bin"):
                 self.assertNotIn(forbidden, paths)
@@ -745,6 +762,78 @@ const ok = readBaseManifest({json.dumps(manifest)});
 assert.equal(ok.titleId, 'SPHT00001');
 assert.equal(ok.aotToolchain.sdk_variant, '3d');
 assert.equal(ok.vpkEntries.some(([d]) => d === 'eboot.bin'), false);
+assert.ok(Array.isArray(ok.builds) && ok.builds.length >= 2 && ok.builds.includes(ok.build));
+
+// Multi-build manifest validation: legacy single-build works; empty/duplicate/non-string/mismatched/missing fail.
+const legacyM = structuredClone({json.dumps(manifest)});
+delete legacyM.builds;
+assert.deepEqual(readBaseManifest(legacyM).builds, [legacyM.build]);
+for (const mutate of [
+  (m) => {{ m.builds = []; }},
+  (m) => {{ m.builds = [m.build, m.build]; }},
+  (m) => {{ m.builds = [m.build, 42]; }},
+  (m) => {{ m.builds = ['Only Other Build']; }},
+  (m) => {{ delete m.builds; delete m.build; }},
+]) {{
+  const m = structuredClone({json.dumps(manifest)});
+  mutate(m);
+  assert.throws(() => readBaseManifest(m));
+}}
+
+// Verify pyrun.checkInstall passes pinned.builds when present and falls back to pinned.build on legacy manifests.
+const seenBuildArgs = [];
+const fsDirs = new Set();
+const fakeCheckPy = {{
+  FS: {{
+    analyzePath: (p) => ({{ exists: fsDirs.has(p) }}),
+    mkdir: (p) => {{ fsDirs.add(p); }},
+    mkdirTree: (p) => {{ fsDirs.add(p); }},
+    writeFile: () => {{}},
+  }},
+  globals: {{
+    get(name) {{
+      assert.equal(name, 'builder');
+      return {{
+        inspect(_g, _b, buildArg) {{
+          seenBuildArgs.push(buildArg);
+          return {{ toJs: () => ({{ ok: true, build: 'GOG build 59053193918415346' }}), destroy() {{}} }};
+        }},
+        destroy() {{}},
+      }};
+    }},
+  }},
+}};
+const emptyBytes = new Uint8Array(0);
+const emptySha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+const liveareaBytes = new TextEncoder().encode(JSON.stringify({{ sources: {{ 'capsule.jpg': {{ sha256: emptySha }} }} }}));
+const liveareaSha = await (async () => {{
+  const dig = new Uint8Array(await crypto.subtle.digest('SHA-256', liveareaBytes));
+  return [...dig].map((b) => b.toString(16).padStart(2, '0')).join('');
+}})();
+const cgBytes = new TextEncoder().encode('radical-cg-programs 1\\nprogram\\tSH/Test\\t0\\t-\\ta.vert.cg\\tb.frag.cg\\n');
+const cgSha = await (async () => {{
+  const dig = new Uint8Array(await crypto.subtle.digest('SHA-256', cgBytes));
+  return [...dig].map((b) => b.toString(16).padStart(2, '0')).join('');
+}})();
+const fakeFiles = [
+  {{ path: 'game-pack.json', size: 0, sha256: emptySha }},
+  {{ path: 'livearea.json', size: liveareaBytes.byteLength, sha256: liveareaSha }},
+  {{ path: 'trophies.json', size: 0, sha256: emptySha }},
+  {{ path: 'trophy_icons.zip', size: 0, sha256: emptySha }},
+  {{ path: 'builtin-cg.json', size: 0, sha256: emptySha }},
+  {{ path: 'cg/cg-programs.txt', size: cgBytes.byteLength, sha256: cgSha }},
+  {{ path: 'cg/a.vert.cg', size: 0, sha256: emptySha }},
+  {{ path: 'cg/b.frag.cg', size: 0, sha256: emptySha }},
+  {{ path: 'store/capsule.jpg', size: 0, sha256: emptySha }},
+];
+const fakeFetch = async (rel) => {{
+  if (rel.endsWith('livearea.json')) return liveareaBytes;
+  if (rel.endsWith('cg-programs.txt')) return cgBytes;
+  return emptyBytes;
+}};
+await pyrun.checkInstall(fakeCheckPy, {{ fetchBytes: fakeFetch, pinned: {{ build: 'Steam', builds: ['Steam', 'GOG'], files: fakeFiles }}, gameDir: '/game' }});
+await pyrun.checkInstall(fakeCheckPy, {{ fetchBytes: fakeFetch, pinned: {{ build: 'Steam', files: fakeFiles }}, gameDir: '/game' }});
+assert.deepEqual(seenBuildArgs, [['Steam', 'GOG'], 'Steam']);
 
 const declaredCg = parseDeclaredCgPrograms({json.dumps(cg_text)});
 assert.ok(declaredCg.size > 50);
@@ -1339,6 +1428,17 @@ assert.deepEqual(dlls, names.map((n) => [n, n]));
             job = (".", "level0", None, {10}, "", 1024, 512, 1024)
             with self.assertRaises(MemoryError):
                 list(bvt.iter_file(job))
+
+        # Non-iterable / duplicate site_build returns a clean structured error (never TypeError).
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            base = root / "base"
+            base.mkdir()
+            shutil.copy2(REPO / "recovered" / "game-pack.json", base / "game-pack.json")
+            for bad_site_build in (123, ["Steam build 27089675", "Steam build 27089675"]):
+                res = builder.inspect(root, base / "game-pack.json", bad_site_build)
+                self.assertFalse(res["ok"])
+                self.assertIn("invalid builds list", res["error"])
 
         # Verify worker.js propagates coordinator validation refusals without retrying,
         # pyrun.js ignores post-termination messages, and aot_sh_worker.js passes the same

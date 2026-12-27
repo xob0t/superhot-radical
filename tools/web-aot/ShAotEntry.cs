@@ -1,5 +1,5 @@
 // In-browser .NET 11 WebAssembly managed AOT pipeline for SUPERHOT:
-//   Steam Unity 2020.3 SH_Data/Managed/*.dll
+//   Steam/GOG Unity 2020.3 SH_Data/Managed/*.dll
 //   -> Cecil passes on Assembly-CSharp, Assembly-CSharp-firstpass, UnityEngine.UI
 //   -> Roslyn SHCompat.dll (compiled against repaired game assemblies + shipped UnityEngine modules)
 //   -> Remaining 10 game/middleware assemblies + Cecil passes + forbid/forbid_native checks

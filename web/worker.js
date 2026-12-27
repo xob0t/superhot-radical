@@ -3,7 +3,7 @@
 // streams are never copied into browser RAM) and runs web/builder.py across up to 4 parallel Pyodide helpers
 // (with automatic 1-worker fallback) to pack Vita textures, compact Cubemap .resS streams, decimate static meshes
 // via WASI qem_decimate.wasm, consolidate static batches, generate cg-jobs.bin, compose LiveArea art, and pack TROPHY.TRP.
-import { encode } from './dxt.js?v=4';
+import { encode } from './dxt.js?v=5';
 import { loadPyodide } from 'https://cdn.jsdelivr.net/pyodide/v314.0.8/full/pyodide.mjs';
 import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
 import { WasiVfs } from './wasi_vfs.js';
@@ -16,7 +16,7 @@ import {
   checkedBytes,
   installPython,
   runBuild,
-} from './pyrun.js?v=4';
+} from './pyrun.js?v=5';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
 const fetchBytes = (url) => downloadBytes(url, HINT);

@@ -596,10 +596,12 @@ def compact_pack(game: Path, pack_dir: Path, *, inv: dict | None = None,
     want_ovl_sha = None
     if use_audio_overlay:
         res_rec = recorded.get("resources.assets")
-        if res_rec is not None and res_rec["sha256"] in stream_audio.known_overlays():
-            want_ovl_sha = stream_audio.expected_overlay_sha(res_rec["sha256"])
-        else:
-            want_ovl_sha = stream_audio.OVERLAY_SHA
+        if res_rec is None or res_rec["sha256"] not in stream_audio.known_overlays():
+            got_res = res_rec["sha256"] if res_rec is not None else None
+            raise ValueError(
+                f"SH_Data/resources.assets has unrecognized SHA-256 {got_res!r}: cannot verify audio overlay"
+            )
+        want_ovl_sha = stream_audio.expected_overlay_sha(res_rec["sha256"])
         overlay_path = Path(audio_overlay) if audio_overlay is not None else (stream_audio.OVERLAY / "resources.assets")
         if not overlay_path.is_file():
             stream_audio.build(game)
