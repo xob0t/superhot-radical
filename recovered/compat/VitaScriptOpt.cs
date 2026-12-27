@@ -723,6 +723,7 @@ namespace SHCompat
             s_DeadEnemyShatterCounts.Clear();
             PruneCentralizedCallbackQueues(default(Scene), false);
             s_CrowdFrame = -1;
+            s_CorePosePhase = 0;
             s_CrowdLiveCount = 0;
             s_CrowdTop3MaxSqrDist = float.MaxValue;
             s_CrowdClosestAnimId0 = 0;
@@ -1250,6 +1251,9 @@ namespace SHCompat
             public Rigidbody[] Bodies;
             public PiotrThis Recorder;
             public float SpawnTime;
+            public Transform CoreHips;
+            public uint SuspendedBones;
+            public int BehindFrame;
         }
 
         static int s_PhysSceneHandle = int.MinValue;
@@ -2365,6 +2369,8 @@ namespace SHCompat
             s_ActiveDebris.Clear();
             s_TrackedDebrisIds.Clear();
             s_FrozenDebris.Clear();
+            for (int i = 0; i < s_ActiveRagdolls.Count; i++)
+                RestoreCoreBones(s_ActiveRagdolls[i]);
             s_ActiveRagdolls.Clear();
             s_TrackedRagdollIds.Clear();
             s_FrozenRagdolls.Clear();
@@ -2740,6 +2746,60 @@ namespace SHCompat
             return hasDynamic;
         }
 
+        static bool CoreFightActive()
+        {
+            var core = LevelTimeline.Instance as TowerTop3FlowControlVariant3;
+            return core != null && core.isActiveAndEnabled;
+        }
+
+        static void RestoreCoreBones(RagdollEntry e)
+        {
+            if (e.SuspendedBones == 0)
+                return;
+            for (int i = 0; i < e.Bodies.Length; i++)
+            {
+                if ((e.SuspendedBones & (1u << i)) == 0)
+                    continue;
+                Rigidbody rb = e.Bodies[i];
+                if (rb != null && !rb.isKinematic && rb.interpolation == RigidbodyInterpolation.None)
+                    rb.interpolation = RigidbodyInterpolation.Interpolate;
+            }
+        }
+
+        // During the Core crossfire, the player runs past two falling rigs. Skip only
+        // their render-time interpolation while safely behind the camera. Keep every
+        // physics step, collider, joint, impact and the normal freeze deadlines.
+        static void UpdateCoreBones(ref RagdollEntry e, int frame)
+        {
+            EnsureLookAtCam();
+            var replay = SHReplaysManager.Instance;
+            if (s_LookAtHasCam && e.CoreHips != null && CoreFightActive() &&
+                replay != null && !replay.Playback && !replay.IsRecording)
+            {
+                Vector3 d = e.CoreHips.position - s_LookAtCamPos;
+                float dot = Vector3.Dot(d, s_LookAtCamFwd);
+                if (d.sqrMagnitude > 9f && dot < (e.SuspendedBones == 0 ? -0.75f : 0f))
+                {
+                    if (e.SuspendedBones == 0 && e.BehindFrame == frame - 1)
+                    {
+                        for (int i = 0; i < e.Bodies.Length; i++)
+                        {
+                            Rigidbody rb = e.Bodies[i];
+                            if (rb == null || rb.isKinematic || rb.interpolation != RigidbodyInterpolation.Interpolate)
+                                continue;
+                            e.SuspendedBones |= 1u << i;
+                            rb.interpolation = RigidbodyInterpolation.None;
+                        }
+                    }
+                    e.BehindFrame = frame;
+                    return;
+                }
+            }
+            RestoreCoreBones(e);
+            e.SuspendedBones = 0;
+            e.BehindFrame = -1;
+        }
+
         static void PruneRagdollQueue(float now)
         {
             int idx = 0;
@@ -2748,6 +2808,7 @@ namespace SHCompat
                 RagdollEntry e = s_ActiveRagdolls[idx];
                 if (e.Root == null || !e.Root.activeInHierarchy || e.Bodies == null || e.Bodies.Length == 0)
                 {
+                    RestoreCoreBones(e);
                     s_ActiveRagdolls.RemoveAt(idx);
                     continue;
                 }
@@ -3327,7 +3388,18 @@ namespace SHCompat
                 return;
 
             float now = Time.time;
-            RagdollEntry entry;
+            RagdollEntry entry = new RagdollEntry();
+            EnsureAnimConfigParsed();
+            if (s_CoreBoneBudget && kept.Count <= 32 && CoreFightActive())
+            {
+                for (int i = 0; i < kept.Count; i++)
+                    if (kept[i].gameObject.name == "Hips")
+                    {
+                        entry.CoreHips = kept[i].transform;
+                        entry.BehindFrame = -1;
+                        break;
+                    }
+            }
             entry.RootId = rootId;
             entry.Root = rootGo;
             entry.Bodies = kept.ToArray();
@@ -3358,7 +3430,17 @@ namespace SHCompat
             if (s_ActiveDebris.Count > 0)
                 PruneDebrisQueue(now, true);
             if (s_ActiveRagdolls.Count > 0)
+            {
                 PruneRagdollQueue(now);
+                for (int i = 0; i < s_ActiveRagdolls.Count; i++)
+                {
+                    RagdollEntry e = s_ActiveRagdolls[i];
+                    if (object.ReferenceEquals(e.CoreHips, null))
+                        continue;
+                    UpdateCoreBones(ref e, Time.frameCount);
+                    s_ActiveRagdolls[i] = e;
+                }
+            }
             if (s_FrozenDebris.Count > softLimit ||
                 s_FrozenRagdolls.Count > maxVisRagdolls)
                 PruneVisibleFrozenQueues(now);
@@ -4336,6 +4418,10 @@ namespace SHCompat
 
         // Zero-alloc per-frame live enemy crowd snapshot (count + top 3 closest enemy IDs).
         static int s_CrowdFrame = -1;
+        static bool s_CorePoseBudget;
+        static bool s_CoreBoneBudget;
+        static bool s_CoreCrowd;
+        static int s_CorePosePhase;
         static int s_CrowdLiveCount;
         static float s_CrowdTop3MaxSqrDist = float.MaxValue;
         static int s_CrowdClosestAnimId0;
@@ -4353,6 +4439,8 @@ namespace SHCompat
             if (s_AnimCullConfigParsed)
                 return;
             s_AnimCullConfigParsed = true;
+            s_CorePoseBudget = VitaEnv.GetFlag("SUPERHOT_VITA_CORE_POSES", true);
+            s_CoreBoneBudget = VitaEnv.GetFlag("SUPERHOT_VITA_CORE_BONES", true);
             s_EnableEnemyAnimCull = VitaEnv.GetFlag("SUPERHOT_VITA_ANIM_CULL", s_EnableEnemyAnimCull);
             s_EnableEnemyAnimLod = VitaEnv.GetFlag("SUPERHOT_VITA_ANIM_LOD", s_EnableEnemyAnimLod);
             s_CrowdEnemyThreshold = VitaEnv.GetInt("SUPERHOT_VITA_CROWD_ENEMY_THRESHOLD", s_CrowdEnemyThreshold, 2, 32);
@@ -4365,6 +4453,7 @@ namespace SHCompat
             if (frame == s_CrowdFrame)
                 return;
             s_CrowdFrame = frame;
+            s_CoreCrowd = false;
             s_CrowdLiveCount = 0;
             s_CrowdTop3MaxSqrDist = float.MaxValue;
             s_CrowdClosestAnimId0 = 0;
@@ -4442,6 +4531,8 @@ namespace SHCompat
             }
 
             s_CrowdLiveCount = live;
+            // All Core rounds share the scene. Init replaces Instance on each timeline switch.
+            s_CoreCrowd = s_CorePoseBudget && live >= s_CrowdEnemyThreshold && CoreFightActive();
             s_CrowdClosestAnimId0 = a0;
             s_CrowdClosestAnimId1 = a1;
             s_CrowdClosestAnimId2 = a2;
@@ -4880,6 +4971,9 @@ namespace SHCompat
         // --- 2. Enemy Animator 15 Hz staggered reduced-rate stepping (SUPERHOT_VITA_ANIM_LOD) ---
         struct EnemyAnimLodState
         {
+            public int CorePhase;
+            public int CoreStride;
+            public bool CoreOffscreen;
             public int SpawnFrame;
             public int LastFrame;
             public int ShotGraceUntil;
@@ -5440,6 +5534,8 @@ namespace SHCompat
             {
                 st.SpawnFrame = frame;
                 st.LastFrame = frame;
+                if (deferredBulletSpawn && IsCrowdActive() && s_CoreCrowd)
+                    st.ShotGraceUntil = frame + 4;
                 st.AccumDt = 0f;
                 st.ManualMode = false;
                 st.SteppedThisFrame = true;
@@ -5454,6 +5550,8 @@ namespace SHCompat
             // Keep full 30 Hz Animator stepping for first 6 frames after spawn so initial bind/pose completes cleanly.
             if ((frame - st.SpawnFrame) < 6)
             {
+                if (deferredBulletSpawn && IsCrowdActive() && s_CoreCrowd)
+                    st.ShotGraceUntil = frame + 4;
                 st.SteppedThisFrame = true;
                 s_EnemyAnimLod[id] = st;
                 return true;
@@ -5470,9 +5568,12 @@ namespace SHCompat
             // so lone enemies turning from behind the camera retain exact 30 Hz root motion.
             bool critical = deferredBulletSpawn || frame <= st.ShotGraceUntil ||
                             grabIKWeight > 0.01f ||
+                            (s_CoreCrowd && (pa.MeleeDamage || pa.MeleeWeaponDamage)) ||
                             (!crowdActive && (useBodyRotation || animAimIKWeight));
 
             int desiredStride = 1;
+            bool distant = false;
+            bool outside = false;
             if (crowdActive && !critical)
             {
                 EnsureLookAtCam();
@@ -5499,10 +5600,24 @@ namespace SHCompat
                             if (farVisible || crowdStagger)
                                 desiredStride = 2;
                         }
+                        if (s_CoreCrowd && sqrDist > 100f && desiredStride > 1)
+                        {
+                            distant = true;
+                            outside = offscreen;
+                            desiredStride = offscreen ? 5 : (sqrDist > 400f ? 4 : 3);
+                        }
                     }
                 }
             }
 
+            // Spawned rigs can be exactly 1089 instance IDs apart, putting a whole wave
+            // on the same frame at stride 3. Assign stable slots on entering the far group.
+            bool catchUp = st.CoreStride > 0 &&
+                (!distant || desiredStride < st.CoreStride || (st.CoreOffscreen && !outside));
+            if (distant && st.CoreStride == 0)
+                st.CorePhase = s_CorePosePhase++;
+            st.CoreStride = distant ? desiredStride : 0;
+            st.CoreOffscreen = outside;
             bool wantStagger = desiredStride > 1;
             if (!st.ManualMode)
             {
@@ -5537,7 +5652,8 @@ namespace SHCompat
                 return true;
             }
 
-            if (((uint)(frame + id) % (uint)desiredStride) == 0u)
+            int phase = distant ? st.CorePhase : id;
+            if (catchUp || ((uint)(frame + phase) % (uint)desiredStride) == 0u)
             {
                 float stepDt = st.AccumDt;
                 st.AccumDt = 0f;
