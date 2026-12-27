@@ -214,6 +214,9 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
                   "I player   messages of TowerTop3FlowControlVariant3: Start Update\n"
                   "I input-script frame 515: axis joystick1 0 1\n"
                   "I input-script frame 535: button joystick1 5 down\n"
+                  "I input-script frame 550: axis joystick1 0 -1\n"
+                  "I input-script frame 566: button joystick1 5 down\n"
+                  "I input-script frame 580: axis joystick1 0 0\n"
                   + "I objects  AddComponent(GlassBreaker) on 'Hips'\n" * 2)
 
         def errors(text):
@@ -223,7 +226,36 @@ class VitaStaticBatchAndPerfTests(unittest.TestCase):
         self.assertTrue(errors(scene))
         self.assertTrue(errors(scene + combat.replace("Variant3", "Variant0")))
         self.assertTrue(errors(scene + combat.replace("535", "500")))
+        self.assertTrue(errors(scene + combat.replace("550", "551")))
+        self.assertTrue(errors(scene + combat.replace("566", "567")))
         self.assertTrue(errors(scene + combat + scene.replace("102", "620")))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "radical.log").write_text(scene + combat, encoding="utf-8")
+            header = "frame\twork_ms\tframe_ms\tgpu_wait_ms\tfixed_steps\tdisp_flips\tdisp_missed\tdisp_max_ms\n"
+            rows = [header]
+            for f in range(505, 645):
+                steps = 2 if f == 515 else int(515 < f <= 580 and f % 2 == 0)
+                rows.append(f"{f}\t{48 if steps else 20}\t40\t3\t{steps}\t1\t{int(f == 580)}\t40\n")
+            (root / "frames.tsv").write_text("".join(rows), encoding="utf-8")
+
+            def report(*args):
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    check_perf.main([tmp, "--json", "--max-missed", "1", *args])
+                return json.loads(out.getvalue())
+
+            result = report()
+            self.assertEqual(result["scene"], "core3")
+            self.assertTrue(result["passed"])
+            self.assertEqual(result["metrics"]["strafe"], {
+                "window": [515, 580], "fps": 25.0, "disp_missed": 1, "fixed_steps": 35,
+                "step_frames": 34, "step_frame_cpu_ms_p50": 45.0, "step_frame_cpu_ms_p95": 45.0,
+            })
+            (root / "run.txt").write_text("env SUPERHOT_VITA_FIXED_DT=0.041666667\n", encoding="utf-8")
+            self.assertFalse(report()["passed"])
+            self.assertTrue(report("--allow-profiled")["passed"])
 
     def test_check_perf_passes_valid_combat_and_rejects_fake_idle(self):
         with tempfile.TemporaryDirectory() as tmp:
