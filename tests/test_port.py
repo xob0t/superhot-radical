@@ -106,3 +106,22 @@ class LaunchTests(unittest.TestCase):
         with self.assertRaises(SystemExit):
             port.run(self.engine, self.game, 1)
         call.assert_not_called()
+
+    def test_installed_game_falls_back_to_gog_paths(self):
+        class FakeLocator:
+            def __init__(self):
+                self.seen = None
+
+            def game(self, var, default):
+                self.seen = (var, tuple(default))
+                return default[1]
+
+        loc = FakeLocator()
+        with patch.dict(port.os.environ, {"ProgramFiles(x86)": r"C:\Program Files (x86)", "SystemDrive": "C:"}, clear=False):
+            chosen = port.installed_game(loc)
+        self.assertEqual(loc.seen[0], "SUPERHOT_GAME")
+        paths = [str(p).replace("\\", "/") for p in loc.seen[1]]
+        self.assertTrue(paths[0].endswith("Steam/steamapps/common/SUPERHOT"))
+        self.assertTrue(paths[1].endswith("GOG Games/SUPERHOT"))
+        self.assertTrue(paths[2].endswith("GOG Galaxy/Games/SUPERHOT"))
+        self.assertEqual(chosen, loc.seen[1][1])

@@ -12,7 +12,8 @@ Adapted from xob0t/mrb-radical and xob0t/rubinite-radical (MIT, (c) 2026 xob0t) 
   (unplayable desktop video clips) to ux0:radical-data/superhot/Data (from game-pack.json's vita.data),
   and schemas 2020.3.24f1 + 2020.3.22f1 to ux0:radical-data/superhot/typetrees.
 - Audio overlay (default): swaps resources.assets for tools/stream_audio.py's verified streaming copy
-  (verified against stream_audio.OVERLAY_SHA), dropping resident audio from ~185 MiB to ~21 MiB.
+  (verified against the active build's entry in stream_audio.known_overlays()), dropping resident audio
+  from ~185 MiB to ~21 MiB.
   When tools/compact_vita_streams.py has compacted resources.assets.resS, compacted/resources.assets
   composes the Cubemap offset patch on top of that verified streaming copy and records
   audio_overlay_sha256 in staging.json.
@@ -360,23 +361,32 @@ def data_files(root, data):
     return out
 
 
+def _expected_audio_overlay_sha(orig_assets_sha: str | None) -> str | None:
+    if orig_assets_sha and orig_assets_sha in stream_audio.known_overlays():
+        return stream_audio.expected_overlay_sha(orig_assets_sha)
+    return None
+
+
 def apply_audio_overlay(files, overlay_path: Path):
     """Replace resources.assets with stream_audio.py's verified streaming overlay."""
     overlay_path = Path(overlay_path).resolve(strict=True)
     got = file_sha256(overlay_path)
-    if got != stream_audio.OVERLAY_SHA:
-        sys.exit(f"audio overlay {overlay_path} has SHA-256 {got}, expected {stream_audio.OVERLAY_SHA}: "
+    orig_res = next((f for f, name in files if name.lower() == "resources.assets"), None)
+    if orig_res is None:
+        sys.exit("SH_Data has no resources.assets to replace with the audio overlay")
+    orig_sha = file_sha256(orig_res)
+    want = _expected_audio_overlay_sha(orig_sha)
+    if want is None:
+        sys.exit(f"SH_Data/resources.assets has unrecognized SHA-256 {orig_sha}: cannot verify audio overlay")
+    if got != want:
+        sys.exit(f"audio overlay {overlay_path} has SHA-256 {got}, expected {want}: "
                  "run tools/stream_audio.py again")
-    replaced = False
     out = []
     for f, name in files:
         if name.lower() == "resources.assets":
             out.append((overlay_path, name))
-            replaced = True
         else:
             out.append((f, name))
-    if not replaced:
-        sys.exit("SH_Data has no resources.assets to replace with the audio overlay")
     return out
 
 
@@ -555,18 +565,27 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
 
     # Verify resources.assets audio overlay composition when resources.assets is compacted (or decimated on top of compacted).
     audio_overlay_applied = False
+    audio_overlay_sha = None
     if "resources.assets" in replacements:
         res_folder, res_entry, _, _ = replacements["resources.assets"]
         if res_folder == "compacted" or (res_folder == "decimated" and res_entry.get("base") == "compacted"):
             ovl_sha = res_entry.get("audio_overlay_sha256")
             if want_audio_overlay:
-                if ovl_sha != stream_audio.OVERLAY_SHA:
+                res_orig_sha = recorded["resources.assets"]["sha256"] if "resources.assets" in recorded else None
+                want_ovl = _expected_audio_overlay_sha(res_orig_sha)
+                if want_ovl is None:
+                    sys.exit(
+                        f"SH_Data/resources.assets has unrecognized SHA-256 {res_orig_sha!r}: "
+                        "cannot verify audio overlay in compacted resources.assets"
+                    )
+                if ovl_sha != want_ovl:
                     sys.exit(
                         f"{res_folder} resources.assets has audio_overlay_sha256={ovl_sha!r}, "
-                        f"expected {stream_audio.OVERLAY_SHA}: run tools/compact_vita_streams.py with audio overlay "
+                        f"expected {want_ovl}: run tools/compact_vita_streams.py with audio overlay "
                         "or pass --no-audio-overlay"
                     )
                 audio_overlay_applied = True
+                audio_overlay_sha = ovl_sha
             else:
                 if ovl_sha is not None:
                     sys.exit(
@@ -662,6 +681,7 @@ def slim(files, pack_dir, build_name, *, want_audio_overlay=True):
         "pack": total_of(pack),
         "textures": len(m.textures),
         "audio_overlay_applied": audio_overlay_applied,
+        "audio_overlay_sha256": audio_overlay_sha,
     }
 
 
@@ -945,9 +965,11 @@ def main(argv=None):
     files = None if a.only == "schemas" else data_files(game, game / "SH_Data")
     if files is not None:
         audio_overlay_applied = False
+        audio_overlay_sha = None
         if not a.full:
             files, info = slim(files, a.texture_pack, build_name, want_audio_overlay=not a.no_audio_overlay)
             audio_overlay_applied = info["audio_overlay_applied"]
+            audio_overlay_sha = info.get("audio_overlay_sha256")
             notes = [f"omitted {info['left_out']/2**20:.1f} MiB .resS"]
             if info["compacted_streams"]:
                 notes.append(
@@ -982,7 +1004,8 @@ def main(argv=None):
             print(f"full data (no texture pack): {total/2**20:.1f} MiB ({total/2**30:.2f} GiB)")
         if not a.no_audio_overlay:
             if audio_overlay_applied:
-                print(f"audio overlay: verified in compacted resources.assets (sha256 {stream_audio.OVERLAY_SHA[:16]})")
+                shown = (audio_overlay_sha or "")[:16]
+                print(f"audio overlay: verified in compacted resources.assets (sha256 {shown})")
             else:
                 if not a.audio_overlay.is_file():
                     stream_audio.build(game)

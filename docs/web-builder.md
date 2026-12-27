@@ -1,6 +1,7 @@
 # SUPERHOT browser VPK builder
 
-The [browser builder](https://xob0t.github.io/superhot-radical/web/) accepts Steam build `27089675` (app `322500`)
+The [browser builder](https://xob0t.github.io/superhot-radical/web/) accepts **Steam** build `27089675` (app `322500`)
+or **GOG** build `59053193918415346` (gameId `1456141688`)
 and builds a self-contained `SUPERHOT.vpk` locally using `.NET 11` Browser WASM, Radical's open-source
 `llvm.wasm` + Prebuilt Engine SDK (`sdk-3d`), Pyodide, `qem_decimate.wasm`, and the Chromium File System Access API.
 Nothing is uploaded, and no toolchain, Unity editor, encrypted game files, or hosted `eboot.bin` are needed.
@@ -9,7 +10,7 @@ Nothing is uploaded, and no toolchain, Unity editor, encrypted game files, or ho
 
 SUPERHOT shipped on **Unity 2020.3.24f1 (Mono)** with `4.04 GiB` of `SH_Data` (`3.05 GiB` of `.resS` texture and
 cubemap streams, `245 MiB` of `.resource` audio/video, and serialized scene/asset files). The browser builder mounts
-the player's Steam folder read-only via `WORKERFS` (so the `.resS` files and `334 MiB` `resources.assets` are never
+the player's Steam or GOG folder read-only via `WORKERFS` (ignoring any extra GOG Electron launcher files in the root so only `SH.exe`, `UnityPlayer.dll`, and `SH_Data/` are mounted, and the `.resS` files and `334 MiB` `resources.assets` are never
 copied whole into browser RAM) and builds the entire PS Vita VPK locally:
 
 | Piece | Source | How the browser builds it |

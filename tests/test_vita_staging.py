@@ -66,11 +66,31 @@ class VitaStagingTests(unittest.TestCase):
                 stage_data.apply_audio_overlay(files, ovl)
 
             want_sha = stage_data.file_sha256(ovl)
+            orig_sha = stage_data.file_sha256(orig)
+            # Unrecognized resources.assets SHA-256 must fail closed even if overlay matches OVERLAY_SHA.
             with patch.object(stage_data.stream_audio, "OVERLAY_SHA", want_sha):
+                with self.assertRaises(SystemExit):
+                    stage_data.apply_audio_overlay(files, ovl)
+
+            with patch.multiple(stage_data.stream_audio,
+                                ASSETS_SHA=orig_sha,
+                                OVERLAY_SHA=want_sha):
                 out = stage_data.apply_audio_overlay(files, ovl)
             self.assertEqual(out[0][0], ovl.resolve())
             self.assertEqual(out[0][1], "resources.assets")
             self.assertEqual(out[1][0], orig)
+
+            # Build-specific check: GOG resources.assets accepts GOG_OVERLAY_SHA and rejects Steam OVERLAY_SHA.
+            with patch.multiple(stage_data.stream_audio,
+                                GOG_ASSETS_SHA=orig_sha,
+                                GOG_OVERLAY_SHA=want_sha):
+                out_gog = stage_data.apply_audio_overlay(files, ovl)
+                self.assertEqual(out_gog[0][0], ovl.resolve())
+                steam_ovl = root / "steam_overlay.assets"
+                steam_ovl.write_bytes(b"steam_streamed")
+                with patch.object(stage_data.stream_audio, "OVERLAY_SHA", stage_data.file_sha256(steam_ovl)):
+                    with self.assertRaises(SystemExit):
+                        stage_data.apply_audio_overlay(files, steam_ovl)
 
     def test_schema_files_requires_both_unity_2020_bins(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -186,8 +206,15 @@ class VitaStagingTests(unittest.TestCase):
             root = Path(tmp)
             ovl_sha = stage_data.stream_audio.OVERLAY_SHA
             files, pack, staging, fake_subst = self._make_fake_slim_env(root, audio_overlay_sha=ovl_sha)
+            res_orig_sha = staging["files"]["resources.assets"]["sha256"]
 
             with patch.object(stage_data, "subst", return_value=fake_subst):
+                # Unrecognized resources.assets SHA-256 fails closed even if overlay SHA is known.
+                with self.assertRaises(SystemExit):
+                    stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+
+            with patch.object(stage_data, "subst", return_value=fake_subst), \
+                 patch.object(stage_data.stream_audio, "ASSETS_SHA", res_orig_sha):
                 out, info = stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
                 by_name = {name: path for path, name in out}
                 self.assertNotIn("globalgamemanagers.assets.resS", by_name)
@@ -198,6 +225,7 @@ class VitaStagingTests(unittest.TestCase):
                 self.assertIn("radical-textures/textures.bin", by_name)
                 self.assertIn("radical-textures.required", by_name)
                 self.assertTrue(info["audio_overlay_applied"])
+                self.assertEqual(info["audio_overlay_sha256"], ovl_sha)
                 self.assertEqual(info["compacted_streams"], 1)
                 self.assertEqual(info["compacted_assets"], 1)
                 self.assertEqual(info["trimmed_files"], 1)
@@ -220,6 +248,34 @@ class VitaStagingTests(unittest.TestCase):
                 (pack / "staging.json").write_text(json.dumps(bad_staging), encoding="utf-8")
                 with self.assertRaises(SystemExit):
                     stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
+
+    def test_slim_gog_audio_overlay_accepts_gog_and_rejects_steam(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            gog_ovl = stage_data.stream_audio.GOG_OVERLAY_SHA
+            files, pack, staging, fake_subst = self._make_fake_slim_env(root, audio_overlay_sha=gog_ovl)
+            staging["build"] = "GOG build 59053193918415346"
+            (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
+            res_orig_sha = staging["files"]["resources.assets"]["sha256"]
+            fake_subst.verify_pack = lambda p: (
+                SimpleNamespace(
+                    build="GOG build 59053193918415346",
+                    containers=[("textures.bin", (pack / "textures.bin").stat().st_size)],
+                    textures=[object()],
+                ),
+                {"manifest.bin": staging["manifest_sha256"]},
+            )
+            with patch.object(stage_data, "subst", return_value=fake_subst), \
+                 patch.object(stage_data.stream_audio, "GOG_ASSETS_SHA", res_orig_sha):
+                _out, info = stage_data.slim(files, pack, "GOG build 59053193918415346", want_audio_overlay=True)
+                self.assertTrue(info["audio_overlay_applied"])
+                self.assertEqual(info["audio_overlay_sha256"], gog_ovl)
+
+                # Steam overlay SHA on GOG resources.assets must fail closed.
+                staging["compacted"][0]["audio_overlay_sha256"] = stage_data.stream_audio.OVERLAY_SHA
+                (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
+                with self.assertRaises(SystemExit):
+                    stage_data.slim(files, pack, "GOG build 59053193918415346", want_audio_overlay=True)
 
     def test_slim_rejects_unoverlaid_compacted_resources_when_audio_overlay_wanted(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -296,7 +352,8 @@ class VitaStagingTests(unittest.TestCase):
             ]
             (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
 
-            with patch.object(stage_data, "subst", return_value=fake_subst):
+            with patch.object(stage_data, "subst", return_value=fake_subst), \
+                 patch.object(stage_data.stream_audio, "ASSETS_SHA", staging["files"]["resources.assets"]["sha256"]):
                 out, info = stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
                 by_name = {name: path for path, name in out}
                 self.assertEqual(by_name["level3"], dec_lvl3.resolve())
@@ -397,7 +454,8 @@ class VitaStagingTests(unittest.TestCase):
             }]
             (pack / "staging.json").write_text(json.dumps(staging, indent=1), encoding="utf-8")
 
-            with patch.object(stage_data, "subst", return_value=fake_subst):
+            with patch.object(stage_data, "subst", return_value=fake_subst), \
+                 patch.object(stage_data.stream_audio, "ASSETS_SHA", staging["files"]["resources.assets"]["sha256"]):
                 out, info = stage_data.slim(files, pack, "Steam build 27089675", want_audio_overlay=True)
                 by_name = {name: path for path, name in out}
                 self.assertEqual(by_name["level15"], con_lvl15.resolve())

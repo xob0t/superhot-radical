@@ -1,5 +1,5 @@
 // In-browser .NET 11 WebAssembly managed AOT pipeline for SUPERHOT:
-//   Steam Unity 2020.3 SH_Data/Managed/*.dll
+//   Steam/GOG Unity 2020.3 SH_Data/Managed/*.dll
 //   -> Cecil passes on Assembly-CSharp, Assembly-CSharp-firstpass, UnityEngine.UI
 //   -> Roslyn SHCompat.dll (compiled against repaired game assemblies + shipped UnityEngine modules)
 //   -> Remaining 10 game/middleware assemblies + Cecil passes + forbid/forbid_native checks
@@ -97,13 +97,13 @@ public static partial class ShAotExports
                 "Platform", "ReflectionCompat", "ProgressAot", "StringCompat",
                 "VitaTunnelsLazy", "VitaInput", "VitaPostFX", "VitaScriptOpt", "ReflectionPreserve",
             },
-            new[] { "com.rlabrecque.steamworks.net" },
-            new[] { "steam_api", "User32", "XInputInterface", "InControlNative", "ConvexDecompositionDll" }),
+            new[] { "com.rlabrecque.steamworks.net", "GalaxyCSharp", "UnityEngine.UnityAnalyticsModule" },
+            new[] { "steam_api", "Galaxy64", "GalaxyCSharpGlue", "User32", "XInputInterface", "InControlNative", "ConvexDecompositionDll" }),
         new AssemblyPassSpec(
             "Assembly-CSharp-firstpass",
             new[] { "Platform", "JsonAot", "VitaPostFX", "VitaScriptOpt", "ReflectionPreserve" },
-            Array.Empty<string>(),
-            new[] { "PS4NativeReplays", "InputProvider", "openvr_api" }),
+            new[] { "com.rlabrecque.steamworks.net", "GalaxyCSharp" },
+            new[] { "PS4NativeReplays", "InputProvider", "openvr_api", "Galaxy64", "GalaxyCSharpGlue" }),
         new AssemblyPassSpec(
             "UnityEngine.UI",
             Array.Empty<string>(),

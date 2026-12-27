@@ -5,8 +5,8 @@
 // Radical's native SceNpTrophy icalls (Radical.Trophy.Unlock / Radical.Trophy.Available).
 //
 // Hooked by recovered/passes/Platform.cs (OfflineAchievements):
-//   - SteamSystemAchievements.SyncWithLocalState -> SHCompat.VitaTrophies.SyncState
-//   - SteamSystemAchievements.OnAchievementStateChanged -> SHCompat.VitaTrophies.OnStateChanged
+//   - SteamSystemAchievements / GOGSystemAchievements.SyncWithLocalState -> SHCompat.VitaTrophies.SyncState
+//   - SteamSystemAchievements / GOGSystemAchievements.OnAchievementStateChanged -> SHCompat.VitaTrophies.OnStateChanged
 //
 // All Radical.Trophy icalls are wrapped in try/catch and gated by Available() so PC runs
 // without RADICAL_TROPHIES_TEST=1 and .NET Framework offline tests never throw or spam logs.
@@ -108,7 +108,7 @@ namespace SHCompat
             return Unlock(trophyId);
         }
 
-        // Hooked into SteamSystemAchievements.OnAchievementStateChanged for every live unlock.
+        // Hooked into SteamSystemAchievements / GOGSystemAchievements.OnAchievementStateChanged for every live unlock.
         public static void OnStateChanged(AchievementState state, AchievementStateChangeType changeType)
         {
             try
@@ -123,7 +123,7 @@ namespace SHCompat
             }
         }
 
-        // Hooked into SteamSystemAchievements.SyncWithLocalState for save-load catch-up and
+        // Hooked into SteamSystemAchievements / GOGSystemAchievements.SyncWithLocalState for save-load catch-up and
         // legacy save migration. Radical's native SceNpTrophy worker deduplicates against
         // sceNpTrophyGetTrophyUnlockState, so already-unlocked Vita trophies do not re-toast.
         public static void SyncState(AchievementState localState)

@@ -179,20 +179,23 @@ public class Compat
         Check(!SHCompat.VitaTrophies.Unlock(0), "trophy Unlock rejects platinum id 0");
         Check(!SHCompat.VitaTrophies.Unlock(-1), "trophy Unlock rejects negative id");
 
-        var steam = new SteamSystemAchievements();
+        var asm = Assembly.Load("Assembly-CSharp");
+        var mgrType = asm.GetType("SteamSystemAchievements", false) ?? asm.GetType("GOGSystemAchievements", false);
+        Check(mgrType != null, "SteamSystemAchievements or GOGSystemAchievements exists");
+        var mgr = (ISystemAchievementsManager)Activator.CreateInstance(mgrType);
         var achieved = new AchievementState(AchievementID.ACH_SUBWAY) { Achieved = true };
         var online = new AchievementState(AchievementID.ACH_SUBWAY);
-        var synced = steam.SyncWithLocalState(achieved, online, null);
+        var synced = mgr.SyncWithLocalState(achieved, online, null);
         Check(synced.ID == AchievementID.ACH_SUBWAY && synced.Achieved,
               "repaired SyncWithLocalState preserves local state and invokes bridge cleanly");
         var unachieved = new AchievementState(AchievementID.ACH_BULLET_SHOT);
-        var syncedUnachieved = steam.SyncWithLocalState(unachieved, online, null);
+        var syncedUnachieved = mgr.SyncWithLocalState(unachieved, online, null);
         Check(syncedUnachieved.ID == AchievementID.ACH_BULLET_SHOT && !syncedUnachieved.Achieved,
               "repaired SyncWithLocalState preserves unachieved state");
 
         AchievementID callbackId = (AchievementID)255;
         bool callbackOk = false;
-        steam.OnAchievementStateChanged(
+        mgr.OnAchievementStateChanged(
             achieved, null, AchievementStateChangeType.Achieve,
             delegate(AchievementID id, AchievementResult res) {
                 callbackId = id;
@@ -200,8 +203,8 @@ public class Compat
             });
         Check(callbackId == AchievementID.ACH_SUBWAY && callbackOk,
               "repaired OnAchievementStateChanged invokes callback and bridge cleanly");
-        steam.OnAchievementStateChanged(unachieved, null, AchievementStateChangeType.Progress, null);
-        steam.OnAchievementStateChanged(achieved, null, AchievementStateChangeType.Reset, null);
+        mgr.OnAchievementStateChanged(unachieved, null, AchievementStateChangeType.Progress, null);
+        mgr.OnAchievementStateChanged(achieved, null, AchievementStateChangeType.Reset, null);
     }
 
     static void Main()

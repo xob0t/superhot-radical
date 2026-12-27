@@ -270,6 +270,80 @@ class CompactVitaStreamsTests(unittest.TestCase):
                         orig_path, cubemaps, orig_assets=orig_path, verify_audio_overlay=True,
                     )
 
+    def test_compact_pack_audio_overlay_build_matching_and_fail_closed(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            game = root / "game"
+            data = game / "SH_Data"
+            data.mkdir(parents=True)
+            res_bytes = b"GOG_ORIG_RESOURCES_ASSETS"
+            res_path = data / "resources.assets"
+            res_path.write_bytes(res_bytes)
+            res_sha = hashlib.sha256(res_bytes).hexdigest()
+
+            pack = root / "pack"
+            pack.mkdir()
+            man = pack / "manifest.bin"
+            man.write_bytes(b"MAN")
+            man_sha = hashlib.sha256(b"MAN").hexdigest()
+            staging = {
+                "build": "GOG build 59053193918415346",
+                "manifest_sha256": man_sha,
+                "streams": [],
+                "files": {
+                    "resources.assets": {
+                        "name": "resources.assets",
+                        "size": len(res_bytes),
+                        "sha256": res_sha,
+                    },
+                },
+            }
+            (pack / "staging.json").write_text(json.dumps(staging), encoding="utf-8")
+
+            gog_ovl = root / "gog_ovl.assets"
+            gog_ovl.write_bytes(b"GOG_STREAMED_OVERLAY")
+            gog_ovl_sha = hashlib.sha256(b"GOG_STREAMED_OVERLAY").hexdigest()
+            steam_ovl = root / "steam_ovl.assets"
+            steam_ovl.write_bytes(b"STEAM_STREAMED_OVERLAY")
+            steam_ovl_sha = hashlib.sha256(b"STEAM_STREAMED_OVERLAY").hexdigest()
+
+            fake_subst = SimpleNamespace(
+                verify_pack=lambda _p: (SimpleNamespace(textures=[]), {"manifest.bin": man_sha}),
+                skippable_streams=lambda _m, _i: [],
+            )
+            fake_inv = {"streams": [], "textures": []}
+
+            with patch.dict(sys.modules, {"subst": fake_subst}):
+                # Unrecognized resources.assets SHA-256 fails closed.
+                with self.assertRaisesRegex(ValueError, "unrecognized SHA-256"):
+                    cvs.compact_pack(
+                        game, pack, inv=fake_inv, use_audio_overlay=True,
+                        audio_overlay=gog_ovl, radical_root=root,
+                    )
+
+                with patch.multiple(
+                    stream_audio,
+                    GOG_ASSETS_SHA=res_sha,
+                    GOG_OVERLAY_SHA=gog_ovl_sha,
+                    OVERLAY_SHA=steam_ovl_sha,
+                ):
+                    # Steam overlay supplied for GOG resources.assets must fail closed.
+                    with self.assertRaisesRegex(ValueError, "audio overlay .* has SHA-256"):
+                        cvs.compact_pack(
+                            game, pack, inv=fake_inv, use_audio_overlay=True,
+                            audio_overlay=steam_ovl, radical_root=root,
+                        )
+
+                    # Matching GOG overlay succeeds.
+                    summary = cvs.compact_pack(
+                        game, pack, inv=fake_inv, use_audio_overlay=True,
+                        audio_overlay=gog_ovl, radical_root=root,
+                    )
+                    self.assertEqual(summary["streams_compacted"], 0)
+                    self.assertTrue(summary["audio_overlay"])
+
 
 if __name__ == "__main__":
     unittest.main()

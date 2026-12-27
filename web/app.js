@@ -3,8 +3,8 @@
 // Cubemap streams, QEM decimation, static-batch consolidation, cg-jobs.bin, LiveArea art, and 25 trophies,
 // and streams SUPERHOT.vpk directly to disk with zero encrypted base assets.
 import { ZipStreamWriter } from './zip_stream.js';
-import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=4';
-import { readBaseManifest, writeVpk } from './vpk.js?v=4';
+import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=5';
+import { readBaseManifest, writeVpk } from './vpk.js?v=5';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
 
@@ -68,7 +68,7 @@ function renderProgress() {
 function render() {
   const { state } = ui;
   const working = state === 'building' || state === 'saving';
-  const icon = working ? 'favicon-rec.svg?v=4' : 'favicon.svg?v=4';
+  const icon = working ? 'favicon-rec.svg?v=5' : 'favicon.svg?v=5';
   if (el.favicon && !el.favicon.href.endsWith(icon)) el.favicon.href = icon;
 
   el.heading.textContent = {
@@ -130,7 +130,7 @@ function stopAotWorker() {
 
 function callPy(fn, ...args) {
   if (!workerClient) {
-    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=4', { type: 'module' }), {
+    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=5', { type: 'module' }), {
       onLine(text) {
         logLine(text);
         render();
@@ -173,7 +173,7 @@ async function readManagedDlls(seq, filesMap) {
 }
 
 async function withAotWorker(run) {
-  const aotClient = attachCoordinatorWorker(new Worker('aot_sh_worker.js?v=4', { type: 'module' }), {
+  const aotClient = attachCoordinatorWorker(new Worker('aot_sh_worker.js?v=5', { type: 'module' }), {
     onLine(text) {
       logLine(text);
       render();
@@ -250,8 +250,8 @@ function scanFileEntries(rootName, fileEntries) {
     if (byLower.has('globalgamemanagers')) {
       throw new Error(`You selected the inner "${DATA_DIR}" folder. Select its parent "SUPERHOT" folder instead.`);
     }
-    throw new Error(`${EXE_NAME} not found in "${rootName}". Select your Steam "SUPERHOT" folder `
-      + '(Steam: right-click SUPERHOT, Manage, Browse local files).');
+    throw new Error(`${EXE_NAME} not found in "${rootName}". Select your Steam or GOG "SUPERHOT" folder `
+      + '(Steam: right-click SUPERHOT, Manage, Browse local files; GOG: the folder containing SH.exe).');
   }
 
   const dataPrefixLower = `${DATA_DIR.toLowerCase()}/`;
@@ -398,9 +398,10 @@ async function startFromEntries(rootName, fileEntries, started = Date.now()) {
     return;
   }
 
-  logLine(`Vita base: ${base.titleId} · dn2cpp browser AOT · ${base.build} (Radical ${base.radicalSources.slice(0, 12)}..., sdk-${base.aotToolchain.sdk_variant})`);
+  const supportedLabel = (base.builds && base.builds.length ? base.builds : [base.build]).join(' / ');
+  logLine(`Vita base: ${base.titleId} · dn2cpp browser AOT · ${supportedLabel} (Radical ${base.radicalSources.slice(0, 12)}..., sdk-${base.aotToolchain.sdk_variant})`);
   logLine(`Folder "${rootName}": ${picked.length} files mounted via WORKERFS`);
-  ui.note = ['', 'Verifying Steam build SHA-256…'];
+  ui.note = ['', 'Verifying game build SHA-256…'];
   render();
 
   let verdict;

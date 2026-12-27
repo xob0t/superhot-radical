@@ -1527,6 +1527,32 @@ class VitaPackAndPassTests(unittest.TestCase):
             ):
                 self.assertIn(expected, acs_log)
 
+    def test_platform_pass_supports_gog_galaxy_and_vita_trophies(self):
+        platform_src = (REPO / "recovered" / "passes" / "Platform.cs").read_text(encoding="utf-8")
+        self.assertIn('const string Galaxy = "GalaxyCSharp";', platform_src)
+        self.assertIn('const string Analytics = "UnityEngine.UnityAnalyticsModule";', platform_src)
+        self.assertIn('"GOGSystemAccount"', platform_src)
+        self.assertIn('"GOGSystemAchievements"', platform_src)
+        self.assertIn('"AnalProbe"', platform_src)
+        self.assertIn("PruneDerivedTypes(module, Galaxy, log, errors)", platform_src)
+        self.assertIn('"Galaxy64"', platform_src)
+        self.assertIn('"GalaxyCSharpGlue"', platform_src)
+
+        menu_src = (REPO / "recovered" / "passes" / "VitaMenuCompat.cs").read_text(encoding="utf-8")
+        self.assertIn("if (update == null && preApply == null && apply == null)", menu_src)
+
+        acs_log_path = WORK / "recovered" / "repair-Assembly-CSharp.log"
+        if acs_log_path.is_file():
+            acs_log = acs_log_path.read_text(encoding="utf-8")
+            self.assertIn("OFFLINE trophy hook", acs_log)
+            self.assertIn("SHCompat.VitaTrophies::SyncState", acs_log)
+            self.assertIn("SHCompat.VitaTrophies::OnStateChanged", acs_log)
+            self.assertIn("written: GalaxyCSharp: 0 members at 0 sites in 0 methods; 0 other references", acs_log)
+            self.assertIn("written: com.rlabrecque.steamworks.net: 0 members at 0 sites in 0 methods; 0 other references", acs_log)
+            self.assertIn("written: UnityEngine.UnityAnalyticsModule: 0 members at 0 sites in 0 methods; 0 other references", acs_log)
+            self.assertIn("Galaxy64*", acs_log)
+            self.assertIn("GalaxyCSharpGlue*", acs_log)
+
 
 if __name__ == "__main__":
     unittest.main()

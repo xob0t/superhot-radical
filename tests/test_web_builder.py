@@ -59,13 +59,33 @@ class TestGamePackPin(unittest.TestCase):
         doc = stage_web.load_game_pack()
         self.assertEqual(doc["format"], 1)
         self.assertEqual(doc["vita"]["title_id"], "SPHT00001")
-        newest = doc["game"]["builds"][-1]
-        self.assertEqual(newest["name"], "Steam build 27089675")
-        files = newest["files"]
-        for rel, sha in files.items():
-            self.assertEqual(len(sha), 64, rel)
-            int(sha, 16)
-        self.assertIn("SH_Data/Managed/Assembly-CSharp.dll", files)
+        builds = {b["name"]: b for b in doc["game"]["builds"]}
+        self.assertIn("Steam build 27089675", builds)
+        self.assertIn("GOG build 59053193918415346", builds)
+        for bname, b in builds.items():
+            self.assertEqual(len(b["binary"]), 64, bname)
+            int(b["binary"], 16)
+            files = b["files"]
+            for rel, sha in files.items():
+                self.assertEqual(len(sha), 64, f"{bname}:{rel}")
+                int(sha, 16)
+            self.assertIn("SH_Data/Managed/Assembly-CSharp.dll", files)
+        self.assertIn(
+            "SH_Data/Managed/com.rlabrecque.steamworks.net.dll",
+            builds["Steam build 27089675"]["files"],
+        )
+        self.assertIn(
+            "SH_Data/Managed/GalaxyCSharp.dll",
+            builds["GOG build 59053193918415346"]["files"],
+        )
+        by_asm = {a["name"]: a for a in doc["assemblies"]}
+        self.assertIn("GalaxyCSharp", by_asm["Assembly-CSharp"]["forbid"])
+        self.assertIn("com.rlabrecque.steamworks.net", by_asm["Assembly-CSharp"]["forbid"])
+        self.assertIn("Galaxy64", by_asm["Assembly-CSharp"]["forbid_native"])
+        self.assertIn("GalaxyCSharpGlue", by_asm["Assembly-CSharp"]["forbid_native"])
+        self.assertIn("GalaxyCSharp", by_asm["Assembly-CSharp-firstpass"]["forbid"])
+        self.assertIn("Galaxy64", by_asm["Assembly-CSharp-firstpass"]["forbid_native"])
+        self.assertIn("GalaxyCSharpGlue", by_asm["Assembly-CSharp-firstpass"]["forbid_native"])
 
 
 class TestTextureCodecs(unittest.TestCase):
@@ -241,6 +261,163 @@ class TestBuilderHelpers(unittest.TestCase):
             self.assertFalse(bad["ok"])
             self.assertIn("Assembly-CSharp.dll", bad["error"])
 
+    def test_inspect_multi_build_steam_and_gog_and_root_exclusions(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            sh_exe = b"MZ-SHARED-SH-EXE"
+            steam_asm = b"MZ-STEAM-ASM"
+            steam_ggm = b"STEAM-GGM"
+            steam_sdk = b"STEAMWORKS-NET"
+            gog_asm = b"MZ-GOG-ASM"
+            gog_ggm = b"GOG-GGM"
+            gog_sdk = b"GALAXY-CSHARP"
+
+            gp = root / "game-pack.json"
+            gp.write_text(json.dumps({
+                "format": 1,
+                "game": {
+                    "binary": "SH.exe",
+                    "managed_dir": "SH_Data/Managed",
+                    "builds": [
+                        {
+                            "name": "Steam build 27089675",
+                            "binary": sha256_bytes(sh_exe),
+                            "files": {
+                                "SH_Data/Managed/Assembly-CSharp.dll": sha256_bytes(steam_asm),
+                                "SH_Data/Managed/com.rlabrecque.steamworks.net.dll": sha256_bytes(steam_sdk),
+                                "SH_Data/globalgamemanagers": sha256_bytes(steam_ggm),
+                            },
+                        },
+                        {
+                            "name": "GOG build 59053193918415346",
+                            "binary": sha256_bytes(sh_exe),
+                            "files": {
+                                "SH_Data/Managed/Assembly-CSharp.dll": sha256_bytes(gog_asm),
+                                "SH_Data/Managed/GalaxyCSharp.dll": sha256_bytes(gog_sdk),
+                                "SH_Data/globalgamemanagers": sha256_bytes(gog_ggm),
+                            },
+                        },
+                    ],
+                },
+            }), encoding="utf-8")
+
+            def make_install(name, asm, sdk_name, sdk_bytes, ggm, extra=()):
+                g = root / name
+                (g / "SH_Data" / "Managed").mkdir(parents=True)
+                (g / "SH_Data" / "Resources").mkdir(parents=True)
+                (g / "SH.exe").write_bytes(sh_exe)
+                (g / "SH_Data" / "Managed" / "Assembly-CSharp.dll").write_bytes(asm)
+                (g / "SH_Data" / "Managed" / sdk_name).write_bytes(sdk_bytes)
+                (g / "SH_Data" / "globalgamemanagers").write_bytes(ggm)
+                (g / "SH_Data" / "globalgamemanagers.assets").write_bytes(b"GGMA")
+                (g / "SH_Data" / "resources.assets").write_bytes(b"RES")
+                (g / "SH_Data" / "Resources" / "unity_builtin_extra").write_bytes(b"UBE")
+                (g / "SH_Data" / "Resources" / "unity default resources").write_bytes(b"UDR")
+                (g / "SH_Data" / "level0").write_bytes(b"LVL0")
+                for rel, data in extra:
+                    p = g / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_bytes(data)
+                return g
+
+            steam_game = make_install(
+                "SteamSH", steam_asm, "com.rlabrecque.steamworks.net.dll", steam_sdk, steam_ggm,
+            )
+            gog_game = make_install(
+                "GogSH", gog_asm, "GalaxyCSharp.dll", gog_sdk, gog_ggm,
+                extra=[
+                    ("SUPERHOT.exe", b"ELECTRON-LAUNCHER"),
+                    ("goggame-1456141688.info", b"{}"),
+                    ("locales/en-US.pak", b"PAK"),
+                    ("ffmpeg.dll", b"FFMPEG"),
+                ],
+            )
+            all_builds = ["Steam build 27089675", "GOG build 59053193918415346"]
+
+            with patch.object(builder, "_read_build_settings_scene_count", return_value=1), \
+                    patch.object(builder, "_read_serialized_externals", return_value=[]):
+                # Multi-build list matches Steam and GOG to their exact build names.
+                res_steam = builder.inspect(steam_game, gp, all_builds)
+                self.assertTrue(res_steam["ok"], res_steam)
+                self.assertEqual(res_steam["build"], "Steam build 27089675")
+
+                res_gog = builder.inspect(gog_game, gp, all_builds)
+                self.assertTrue(res_gog["ok"], res_gog)
+                self.assertEqual(res_gog["build"], "GOG build 59053193918415346")
+
+                # site_build=None checks all builds in game-pack.json.
+                res_gog_none = builder.inspect(gog_game, gp, None)
+                self.assertTrue(res_gog_none["ok"], res_gog_none)
+                self.assertEqual(res_gog_none["build"], "GOG build 59053193918415346")
+
+                # Unknown build name in site manifest fails closed.
+                bad_site = builder.inspect(gog_game, gp, ["Unknown build 999"])
+                self.assertFalse(bad_site["ok"])
+                self.assertIn("Unknown build 999", bad_site["error"])
+
+                # Tampered GOG GalaxyCSharp.dll fails and names both supported builds.
+                (gog_game / "SH_Data" / "Managed" / "GalaxyCSharp.dll").write_bytes(b"TAMPERED")
+                bad_gog = builder.inspect(gog_game, gp, all_builds)
+                self.assertFalse(bad_gog["ok"])
+                self.assertIn("GalaxyCSharp.dll", bad_gog["error"])
+                self.assertIn("GOG build 59053193918415346", bad_gog["error"])
+
+            # Verify web/app.js scanFileEntries excludes GOG Electron root files & desktop plugins.
+            node = shutil.which("node")
+            if node:
+                site_dir = root / "site"
+                stage_web.assemble_site(site_dir, radical_root=RADICAL)
+                app_js = site_dir / "web" / "app.js"
+                with app_js.open("a", encoding="utf-8") as fh:
+                    fh.write("\nexport { scanFileEntries, entriesFromFileList };\n")
+                script = r"""
+import assert from 'node:assert/strict';
+const ids = 'favicon version heading hint status drop drop-label drag-hint save save-label cancel progress log-box log dir-input meter step counter';
+globalThis.document = {
+  body: { classList: { toggle() {} } },
+  querySelectorAll: () => ids.split(' ').map((id) => ({ id, href: '', classList: { toggle() {} }, addEventListener() {} })),
+  addEventListener() {},
+};
+globalThis.window = { showSaveFilePicker() {} };
+globalThis.fetch = async () => ({ ok: false });
+const { scanFileEntries, entriesFromFileList } = await import(process.argv[1]);
+const rawFiles = [
+  'SUPERHOT/SH.exe',
+  'SUPERHOT/UnityPlayer.dll',
+  'SUPERHOT/SUPERHOT.exe',
+  'SUPERHOT/goggame-1456141688.info',
+  'SUPERHOT/ffmpeg.dll',
+  'SUPERHOT/chrome_100_percent.pak',
+  'SUPERHOT/locales/en-US.pak',
+  'SUPERHOT/resources/app.asar',
+  'SUPERHOT/SH_Data/globalgamemanagers',
+  'SUPERHOT/SH_Data/Managed/Assembly-CSharp.dll',
+  'SUPERHOT/SH_Data/Managed/GalaxyCSharp.dll',
+  'SUPERHOT/SH_Data/Plugins/x86_64/Galaxy64.dll',
+  'SUPERHOT/SH_Data/Plugins/x86_64/GalaxyCSharpGlue.dll',
+  'SUPERHOT/SH_Data/FFMPEGEncoding/ffmpeg.exe',
+  'SUPERHOT/SH_Data/StreamingAssets/IDENT.mp4',
+  'SUPERHOT/SH_Data/StreamingAssets/SaveIcon.png',
+].map((p) => ({ name: p.split('/').pop(), webkitRelativePath: p, size: 4 }));
+const { rootName, entries } = entriesFromFileList(rawFiles);
+const picked = scanFileEntries(rootName, entries).map((e) => e.relPath).sort();
+assert.deepEqual(picked, [
+  'SH.exe',
+  'SH_Data/Managed/Assembly-CSharp.dll',
+  'SH_Data/Managed/GalaxyCSharp.dll',
+  'SH_Data/StreamingAssets/SaveIcon.png',
+  'SH_Data/globalgamemanagers',
+  'UnityPlayer.dll',
+]);
+console.log('GOG_SCAN_OK');
+"""
+                r = subprocess.run([node, "--input-type=module", "-e", script, app_js.as_uri()],
+                                   capture_output=True, text=True, check=False)
+                self.assertEqual(r.returncode, 0, f"stdout={r.stdout}\nstderr={r.stderr}")
+                self.assertEqual(r.stdout.strip(), "GOG_SCAN_OK")
+
     def test_isolated_pyodide_layout_imports(self):
         with tempfile.TemporaryDirectory() as td:
             site = Path(td) / "site"
@@ -396,6 +573,23 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
             self.assertEqual(manifest["aot_toolchain"]["sdk_variant"], "3d")
             self.assertNotIn("encryption", manifest)
             self.assertEqual(export_base.read_sfo_title_id((base / "param.sfo").read_bytes()), "SPHT00001")
+
+            # validate_base_dir rejects duplicate/mismatched builds and unknown primary build.
+            mpath = base / "base-manifest.json"
+            orig_m_text = mpath.read_text(encoding="utf-8")
+            try:
+                for mut in (
+                    lambda d: d.__setitem__("builds", [d["build"], d["build"]]),
+                    lambda d: d.__setitem__("builds", [d["build"]]),
+                    lambda d: d.__setitem__("build", "Unknown build 999"),
+                ):
+                    bad_m = json.loads(orig_m_text)
+                    mut(bad_m)
+                    mpath.write_text(json.dumps(bad_m), encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "game-pack.json"):
+                        stage_web.validate_base_dir(base, radical_root=RADICAL)
+            finally:
+                mpath.write_text(orig_m_text, encoding="utf-8")
 
             paths = {e["path"] for e in manifest["files"]}
             for forbidden in ("eboot.bin", "plan.json", "asset-patches.bin", "cg-jobs.bin", "shader-cache.bin"):
@@ -568,6 +762,78 @@ const ok = readBaseManifest({json.dumps(manifest)});
 assert.equal(ok.titleId, 'SPHT00001');
 assert.equal(ok.aotToolchain.sdk_variant, '3d');
 assert.equal(ok.vpkEntries.some(([d]) => d === 'eboot.bin'), false);
+assert.ok(Array.isArray(ok.builds) && ok.builds.length >= 2 && ok.builds.includes(ok.build));
+
+// Multi-build manifest validation: legacy single-build works; empty/duplicate/non-string/mismatched/missing fail.
+const legacyM = structuredClone({json.dumps(manifest)});
+delete legacyM.builds;
+assert.deepEqual(readBaseManifest(legacyM).builds, [legacyM.build]);
+for (const mutate of [
+  (m) => {{ m.builds = []; }},
+  (m) => {{ m.builds = [m.build, m.build]; }},
+  (m) => {{ m.builds = [m.build, 42]; }},
+  (m) => {{ m.builds = ['Only Other Build']; }},
+  (m) => {{ delete m.builds; delete m.build; }},
+]) {{
+  const m = structuredClone({json.dumps(manifest)});
+  mutate(m);
+  assert.throws(() => readBaseManifest(m));
+}}
+
+// Verify pyrun.checkInstall passes pinned.builds when present and falls back to pinned.build on legacy manifests.
+const seenBuildArgs = [];
+const fsDirs = new Set();
+const fakeCheckPy = {{
+  FS: {{
+    analyzePath: (p) => ({{ exists: fsDirs.has(p) }}),
+    mkdir: (p) => {{ fsDirs.add(p); }},
+    mkdirTree: (p) => {{ fsDirs.add(p); }},
+    writeFile: () => {{}},
+  }},
+  globals: {{
+    get(name) {{
+      assert.equal(name, 'builder');
+      return {{
+        inspect(_g, _b, buildArg) {{
+          seenBuildArgs.push(buildArg);
+          return {{ toJs: () => ({{ ok: true, build: 'GOG build 59053193918415346' }}), destroy() {{}} }};
+        }},
+        destroy() {{}},
+      }};
+    }},
+  }},
+}};
+const emptyBytes = new Uint8Array(0);
+const emptySha = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
+const liveareaBytes = new TextEncoder().encode(JSON.stringify({{ sources: {{ 'capsule.jpg': {{ sha256: emptySha }} }} }}));
+const liveareaSha = await (async () => {{
+  const dig = new Uint8Array(await crypto.subtle.digest('SHA-256', liveareaBytes));
+  return [...dig].map((b) => b.toString(16).padStart(2, '0')).join('');
+}})();
+const cgBytes = new TextEncoder().encode('radical-cg-programs 1\\nprogram\\tSH/Test\\t0\\t-\\ta.vert.cg\\tb.frag.cg\\n');
+const cgSha = await (async () => {{
+  const dig = new Uint8Array(await crypto.subtle.digest('SHA-256', cgBytes));
+  return [...dig].map((b) => b.toString(16).padStart(2, '0')).join('');
+}})();
+const fakeFiles = [
+  {{ path: 'game-pack.json', size: 0, sha256: emptySha }},
+  {{ path: 'livearea.json', size: liveareaBytes.byteLength, sha256: liveareaSha }},
+  {{ path: 'trophies.json', size: 0, sha256: emptySha }},
+  {{ path: 'trophy_icons.zip', size: 0, sha256: emptySha }},
+  {{ path: 'builtin-cg.json', size: 0, sha256: emptySha }},
+  {{ path: 'cg/cg-programs.txt', size: cgBytes.byteLength, sha256: cgSha }},
+  {{ path: 'cg/a.vert.cg', size: 0, sha256: emptySha }},
+  {{ path: 'cg/b.frag.cg', size: 0, sha256: emptySha }},
+  {{ path: 'store/capsule.jpg', size: 0, sha256: emptySha }},
+];
+const fakeFetch = async (rel) => {{
+  if (rel.endsWith('livearea.json')) return liveareaBytes;
+  if (rel.endsWith('cg-programs.txt')) return cgBytes;
+  return emptyBytes;
+}};
+await pyrun.checkInstall(fakeCheckPy, {{ fetchBytes: fakeFetch, pinned: {{ build: 'Steam', builds: ['Steam', 'GOG'], files: fakeFiles }}, gameDir: '/game' }});
+await pyrun.checkInstall(fakeCheckPy, {{ fetchBytes: fakeFetch, pinned: {{ build: 'Steam', files: fakeFiles }}, gameDir: '/game' }});
+assert.deepEqual(seenBuildArgs, [['Steam', 'GOG'], 'Steam']);
 
 const declaredCg = parseDeclaredCgPrograms({json.dumps(cg_text)});
 assert.ok(declaredCg.size > 50);
@@ -1162,6 +1428,17 @@ assert.deepEqual(dlls, names.map((n) => [n, n]));
             job = (".", "level0", None, {10}, "", 1024, 512, 1024)
             with self.assertRaises(MemoryError):
                 list(bvt.iter_file(job))
+
+        # Non-iterable / duplicate site_build returns a clean structured error (never TypeError).
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            base = root / "base"
+            base.mkdir()
+            shutil.copy2(REPO / "recovered" / "game-pack.json", base / "game-pack.json")
+            for bad_site_build in (123, ["Steam build 27089675", "Steam build 27089675"]):
+                res = builder.inspect(root, base / "game-pack.json", bad_site_build)
+                self.assertFalse(res["ok"])
+                self.assertIn("invalid builds list", res["error"])
 
         # Verify worker.js propagates coordinator validation refusals without retrying,
         # pyrun.js ignores post-termination messages, and aot_sh_worker.js passes the same

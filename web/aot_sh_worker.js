@@ -1,5 +1,5 @@
 // SUPERHOT zero-encryption in-browser PS Vita AOT worker.
-// Compiles the player's Steam SH_Data/Managed/*.dll -> repaired IL + SHCompat.dll -> C++17 (ShAotWasm)
+// Compiles the player's SH_Data/Managed/*.dll (Steam or GOG) -> repaired IL + SHCompat.dll -> C++17 (ShAotWasm)
 // -> ARMv7-A Cortex-A9 NEON .o (llvm.wasm + AotCompilePool) -> ld.lld --target2=rel against sdk-3d
 // -> vita-elf-create.wasm -> relpack.js -> fself.js -> eboot.bin.
 'use strict';
@@ -8,7 +8,7 @@ import { bindWorkerApi, downloadBytes } from './worker_helpers.js';
 import { gunzipBytes, unpackTarGz } from './aot_tar.js';
 import { buildVitaEboot, detectCxxVersion, recommendWorkerCount } from './aot_compile.js';
 import { createBrowserCompilePool } from './aot_pool.js';
-import { loadShAotWasm } from './sh_aot_wasm.mjs?v=4';
+import { loadShAotWasm } from './sh_aot_wasm.mjs?v=5';
 
 const HINT = 'Stage the site with: python -I scripts/vita/stage_web.py --stage-open-base';
 const fetchBytes = (url) => downloadBytes(url, HINT);
