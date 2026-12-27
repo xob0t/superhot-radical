@@ -1106,7 +1106,7 @@ assert.deepEqual(dlls, names.map((n) => [n, n]));
         self.assertEqual(set(splits[0]["files"]) & set(splits[1]["files"]), set())
         self.assertEqual(set(splits[0]["files"]) | set(splits[1]["files"]), {"level0", "level1", "sharedassets0.assets"})
 
-        with tempfile.TemporaryDirectory() as td, patch.object(bvt, "build_file", side_effect=fake_build_file):
+        with tempfile.TemporaryDirectory() as td, patch.object(bvt, "iter_file", side_effect=fake_build_file):
             root = Path(td)
             game = root / "game"
             (game / "SH_Data").mkdir(parents=True)
@@ -1138,13 +1138,42 @@ assert.deepEqual(dlls, names.map((n) => [n, n]));
                 (serial_out / "textures.bin").read_bytes(),
             )
 
+        # MemoryError during texture decode must propagate (never convert to Refused) so
+        # parallel Pyodide helper OOMs fall back to 1-worker serial mode.
+        class _FakeTex:
+            m_Name = "big_atlas"
+            m_Width = 8192
+            m_Height = 8192
+            m_IsReadable = False
+
+        class _FakeObj:
+            path_id = 10
+            assets_file = type("_F", (), {"name": "level0"})()
+            type = type("_T", (), {"name": "Texture2D"})()
+
+            def read(self):
+                return _FakeTex()
+
+        class _FakeEnv:
+            objects = [_FakeObj()]
+
+        with patch("UnityPy.load", return_value=_FakeEnv()), \
+             patch.object(bvt, "texture_bytes", side_effect=MemoryError("pyodide oom")):
+            job = (".", "level0", None, {10}, "", 1024, 512, 1024)
+            with self.assertRaises(MemoryError):
+                list(bvt.iter_file(job))
+
         # Verify worker.js propagates coordinator validation refusals without retrying,
-        # and aot_sh_worker.js enables PCH template instantiation + timing logs.
+        # pyrun.js ignores post-termination messages, and aot_sh_worker.js passes the same
+        # PCH template instantiation flags to both the compile pool and buildVitaEboot.
         worker_js = (REPO / "web" / "worker.js").read_text(encoding="utf-8")
         self.assertIn("if (error instanceof BuildFailure || error?.type === 'Refused') throw error;", worker_js)
         self.assertIn("bufferWorkerReads(py.FS.filesystems.WORKERFS);", worker_js)
+        pyrun_js = (REPO / "web" / "pyrun.js").read_text(encoding="utf-8")
+        self.assertIn("if (dead) return;", pyrun_js)
         aot_worker_js = (REPO / "web" / "aot_sh_worker.js").read_text(encoding="utf-8")
-        self.assertIn("extraCcFlags: ['-fpch-instantiate-templates']", aot_worker_js)
+        self.assertIn("const extraCcFlags = ['-fpch-instantiate-templates'];", aot_worker_js)
+        self.assertIn("extraFlags: extraCcFlags", aot_worker_js)
         self.assertIn("ARM timings: header", aot_worker_js)
         csproj = (REPO / "tools" / "web-aot" / "ShAotWasm.csproj").read_text(encoding="utf-8")
         self.assertIn("<RunAOTCompilation>true</RunAOTCompilation>", csproj)

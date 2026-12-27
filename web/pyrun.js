@@ -233,6 +233,7 @@ export function attachCoordinatorWorker(worker, { onLine = () => {}, onStep = ()
   }
 
   worker.addEventListener('message', ({ data }) => {
+    if (dead) return;
     if (!data || typeof data !== 'object') {
       failAll('The builder received a malformed worker message. Close other tabs and try again.');
       return;

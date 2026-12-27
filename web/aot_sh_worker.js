@@ -184,6 +184,9 @@ bindWorkerApi({
       ? Math.min(8, Math.floor(navigator.hardwareConcurrency / 2))
       : recommendWorkerCount({ maxWorkers: 6 });
     const workerUrl = new URL('./aot_worker.js', self.location.href).href;
+    // Instantiate shared templates once while writing the PCH, and pass the
+    // exact same flags to the compile pool for every translation unit.
+    const extraCcFlags = ['-fpch-instantiate-templates'];
     const compilePool = createBrowserCompilePool({
       workerUrl,
       workerCount,
@@ -191,6 +194,7 @@ bindWorkerApi({
       headers: headersMap,
       generatedH,
       cxxVersion,
+      extraFlags: extraCcFlags,
     });
 
     line(`Compiling for ARMv7 with ${workerCount} workers`);
@@ -203,9 +207,7 @@ bindWorkerApi({
       cppFiles,
       cxxVersion,
       compilePool,
-      // Instantiate shared templates once while writing the PCH. The pool
-      // uses the same flags for every translation unit that consumes it.
-      extraCcFlags: ['-fpch-instantiate-templates'],
+      extraCcFlags,
       fselfOptions: { safe: true },
       onProgress: ({ stage, done, total, fraction, text }) => {
         if (stage !== 'compile' || !done || done % 32 === 0 || done === total) line(text);

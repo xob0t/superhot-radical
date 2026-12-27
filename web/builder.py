@@ -331,7 +331,7 @@ def build_texture_pack(data_dir, build_name, inv, out_dir, log, progress, frac=(
     by_format = collections.Counter()
     lo, hi = frac
     for i, job in enumerate(jobs):
-        for key, info, fmt, w, h, mips, texels, decision in bvt.build_file(job):
+        for key, info, fmt, w, h, mips, texels, decision in bvt.iter_file(job):
             if info is None:
                 raise Refused(f"{key[0]} {key[1]} ({decision.get('name', '?')}): not decoded: {decision.get('error')}")
             asset = subst.AssetInfo(**info)

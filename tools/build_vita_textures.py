@@ -162,7 +162,7 @@ def encode_mip_chain(subst_mod, rgba, fmt, mips, *, premultiply_alpha=True):
         out, level = [], rgba
         for m in range(mips):
             if m:
-                level = subst_mod.downsample(level, premultiply_alpha=premultiply_alpha) if premultiply_alpha else _downsample_straight(level)
+                level = subst_mod.downsample(level) if premultiply_alpha else _downsample_straight(level)
             out.append(_encode_level(subst_mod, level, fmt))
         return b"".join(out)
     if premultiply_alpha:
@@ -287,8 +287,8 @@ def decode_rgba(tex, raw: bytes):
     return np.ascontiguousarray(a[::-1])
 
 
-def build_file(job):
-    """Worker: decode, resample, and encode a chunk of Texture2Ds from one serialized file."""
+def iter_file(job):
+    """Streaming worker: decode, resample, and encode a chunk of Texture2Ds one at a time."""
     data_dir, name, only, path_ids, radical_root, max_size, lightmap_cap, alpha8_cap = job
     if radical_root:
         subst_dir = str(Path(radical_root) / "tools" / "texture-subst")
@@ -304,7 +304,6 @@ def build_file(job):
         "RGBA4444": w_subst.RGBA4444, "RGBA8": w_subst.RGBA8, "A8": w_subst.A8, "R8": w_subst.R8,
     }
     env = UnityPy.load(str(Path(data_dir) / name))
-    out = []
     for obj in env.objects:
         if obj.assets_file.name != name or obj.type.name != "Texture2D":
             continue
@@ -319,8 +318,10 @@ def build_file(job):
         try:
             raw = texture_bytes(Path(data_dir), tex)
             rgba = decode_rgba(tex, raw)
+        except MemoryError:
+            raise
         except Exception as e:  # noqa: BLE001
-            out.append(((name, obj.path_id), None, None, 0, 0, 0, None, {"name": tex.m_Name, "error": str(e)}))
+            yield ((name, obj.path_id), None, None, 0, 0, 0, None, {"name": tex.m_Name, "error": str(e)})
             continue
         sha = hashlib.sha256(raw).digest()
         info = w_subst.asset_info(tex, sha)
@@ -351,9 +352,13 @@ def build_file(job):
             "texel_bytes": len(texels),
             "seconds": round(time.time() - t0, 3),
         }
-        out.append(((name, obj.path_id), info.__dict__, fmt, w, h, mips, texels, decision))
-        del rgba, level, raw
-    return out
+        yield ((name, obj.path_id), info.__dict__, fmt, w, h, mips, texels, decision)
+        del rgba, level, raw, texels
+
+
+def build_file(job):
+    """Worker: decode, resample, and encode a chunk of Texture2Ds from one serialized file."""
+    return list(iter_file(job))
 
 
 def plan_jobs(textures, data_dir: Path, only, radical_root: Path | None, max_size, lightmap_cap, alpha8_cap,
