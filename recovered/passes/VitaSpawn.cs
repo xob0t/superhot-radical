@@ -55,7 +55,7 @@ static class VitaSpawn
         il.InsertBefore(end, il.Create(OpCodes.Call, warm));
         changed.Add(awake);
         changed.Add(spawn);
-        log.Add("VitaSpawn: prewarm up to two inactive enemies for later factory spawns on Vita");
+        log.Add("VitaSpawn: prewarm up to four inactive enemies for later factory spawns on Vita");
         return 2;
     }
 }

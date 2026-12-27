@@ -3,6 +3,7 @@
 import math
 from pathlib import Path
 import random
+import re
 import subprocess
 import unittest
 
@@ -444,6 +445,22 @@ class CoreCombatRepairedILTests(unittest.TestCase):
             errors="replace",
         )
         return out
+
+    def test_body_hierarchy_is_collected_once_after_head_replacement(self):
+        for method, element in (("PejAiBody::Start()", "BodyPart"),
+                                ("PejAiAnimator::ChangeLayerToDead()", "UnityEngine.Transform")):
+            with self.subTest(method=method):
+                il = self._dump(method)
+                query = f"::GetComponentsInChildren<{element}>()"
+                self.assertEqual(il.count(query), 1)
+                store = re.search(re.escape(query) + r"\s+IL_\w+: stloc (V\d+)", il)
+                self.assertIsNotNone(store)
+                # Both the indexed access and the loop bound use that same array.
+                self.assertEqual(len(re.findall(r"ldloc " + store[1] + r"\b", il)), 2)
+                if element == "BodyPart":
+                    self.assertLess(il.index("::ReplaceHead("), il.index(query))
+                    for component in ("Collider", "Rigidbody"):
+                        self.assertEqual(il.count(f"::GetComponents<UnityEngine.{component}>()"), 1)
 
     def test_repaired_apphotswitch_has_zero_float_boxing(self):
         il = self._dump("AppHotswitch::Update()")
