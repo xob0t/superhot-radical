@@ -20,6 +20,14 @@ half4 main(float2 uv : TEXCOORD0) : COLOR {
     half3 near_bloom = (half3)tex2D(_LowRez, uv).rgb;
     half3 wide_bloom = (half3)tex2D(_FgOverlap, uv).rgb;
     half3 glow = near_bloom * (half)_FgOverlap_ST.x + wide_bloom * (half)_FgOverlap_ST.y;
-    half3 col = saturate(scene + glow * (half(1.0) - half(0.18) * scene));
+
+    // Restore crisp full-res crimson intensity on red ASCII glyphs & borders (BlitSHGUI's red
+    // desaturation matrix outputs pure red at ~0.30, 0.0, 0.10, which PC HDR+TerminalRedBloom
+    // lifts to ~0.70, 0.0, 0.13). White, cyan, grey, and black pixels have red_px == 0 and
+    // stay bit-identical; soft glow rolloff on red_px keeps solid selection bars from clipping.
+    half red_px = max(scene.r - max(scene.g, scene.b), half(0.0));
+    half3 crisp = min(scene + half3(1.65, 0.025, 0.22) * red_px, half3(1.0, 1.0, 1.0));
+    half3 roll = max(half3(1.0, 1.0, 1.0) - half(0.18) * crisp - half(0.75) * red_px, half3(0.0, 0.0, 0.0));
+    half3 col = saturate(crisp + glow * roll);
     return half4(col, half(1.0));
 }
