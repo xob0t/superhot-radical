@@ -44,11 +44,9 @@ data, so there's no separate data folder to copy.
 
 ### Performance
 
-On real PS Vita hardware at native `960×544` (`RADICAL_RENDER_SCALE=1.0`, `0.0 MiB` LPDDR texture spill,
-`0` shader misses): **60 fps** in `SHMenu`, **locked 30 fps** display pacing (`0` missed refreshes, `33.37 ms`
-max hold) across both real-time combat pacing gates (`--first-room` and `--subway`), and **30 fps** median across
-all seven heaviest gameplay levels (`barAlpha`, `CezaryDesperadosBar_P`, `wareHouse3`, `TirAlley`, `TheBridge2`,
-`TrainFight`, `PowerPlant3`). See [PS Vita hardware benchmarks](docs/testing.md#ps-vita-hardware-benchmarks).
+On real PS Vita hardware at native `960×544`, menus run at **60 fps** and levels run at **30 fps**, with dips
+during the heaviest fights in the final level (`CORE`). See
+[PS Vita hardware benchmarks](docs/testing.md#ps-vita-hardware-benchmarks).
 
 ## Building from source
 
