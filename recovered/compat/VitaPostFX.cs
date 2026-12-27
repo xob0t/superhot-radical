@@ -1243,6 +1243,21 @@ namespace SHCompat
         private static readonly int[] s_LastIdleTmX = new int[8];
         private static readonly int[] s_LastIdleTmY = new int[8];
         private static bool s_LastIdleTmSettled;
+        private static bool s_HsBarThrottleParsed;
+        private static bool s_HsBarThrottleEnabled = true;
+        private static int s_LastHsBarCells = -1;
+        private static int s_LastHsBarRedrawFrame = -100;
+        private static bool s_LastHsBarDrawn;
+
+        static bool IsHsBarThrottleEnabled()
+        {
+            if (!s_HsBarThrottleParsed)
+            {
+                s_HsBarThrottleParsed = true;
+                s_HsBarThrottleEnabled = VitaEnv.GetFlag("SUPERHOT_VITA_SHGUI_BAR_THROTTLE", true);
+            }
+            return s_HsBarThrottleEnabled;
+        }
 
         public static void NotifyAppHotswitchBusy(float duration)
         {
@@ -1279,6 +1294,7 @@ namespace SHCompat
                 return false;
             }
             bool allowStaticTmText = false;
+            bool allowStaticHsBar = false;
             SHGUITextManagerView tmView = null;
             List<SHGUIview> views = gui.views;
             if (views != null)
@@ -1377,30 +1393,71 @@ namespace SHCompat
                     AppHotswitch hs = v as AppHotswitch;
                     if (hs != null)
                     {
-                        if (!hs.hidden || hs.DrawProgressbar || hs.IsFilling ||
+                        bool scrambling = hs.IsFilling ||
                             (hs.Scramble != null && (!hs.Scramble.hidden || hs.Scramble.Fill > 0f)) ||
-                            (hs.HotswitchProgressBar != null && !hs.HotswitchProgressBar.hidden) ||
                             (hs.ReadyView != null && !hs.ReadyView.hidden) ||
-                            (s_HotswitchBusyUntilUnscaledTime >= 0f && Time.unscaledTime <= s_HotswitchBusyUntilUnscaledTime))
+                            (s_HotswitchBusyUntilUnscaledTime >= 0f && Time.unscaledTime <= s_HotswitchBusyUntilUnscaledTime);
+                        if (scrambling)
                         {
+                            s_LastIdleTmSettled = false;
+                            s_LastHsBarDrawn = false;
+                            return false;
+                        }
+                        TeleportPower tp = TeleportPower.Instance;
+                        if (tp == null)
+                        {
+                            if (!hs.hidden || hs.DrawProgressbar ||
+                                (hs.HotswitchProgressBar != null && !hs.HotswitchProgressBar.hidden))
+                            {
+                                s_LastIdleTmSettled = false;
+                                s_LastHsBarDrawn = false;
+                                return false;
+                            }
+                            if (InputSystem.SHInput.hotswitch != null &&
+                                InputSystem.SHInput.hotswitch.GetInput().activate)
+                            {
+                                s_LastIdleTmSettled = false;
+                                s_LastHsBarDrawn = false;
+                                return false;
+                            }
+                            continue;
+                        }
+                        if (hs.DrawProgressbar && !MainDebug.hideUI && IsHsBarThrottleEnabled())
+                        {
+                            float curProg = tp.cooldownTime > 0f ? (tp.time / tp.cooldownTime) : 0f;
+                            int cells = curProg > 0.001f ? ((int)(curProg * 32f) + 1) : 0;
+                            int curFrame = Time.frameCount;
+                            if (curProg > 0.001f &&
+                                s_LastHsBarDrawn &&
+                                cells == s_LastHsBarCells &&
+                                (curFrame - s_LastHsBarRedrawFrame) >= 0 &&
+                                (curFrame - s_LastHsBarRedrawFrame) < 3)
+                            {
+                                allowStaticHsBar = true;
+                                continue;
+                            }
+                            s_LastHsBarCells = cells;
+                            s_LastHsBarRedrawFrame = curFrame;
+                            s_LastHsBarDrawn = curProg > 0.001f;
                             s_LastIdleTmSettled = false;
                             return false;
                         }
-                        if (TeleportPower.Instance == null &&
-                            InputSystem.SHInput.hotswitch != null &&
-                            InputSystem.SHInput.hotswitch.GetInput().activate)
+                        if (!hs.hidden || hs.DrawProgressbar ||
+                            (hs.HotswitchProgressBar != null && !hs.HotswitchProgressBar.hidden))
                         {
                             s_LastIdleTmSettled = false;
+                            s_LastHsBarDrawn = false;
                             return false;
                         }
                         continue;
                     }
                     s_LastIdleTmSettled = false;
+                    s_LastHsBarDrawn = false;
                     return false;
                 }
             }
-            // If no static TextManager text snapshot was validated, require a clean empty ASCII grid.
-            if (!allowStaticTmText && (s_DirtyRows != 0u || s_AsciiHasContent))
+            // If no static TextManager text snapshot or throttled Hotswitch bar was validated, require a clean empty ASCII grid.
+            if (!allowStaticTmText && !allowStaticHsBar && (s_DirtyRows != 0u || s_AsciiHasContent))
                 return false;
             if (allowStaticTmText && tmView == null)
                 return false;
@@ -3121,6 +3178,9 @@ namespace SHCompat
             s_LastIdleTmSettled = false;
             s_LastIdleTmView = null;
             s_LastIdleTmCount = -1;
+            s_LastHsBarCells = -1;
+            s_LastHsBarRedrawFrame = -100;
+            s_LastHsBarDrawn = false;
             s_CachedTextManager = null;
             s_CachedTextContainer = null;
             s_CachedSub1Go = null;

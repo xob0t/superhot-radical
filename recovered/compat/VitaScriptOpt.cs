@@ -610,6 +610,7 @@ namespace SHCompat
             VitaSpawnEffect.ClearForUnloadedScene(unloadedScene);
             VitaEnemyCombine.OnSceneUnloaded(unloadedScene);
             PruneWave10SceneCaches(unloadedScene, true);
+            PruneWave11SceneCaches();
             VitaPostFX.ReleaseAsciiGamePingPongRT();
             VitaPostFX.OnSceneUnloaded(unloadedScene);
         }
@@ -723,6 +724,7 @@ namespace SHCompat
             s_DeadEnemyShatterCounts.Clear();
             PruneCentralizedCallbackQueues(default(Scene), false);
             s_CrowdFrame = -1;
+            s_CoreCrowd = false;
             s_CorePosePhase = 0;
             s_CrowdLiveCount = 0;
             s_CrowdTop3MaxSqrDist = float.MaxValue;
@@ -750,6 +752,7 @@ namespace SHCompat
             s_ActiveBloodSplats.Clear();
             VitaEnemyCombine.PruneDeadStates();
             PruneWave10SceneCaches(default(Scene), false);
+            PruneWave11SceneCaches();
             VitaPlayback.PruneTrackedRegistries();
         }
 
@@ -1953,7 +1956,11 @@ namespace SHCompat
             if (sqrDist > 625f) // > 25 m away
                 return true;
             if (IsCrowdActive())
+            {
+                if (s_CoreCrowd && s_CoreAiBudget && sqrDist > 144f)
+                    return true;
                 return IsOutsideCamFrustum(toEnemy, sqrDist);
+            }
             return IsStrictlyBehindCam(toEnemy, sqrDist);
         }
 
@@ -2746,10 +2753,18 @@ namespace SHCompat
             return hasDynamic;
         }
 
+        static int s_CoreFightFrame = -1;
+        static bool s_CoreFightCached;
+
         static bool CoreFightActive()
         {
+            int frame = Time.frameCount;
+            if (frame == s_CoreFightFrame)
+                return s_CoreFightCached;
+            s_CoreFightFrame = frame;
             var core = LevelTimeline.Instance as TowerTop3FlowControlVariant3;
-            return core != null && core.isActiveAndEnabled;
+            s_CoreFightCached = core != null && core.isActiveAndEnabled;
+            return s_CoreFightCached;
         }
 
         static void RestoreCoreBones(RagdollEntry e)
@@ -3426,24 +3441,38 @@ namespace SHCompat
                 s_FrozenDebris.Count <= softLimit &&
                 s_FrozenRagdolls.Count <= maxVisRagdolls)
                 return;
-            float now = Time.time;
-            if (s_ActiveDebris.Count > 0)
+            int frame = Time.frameCount;
+            bool doPruneSweep = (frame % 3) == 0;
+            float now = 0f;
+            bool hasNow = false;
+            if (s_ActiveDebris.Count > 0 && (doPruneSweep || s_ActiveDebris.Count > s_HardMaxActiveDebris))
+            {
+                now = Time.time;
+                hasNow = true;
                 PruneDebrisQueue(now, true);
+            }
             if (s_ActiveRagdolls.Count > 0)
             {
-                PruneRagdollQueue(now);
+                if (doPruneSweep || s_ActiveRagdolls.Count > s_MaxActiveRagdolls)
+                {
+                    if (!hasNow) { now = Time.time; hasNow = true; }
+                    PruneRagdollQueue(now);
+                }
                 for (int i = 0; i < s_ActiveRagdolls.Count; i++)
                 {
                     RagdollEntry e = s_ActiveRagdolls[i];
                     if (object.ReferenceEquals(e.CoreHips, null))
                         continue;
-                    UpdateCoreBones(ref e, Time.frameCount);
+                    UpdateCoreBones(ref e, frame);
                     s_ActiveRagdolls[i] = e;
                 }
             }
-            if (s_FrozenDebris.Count > softLimit ||
-                s_FrozenRagdolls.Count > maxVisRagdolls)
+            if (doPruneSweep &&
+                (s_FrozenDebris.Count > softLimit || s_FrozenRagdolls.Count > maxVisRagdolls))
+            {
+                if (!hasNow) { now = Time.time; hasNow = true; }
                 PruneVisibleFrozenQueues(now);
+            }
         }
 
         // --- ObjectSinner.Update() Vita fast path ---
@@ -4110,8 +4139,137 @@ namespace SHCompat
         // full Physics3D dirty-transform sync (~1.3-1.5 ms per call on Vita!). Use the transform's
         // cached world position + generous 2.75m bounding radius around the player collider instead.
         static int s_CcPosFrame = -1;
+        static float s_CcFixedTime = float.NaN;
         static int s_CcPosId;
         static Vector3 s_CcPos;
+        static Quaternion s_CcRot;
+        static Vector3 s_CcScale;
+
+        struct CustomColShape
+        {
+            public byte Kind;      // 0=fallback sphere, 1=capsule, 2=box, 3=sphere
+            public byte Direction; // capsule axis: 0=X, 1=Y, 2=Z
+            public float Radius;
+            public float Height;
+            public Vector3 Center;
+            public Vector3 HalfExtents;
+        }
+
+        static readonly Dictionary<int, CustomColShape> s_CustomColShapes = new Dictionary<int, CustomColShape>();
+        static readonly Dictionary<int, Transform> s_CustomBulletTfs = new Dictionary<int, Transform>();
+
+        static CustomColShape GetCustomColShape(Collider col)
+        {
+            int cid = col.GetInstanceID();
+            CustomColShape s;
+            if (s_CustomColShapes.TryGetValue(cid, out s))
+                return s;
+
+            s = new CustomColShape();
+            CapsuleCollider cap = col as CapsuleCollider;
+            if (cap != null)
+            {
+                s.Kind = 1;
+                s.Direction = (byte)cap.direction;
+                s.Radius = Math.Abs(cap.radius);
+                s.Height = Math.Abs(cap.height);
+                s.Center = cap.center;
+            }
+            else
+            {
+                BoxCollider box = col as BoxCollider;
+                if (box != null)
+                {
+                    s.Kind = 2;
+                    s.Center = box.center;
+                    s.HalfExtents = new Vector3(
+                        Math.Abs(box.size.x) * 0.5f,
+                        Math.Abs(box.size.y) * 0.5f,
+                        Math.Abs(box.size.z) * 0.5f);
+                }
+                else
+                {
+                    SphereCollider sph = col as SphereCollider;
+                    if (sph != null)
+                    {
+                        s.Kind = 3;
+                        s.Radius = Math.Abs(sph.radius);
+                        s.Center = sph.center;
+                    }
+                    else
+                    {
+                        s.Kind = 0;
+                        s.Center = Vector3.zero;
+                        s.HalfExtents = new Vector3(2.75f, 2.75f, 2.75f);
+                    }
+                }
+            }
+            if (s_CustomColShapes.Count > 256)
+                s_CustomColShapes.Clear();
+            s_CustomColShapes[cid] = s;
+            return s;
+        }
+
+        static bool SegmentIntersectsAabb(
+            float p0x, float p0y, float p0z,
+            float p1x, float p1y, float p1z,
+            float minX, float minY, float minZ,
+            float maxX, float maxY, float maxZ)
+        {
+            float tmin = 0f;
+            float tmax = 1f;
+            float dx = p1x - p0x;
+            if (Math.Abs(dx) < 1e-8f)
+            {
+                if (p0x < minX || p0x > maxX)
+                    return false;
+            }
+            else
+            {
+                float inv = 1f / dx;
+                float t1 = (minX - p0x) * inv;
+                float t2 = (maxX - p0x) * inv;
+                if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
+                if (t1 > tmin) tmin = t1;
+                if (t2 < tmax) tmax = t2;
+                if (tmin > tmax) return false;
+            }
+
+            float dy = p1y - p0y;
+            if (Math.Abs(dy) < 1e-8f)
+            {
+                if (p0y < minY || p0y > maxY)
+                    return false;
+            }
+            else
+            {
+                float inv = 1f / dy;
+                float t1 = (minY - p0y) * inv;
+                float t2 = (maxY - p0y) * inv;
+                if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
+                if (t1 > tmin) tmin = t1;
+                if (t2 < tmax) tmax = t2;
+                if (tmin > tmax) return false;
+            }
+
+            float dz = p1z - p0z;
+            if (Math.Abs(dz) < 1e-8f)
+            {
+                if (p0z < minZ || p0z > maxZ)
+                    return false;
+            }
+            else
+            {
+                float inv = 1f / dz;
+                float t1 = (minZ - p0z) * inv;
+                float t2 = (maxZ - p0z) * inv;
+                if (t1 > t2) { float tmp = t1; t1 = t2; t2 = tmp; }
+                if (t1 > tmin) tmin = t1;
+                if (t2 < tmax) tmax = t2;
+                if (tmin > tmax) return false;
+            }
+            return true;
+        }
 
         public static bool CanBulletHitCustomCollider(
             Transform myTf,
@@ -4126,16 +4284,113 @@ namespace SHCompat
                 return false;
 
             int frame = Time.frameCount;
+            float fixedTime = Time.fixedTime;
             int id = myTf.GetInstanceID();
-            if (frame != s_CcPosFrame || id != s_CcPosId)
+            if (frame != s_CcPosFrame || fixedTime != s_CcFixedTime || id != s_CcPosId)
             {
                 s_CcPosFrame = frame;
+                s_CcFixedTime = fixedTime;
                 s_CcPosId = id;
                 s_CcPos = myTf.position;
+                s_CcRot = myTf.rotation;
+                s_CcScale = myTf.lossyScale;
+            }
+
+            int bid = body.GetInstanceID();
+            Transform bodyTf;
+            if (!s_CustomBulletTfs.TryGetValue(bid, out bodyTf) || bodyTf == null)
+            {
+                bodyTf = body.transform;
+                if (s_CustomBulletTfs.Count > 128)
+                    s_CustomBulletTfs.Clear();
+                s_CustomBulletTfs[bid] = bodyTf;
+            }
+            Vector3 bPos = bodyTf.position;
+
+            if (col != null)
+            {
+                CustomColShape shape = GetCustomColShape(col);
+                if (shape.Kind != 0)
+                {
+                    float sx = Math.Abs(s_CcScale.x);
+                    float sy = Math.Abs(s_CcScale.y);
+                    float sz = Math.Abs(s_CcScale.z);
+                    Vector3 scaledCenter = new Vector3(
+                        shape.Center.x * s_CcScale.x,
+                        shape.Center.y * s_CcScale.y,
+                        shape.Center.z * s_CcScale.z);
+                    Vector3 wCenter = s_CcPos + s_CcRot * scaledCenter;
+
+                    float ex, ey, ez;
+                    if (shape.Kind == 2)
+                    {
+                        ex = shape.HalfExtents.x * sx;
+                        ey = shape.HalfExtents.y * sy;
+                        ez = shape.HalfExtents.z * sz;
+                    }
+                    else if (shape.Kind == 3)
+                    {
+                        float maxS = sx > sy ? sx : sy;
+                        if (sz > maxS) maxS = sz;
+                        float sr = shape.Radius * maxS;
+                        ex = sr;
+                        ey = sr;
+                        ez = sr;
+                    }
+                    else
+                    {
+                        // CapsuleCollider: Unity PhysX scales radius by max of the two perpendicular axes
+                        // and half-height by max(0.5 * height * axisScale, scaledRadius).
+                        float sr, sh;
+                        if (shape.Direction == 0)
+                        {
+                            sr = shape.Radius * (sy > sz ? sy : sz);
+                            sh = 0.5f * shape.Height * sx;
+                            if (sh < sr) sh = sr;
+                            ex = sh; ey = sr; ez = sr;
+                        }
+                        else if (shape.Direction == 2)
+                        {
+                            sr = shape.Radius * (sx > sy ? sx : sy);
+                            sh = 0.5f * shape.Height * sz;
+                            if (sh < sr) sh = sr;
+                            ex = sr; ey = sr; ez = sh;
+                        }
+                        else
+                        {
+                            sr = shape.Radius * (sx > sz ? sx : sz);
+                            sh = 0.5f * shape.Height * sy;
+                            if (sh < sr) sh = sr;
+                            ex = sr; ey = sh; ez = sr;
+                        }
+                    }
+                    // Exact world AABB of the rotated local half-extents + 0.15m conservative safety pad.
+                    Vector3 ax = s_CcRot * new Vector3(ex, 0f, 0f);
+                    Vector3 ay = s_CcRot * new Vector3(0f, ey, 0f);
+                    Vector3 az = s_CcRot * new Vector3(0f, 0f, ez);
+                    const float pad = 0.15f;
+                    float wx = Math.Abs(ax.x) + Math.Abs(ay.x) + Math.Abs(az.x) + pad;
+                    float wy = Math.Abs(ax.y) + Math.Abs(ay.y) + Math.Abs(az.y) + pad;
+                    float wz = Math.Abs(ax.z) + Math.Abs(ay.z) + Math.Abs(az.z) + pad;
+
+                    float minX = wCenter.x - wx, maxX = wCenter.x + wx;
+                    float minY = wCenter.y - wy, maxY = wCenter.y + wy;
+                    float minZ = wCenter.z - wz, maxZ = wCenter.z + wz;
+
+                    if (!isPrevValid)
+                    {
+                        return bPos.x >= minX && bPos.x <= maxX &&
+                               bPos.y >= minY && bPos.y <= maxY &&
+                               bPos.z >= minZ && bPos.z <= maxZ;
+                    }
+                    return SegmentIntersectsAabb(
+                        prevPos.x, prevPos.y, prevPos.z,
+                        bPos.x, bPos.y, bPos.z,
+                        minX, minY, minZ, maxX, maxY, maxZ);
+                }
             }
 
             const float padRadius = 2.75f;
-            Vector3 bPos = body.transform.position;
             float dx = bPos.x - s_CcPos.x;
             float dy = bPos.y - s_CcPos.y;
             float dz = bPos.z - s_CcPos.z;
@@ -4144,10 +4399,10 @@ namespace SHCompat
             if (!isPrevValid)
                 return distSq <= (padRadius * padRadius);
 
-            float sx = bPos.x - prevPos.x;
-            float sy = bPos.y - prevPos.y;
-            float sz = bPos.z - prevPos.z;
-            float segLen = (float)Math.Sqrt(sx * sx + sy * sy + sz * sz);
+            float sx0 = bPos.x - prevPos.x;
+            float sy0 = bPos.y - prevPos.y;
+            float sz0 = bPos.z - prevPos.z;
+            float segLen = (float)Math.Sqrt(sx0 * sx0 + sy0 * sy0 + sz0 * sz0);
             float maxR = padRadius + segLen;
             return distSq <= (maxR * maxR);
         }
@@ -4420,6 +4675,7 @@ namespace SHCompat
         static int s_CrowdFrame = -1;
         static bool s_CorePoseBudget;
         static bool s_CoreBoneBudget;
+        static bool s_CoreAiBudget = true;
         static bool s_CoreCrowd;
         static int s_CorePosePhase;
         static int s_CrowdLiveCount;
@@ -4441,6 +4697,7 @@ namespace SHCompat
             s_AnimCullConfigParsed = true;
             s_CorePoseBudget = VitaEnv.GetFlag("SUPERHOT_VITA_CORE_POSES", true);
             s_CoreBoneBudget = VitaEnv.GetFlag("SUPERHOT_VITA_CORE_BONES", true);
+            s_CoreAiBudget = VitaEnv.GetFlag("SUPERHOT_VITA_CORE_AI", true);
             s_EnableEnemyAnimCull = VitaEnv.GetFlag("SUPERHOT_VITA_ANIM_CULL", s_EnableEnemyAnimCull);
             s_EnableEnemyAnimLod = VitaEnv.GetFlag("SUPERHOT_VITA_ANIM_LOD", s_EnableEnemyAnimLod);
             s_CrowdEnemyThreshold = VitaEnv.GetInt("SUPERHOT_VITA_CROWD_ENEMY_THRESHOLD", s_CrowdEnemyThreshold, 2, 32);
@@ -4717,7 +4974,6 @@ namespace SHCompat
         {
             public int Frame;
             public int Frame360;
-            public int AfterGlowFrame;
             public bool Saw;
             public bool Saw360;
         }
@@ -4782,7 +5038,6 @@ namespace SHCompat
             else
             {
                 e.Frame = frame;
-                e.AfterGlowFrame = frame;
                 e.Saw = saw;
             }
             s_SightCache[id] = e;
@@ -6172,6 +6427,8 @@ namespace SHCompat
         }
 
         // --- 7. Fast single-read PejAiTarget.Update() (PejAiLookAtTarget + AimTarget) ---
+        static readonly Dictionary<int, Transform> s_PejAiTargetTfs = new Dictionary<int, Transform>();
+
         public static void FastPejAiTargetUpdate(
             PejAiTarget self,
             ref Vector3 targetPosition,
@@ -6187,10 +6444,37 @@ namespace SHCompat
             if (self == null)
                 return;
 
+            bool vita = VitaPostFX.Enabled();
+            // Core stage 3: skip PejAiLookAtTarget (head look-at only, never AimTarget) when its
+            // owner is > 12 m away or outside camera frustum (where LookAtIK is already skipped).
+            if (CoreAiOptActive() && s_CoreCrowd && (self is PejAiLookAtTarget))
+            {
+                Transform bodyTf = self.Body;
+                if (bodyTf != null)
+                {
+                    EnsureLookAtCam();
+                    if (s_LookAtHasCam)
+                    {
+                        Vector3 d = bodyTf.position - s_LookAtCamPos;
+                        float sqrDist = d.x * d.x + d.y * d.y + d.z * d.z;
+                        if (sqrDist > 144f || IsOutsideCamFrustum(d, sqrDist))
+                            return;
+                    }
+                }
+            }
+
             Transform pivot = self.Pivot;
             bool pivotExists = pivot != null;
             Transform target = self.Target;
-            Transform selfTf = self.transform;
+            int tid = self.GetInstanceID();
+            Transform selfTf;
+            if (!s_PejAiTargetTfs.TryGetValue(tid, out selfTf) || selfTf == null)
+            {
+                selfTf = self.transform;
+                if (s_PejAiTargetTfs.Count > 256)
+                    s_PejAiTargetTfs.Clear();
+                s_PejAiTargetTfs[tid] = selfTf;
+            }
 
             if (pivotExists && !prevPivotExists && target != null)
             {
@@ -6268,7 +6552,6 @@ namespace SHCompat
 
             targetPosition = desired;
 
-            bool vita = VitaPostFX.Enabled();
             if (self.ImmidiateMode)
             {
                 selfTf.position = desired;
@@ -7760,6 +8043,133 @@ namespace SHCompat
             return (dx * dx + dy * dy + dz * dz) <= epsSqr;
         }
 
+        static Quaternion FastQuatInverse(Quaternion q)
+        {
+            float n = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
+            if (n > 0.9999f && n < 1.0001f)
+                return new Quaternion(-q.x, -q.y, -q.z, q.w);
+            if (n > 1e-12f)
+            {
+                float inv = 1f / n;
+                return new Quaternion(-q.x * inv, -q.y * inv, -q.z * inv, q.w * inv);
+            }
+            return Quaternion.identity;
+        }
+
+        static Quaternion FastQuatFromToRotation(Vector3 from, Vector3 to)
+        {
+            float fl = (float)Math.Sqrt(from.x * from.x + from.y * from.y + from.z * from.z);
+            float tl = (float)Math.Sqrt(to.x * to.x + to.y * to.y + to.z * to.z);
+            if (!(fl >= 1e-6f) || !(tl >= 1e-6f))
+                return Quaternion.identity;
+            float invF = 1f / fl;
+            float invT = 1f / tl;
+            float fx = from.x * invF, fy = from.y * invF, fz = from.z * invF;
+            float tx = to.x * invT, ty = to.y * invT, tz = to.z * invT;
+            float dot = fx * tx + fy * ty + fz * tz;
+            if (dot > 0.999999f)
+                return Quaternion.identity;
+            if (dot < -0.999999f)
+            {
+                // Pick any axis orthogonal to `from` (cross with +X, fallback +Y).
+                float ox = 0f, oy = fz, oz = -fy;
+                float olen = (float)Math.Sqrt(oy * oy + oz * oz);
+                if (!(olen >= 1e-5f))
+                {
+                    ox = -fz; oy = 0f; oz = fx;
+                    olen = (float)Math.Sqrt(ox * ox + oz * oz);
+                }
+                if (!(olen >= 1e-5f))
+                    return Quaternion.identity;
+                float invO = 1f / olen;
+                return new Quaternion(ox * invO, oy * invO, oz * invO, 0f);
+            }
+            float cx = fy * tz - fz * ty;
+            float cy = fz * tx - fx * tz;
+            float cz = fx * ty - fy * tx;
+            float w = 1f + dot;
+            float qlen = (float)Math.Sqrt(cx * cx + cy * cy + cz * cz + w * w);
+            if (!(qlen >= 1e-12f))
+                return Quaternion.identity;
+            float invQ = 1f / qlen;
+            return new Quaternion(cx * invQ, cy * invQ, cz * invQ, w * invQ);
+        }
+
+        static Quaternion FastQuatLerp(Quaternion a, Quaternion b, float t)
+        {
+            if (t <= 0f) return a;
+            if (t >= 1f) return b;
+            float d = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+            float bx = b.x, by = b.y, bz = b.z, bw = b.w;
+            if (d < 0f)
+            {
+                bx = -bx; by = -by; bz = -bz; bw = -bw;
+            }
+            float x = a.x + (bx - a.x) * t;
+            float y = a.y + (by - a.y) * t;
+            float z = a.z + (bz - a.z) * t;
+            float w = a.w + (bw - a.w) * t;
+            float len = (float)Math.Sqrt(x * x + y * y + z * z + w * w);
+            if (!(len >= 1e-12f))
+                return Quaternion.identity;
+            float inv = 1f / len;
+            return new Quaternion(x * inv, y * inv, z * inv, w * inv);
+        }
+
+        static Quaternion FastQuatLerpIdentity(Quaternion b, float t)
+        {
+            if (t <= 0f) return Quaternion.identity;
+            if (t >= 1f) return b;
+            float bx = b.x, by = b.y, bz = b.z, bw = b.w;
+            if (bw < 0f)
+            {
+                bx = -bx; by = -by; bz = -bz; bw = -bw;
+            }
+            float x = bx * t;
+            float y = by * t;
+            float z = bz * t;
+            float w = 1f + (bw - 1f) * t;
+            float len = (float)Math.Sqrt(x * x + y * y + z * z + w * w);
+            if (!(len >= 1e-12f))
+                return Quaternion.identity;
+            float inv = 1f / len;
+            return new Quaternion(x * inv, y * inv, z * inv, w * inv);
+        }
+
+        static Vector3 FastVec3Slerp(Vector3 a, Vector3 b, float t)
+        {
+            if (t <= 0f) return a;
+            if (t >= 1f) return b;
+            float la = (float)Math.Sqrt(a.x * a.x + a.y * a.y + a.z * a.z);
+            float lb = (float)Math.Sqrt(b.x * b.x + b.y * b.y + b.z * b.z);
+            if (!(la >= 1e-6f) || !(lb >= 1e-6f))
+                return new Vector3(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t);
+            float len = la + (lb - la) * t;
+            float invA = 1f / la;
+            float invB = 1f / lb;
+            float ax = a.x * invA, ay = a.y * invA, az = a.z * invA;
+            float bx = b.x * invB, by = b.y * invB, bz = b.z * invB;
+            float dot = ax * bx + ay * by + az * bz;
+            if (dot > 0.9995f)
+            {
+                float rx = ax + (bx - ax) * t;
+                float ry = ay + (by - ay) * t;
+                float rz = az + (bz - az) * t;
+                float rl = (float)Math.Sqrt(rx * rx + ry * ry + rz * rz);
+                float s = rl > 1e-6f ? (len / rl) : 0f;
+                return new Vector3(rx * s, ry * s, rz * s);
+            }
+            if (dot < -0.9995f)
+                return Vector3.Slerp(a, b, t);
+            if (dot < -1f) dot = -1f;
+            else if (dot > 1f) dot = 1f;
+            float theta = (float)Math.Acos(dot);
+            float sinTheta = (float)Math.Sin(theta);
+            float s0 = (float)Math.Sin((1f - t) * theta) / sinTheta;
+            float s1 = (float)Math.Sin(t * theta) / sinTheta;
+            return new Vector3((ax * s0 + bx * s1) * len, (ay * s0 + by * s1) * len, (az * s0 + bz * s1) * len);
+        }
+
         static Vector3 ComputeClampedAimPosition(
             Vector3 ikPosition,
             Vector3 aimPos,
@@ -7783,7 +8193,7 @@ namespace SHCompat
                 : 1f;
             for (int i = 0; i < clampSmoothing; i++)
                 clampMlp = Mathf.Sin(clampMlp * Mathf.PI * 0.5f);
-            return aimPos + Vector3.Slerp(aimAxisWorld * 10f, toTarget, clampMlp * targetClampMlp);
+            return aimPos + FastVec3Slerp(aimAxisWorld * 10f, toTarget, clampMlp * targetClampMlp);
         }
 
         public static bool TryFastSolveIKSolverAim(
@@ -7858,7 +8268,7 @@ namespace SHCompat
                 s_IkRot[i] = r;
                 s_IkLocalRot[i] = lr;
                 s_IkOrigLocalRot[i] = lr;
-                s_IkParentRot[i] = r * Quaternion.Inverse(lr);
+                s_IkParentRot[i] = r * FastQuatInverse(lr);
                 s_IkDirty[i] = false;
             }
 
@@ -7922,7 +8332,7 @@ namespace SHCompat
 
             clampedIKPosition = ComputeClampedAimPosition(ikPos, aimPos, aimAxisW, clampWeight, clampSmoothing);
             Vector3 dir = clampedIKPosition - aimPos;
-            dir = Vector3.Slerp(aimAxisW * dir.magnitude, dir, ikWeight);
+            dir = FastVec3Slerp(aimAxisW * dir.magnitude, dir, ikWeight);
             clampedIKPosition = aimPos + dir;
 
             int maxIter = EffectiveIKMaxIterations(solver.maxIterations);
@@ -7938,7 +8348,7 @@ namespace SHCompat
                         break;
                 }
 
-                lastLocalDirection = Quaternion.Inverse(s_IkRot[0]) * (s_IkRot[n - 1] * Vector3.forward);
+                lastLocalDirection = FastQuatInverse(s_IkRot[0]) * (s_IkRot[n - 1] * Vector3.forward);
 
                 for (int k = 0; k < n; k++)
                 {
@@ -7952,8 +8362,8 @@ namespace SHCompat
 
                     if (bw >= 0f)
                     {
-                        Quaternion rotOff = Quaternion.FromToRotation(aimRot * axis, clampedIKPosition - aimPos);
-                        Quaternion delta1 = Quaternion.Lerp(Quaternion.identity, rotOff, bw);
+                        Quaternion rotOff = FastQuatFromToRotation(aimRot * axis, clampedIKPosition - aimPos);
+                        Quaternion delta1 = FastQuatLerpIdentity(rotOff, bw);
                         s_IkRot[k] = delta1 * s_IkRot[k];
                         aimPos = pivot + delta1 * (aimPos - pivot);
                         aimRot = delta1 * aimRot;
@@ -7965,15 +8375,15 @@ namespace SHCompat
                         Vector3 poleDir = polePos - aimPos;
                         Vector3 normal = aimRot * axis;
                         Vector3.OrthoNormalize(ref normal, ref poleDir);
-                        Quaternion toPole = Quaternion.FromToRotation(aimRot * Vector3.forward, poleDir);
-                        Quaternion delta2 = Quaternion.Lerp(Quaternion.identity, toPole, bw * poleWeight);
+                        Quaternion toPole = FastQuatFromToRotation(aimRot * Vector3.forward, poleDir);
+                        Quaternion delta2 = FastQuatLerpIdentity(toPole, bw * poleWeight);
                         s_IkRot[k] = delta2 * s_IkRot[k];
                         aimPos = pivot + delta2 * (aimPos - pivot);
                         aimRot = delta2 * aimRot;
                         netDelta = delta2 * netDelta;
                     }
 
-                    Quaternion localRot = Quaternion.Inverse(s_IkParentRot[k]) * s_IkRot[k];
+                    Quaternion localRot = FastQuatInverse(s_IkParentRot[k]) * s_IkRot[k];
                     if (useLimits && limits[k] != null)
                     {
                         bool limitChanged;
@@ -7982,11 +8392,11 @@ namespace SHCompat
                         {
                             localRot = limited;
                             Quaternion newWorld = s_IkParentRot[k] * localRot;
-                            Quaternion clampDelta = newWorld * Quaternion.Inverse(s_IkRot[k]);
+                            Quaternion clampDelta = newWorld * FastQuatInverse(s_IkRot[k]);
                             s_IkRot[k] = newWorld;
                             aimPos = pivot + clampDelta * (aimPos - pivot);
                             aimRot = clampDelta * aimRot;
-                            netDelta = newWorld * Quaternion.Inverse(prevWorld);
+                            netDelta = newWorld * FastQuatInverse(prevWorld);
                         }
                     }
 
@@ -8002,7 +8412,7 @@ namespace SHCompat
                 }
             }
 
-            lastLocalDirection = Quaternion.Inverse(s_IkRot[0]) * (s_IkRot[n - 1] * Vector3.forward);
+            lastLocalDirection = FastQuatInverse(s_IkRot[0]) * (s_IkRot[n - 1] * Vector3.forward);
 
             // Commit final localRotations ONCE at the end (no intermediate world->local or dirty walks).
             for (int i = 0; i < n; i++)
@@ -8100,7 +8510,7 @@ namespace SHCompat
                 s_IkRot[i] = r;
                 s_IkLocalRot[i] = lr;
                 s_IkOrigLocalRot[i] = lr;
-                s_IkParentRot[i] = r * Quaternion.Inverse(lr);
+                s_IkParentRot[i] = r * FastQuatInverse(lr);
                 s_IkDirty[i] = false;
             }
 
@@ -8164,7 +8574,7 @@ namespace SHCompat
 
             for (int iter = 0; iter < maxIter; iter++)
             {
-                Vector3 curLocalDir = Quaternion.Inverse(s_IkRot[0]) * (s_IkPos[n - 1] - s_IkPos[0]);
+                Vector3 curLocalDir = FastQuatInverse(s_IkRot[0]) * (s_IkPos[n - 1] - s_IkPos[0]);
                 if (zeroSingularity && iter >= 1 && tol > 0f)
                 {
                     Vector3 diff = curLocalDir - lastLocalDirection;
@@ -8180,12 +8590,12 @@ namespace SHCompat
                     Vector3 pivot = s_IkPos[j];
                     Vector3 toLastBone = s_IkPos[n - 1] - pivot;
                     Vector3 toTarget = targetPos - pivot;
-                    Quaternion targetRot = Quaternion.FromToRotation(toLastBone, toTarget) * s_IkRot[j];
+                    Quaternion targetRot = FastQuatFromToRotation(toLastBone, toTarget) * s_IkRot[j];
 
                     float w = bones[j].weight * ikWeight;
                     Quaternion prevWorld = s_IkRot[j];
-                    Quaternion newWorld = w >= 1f ? targetRot : Quaternion.Lerp(prevWorld, targetRot, w);
-                    Quaternion localRot = Quaternion.Inverse(s_IkParentRot[j]) * newWorld;
+                    Quaternion newWorld = w >= 1f ? targetRot : FastQuatLerp(prevWorld, targetRot, w);
+                    Quaternion localRot = FastQuatInverse(s_IkParentRot[j]) * newWorld;
 
                     if (useLimits && limits[j] != null)
                     {
@@ -8198,7 +8608,7 @@ namespace SHCompat
                         }
                     }
 
-                    Quaternion deltaQ = newWorld * Quaternion.Inverse(prevWorld);
+                    Quaternion deltaQ = newWorld * FastQuatInverse(prevWorld);
                     s_IkRot[j] = newWorld;
                     s_IkLocalRot[j] = localRot;
                     s_IkDirty[j] = true;
@@ -8212,7 +8622,7 @@ namespace SHCompat
                 }
             }
 
-            lastLocalDirection = Quaternion.Inverse(s_IkRot[0]) * (s_IkPos[n - 1] - s_IkPos[0]);
+            lastLocalDirection = FastQuatInverse(s_IkRot[0]) * (s_IkPos[n - 1] - s_IkPos[0]);
 
             for (int i = 0; i < n - 1; i++)
             {
@@ -8397,6 +8807,635 @@ namespace SHCompat
                         s_ActiveCameraInterpIds.Add(s_ActiveCameraInterps[i].GetInstanceID());
                 }
             }
+        }
+
+        // =====================================================================
+        // Wave 11: Core Stage 3 AI, Simulation & Hot Script Optimizations
+        // =====================================================================
+
+        // --- 11a. ConcreteCrystalController & HotswitchableObject exact cache ---
+        sealed class CrystalCacheEntry
+        {
+            public GameObject CrystalContainer;
+            public Material[] Materials;
+            public sbyte LastFocus;
+            public sbyte LastHotswitch;
+        }
+
+        static readonly Dictionary<int, CrystalCacheEntry> s_CrystalCache = new Dictionary<int, CrystalCacheEntry>();
+
+        public static void SetActiveIfChanged(GameObject go, bool active)
+        {
+            if (go != null && go.activeSelf != active)
+                go.SetActive(active);
+        }
+
+        public static void FastCrystalMakeCrystal(ConcreteCrystalController c)
+        {
+            if (c == null)
+                return;
+            c.IsCrystal = true;
+            SetActiveIfChanged(c.ConcreteContainer, false);
+            SetActiveIfChanged(c.CrystalContainer, true);
+        }
+
+        static void ApplyCrystalFocus(ConcreteCrystalController c, bool focus, int propId, bool isHotswitch)
+        {
+            GameObject container = c.CrystalContainer;
+            if (container == null)
+                return;
+
+            int id = c.GetInstanceID();
+            sbyte want = focus ? (sbyte)1 : (sbyte)0;
+            CrystalCacheEntry e;
+            if (s_CrystalCache.TryGetValue(id, out e) &&
+                object.ReferenceEquals(e.CrystalContainer, container) &&
+                e.Materials != null)
+            {
+                if ((isHotswitch ? e.LastHotswitch : e.LastFocus) == want)
+                    return;
+            }
+            else
+            {
+                Renderer[] rends = container.GetComponentsInChildren<Renderer>(true);
+                Material[] mats = new Material[rends != null ? rends.Length : 0];
+                int mCount = 0;
+                if (rends != null)
+                {
+                    for (int i = 0; i < rends.Length; i++)
+                    {
+                        Renderer r = rends[i];
+                        if (r != null)
+                        {
+                            Material mat = r.material;
+                            if (mat != null)
+                                mats[mCount++] = mat;
+                        }
+                    }
+                }
+                if (mCount != mats.Length)
+                {
+                    Material[] trimmed = new Material[mCount];
+                    Array.Copy(mats, trimmed, mCount);
+                    mats = trimmed;
+                }
+                e = new CrystalCacheEntry();
+                e.CrystalContainer = container;
+                e.Materials = mats;
+                e.LastFocus = -1;
+                e.LastHotswitch = -1;
+                if (s_CrystalCache.Count > 256)
+                    s_CrystalCache.Clear();
+                s_CrystalCache[id] = e;
+            }
+
+            float val = focus ? 1f : 0f;
+            Material[] cachedMats = e.Materials;
+            for (int i = 0; i < cachedMats.Length; i++)
+            {
+                Material m = cachedMats[i];
+                if (m != null)
+                    m.SetFloat(propId, val);
+            }
+            if (isHotswitch)
+                e.LastHotswitch = want;
+            else
+                e.LastFocus = want;
+        }
+
+        public static void FastCrystalSetFocus(ConcreteCrystalController c, bool focus, int propId, bool isHotswitch)
+        {
+            if (c == null)
+                return;
+            FastCrystalMakeCrystal(c);
+            ApplyCrystalFocus(c, focus, propId, isHotswitch);
+        }
+
+        public static void FastCrystalMakeConcrete(ConcreteCrystalController c, int focusId, int focusHotswitchId)
+        {
+            if (c == null)
+                return;
+            ApplyCrystalFocus(c, false, focusHotswitchId, true);
+            ApplyCrystalFocus(c, false, focusId, false);
+            c.IsCrystal = false;
+            SetActiveIfChanged(c.ConcreteContainer, true);
+            SetActiveIfChanged(c.CrystalContainer, false);
+        }
+
+        // Preserves stock HotswitchableObject.Update() end-of-frame state (CrystalContainer active,
+        // ConcreteContainer inactive, IsCrystal=true, _Focus=0 when !Enterable, _HotswitchFocus set)
+        // without toggling ConcreteContainer/CrystalContainer OFF and BACK ON within the same frame
+        // (which woke 81 WirePathControlPoint.OnEnable callbacks every frame in Core stage 3).
+        public static void FastHotswitchableObjectUpdate(
+            HotswitchableObject h,
+            ConcreteCrystalController switcher,
+            ref float hotswitchEffectIntensity,
+            int focusId,
+            int focusHotswitchId)
+        {
+            if (h == null || switcher == null)
+                return;
+
+            bool enterable = h.Enterable;
+            if (enterable && !switcher.IsCrystal)
+            {
+                FastCrystalMakeCrystal(switcher);
+            }
+            else if (!enterable && switcher.IsCrystal)
+            {
+                // Stock MakeConcrete() resets FocusHotswitch(false) and Focus(false), flips Concrete
+                // on / Crystal off, and then the next line FocusHotswitch(...) immediately calls
+                // MakeCrystal() (flipping Crystal right back on and IsCrystal=true). Skip the
+                // transient off/on bounce while ensuring _Focus=0 is still applied once.
+                FastCrystalSetFocus(switcher, false, focusId, false);
+            }
+
+            bool focusHotswitch = hotswitchEffectIntensity > 0.1f || h.EnteringStarted;
+            FastCrystalSetFocus(switcher, focusHotswitch, focusHotswitchId, true);
+            hotswitchEffectIntensity -= Time.unscaledDeltaTime * 6f;
+        }
+
+        // --- 11e. GlobalShaderValueControl.updateAllTheTime() exact caching ---
+        static bool s_GsvcAllIdsInit;
+        static int s_IdDefaultToCurrentRatio;
+        static int s_IdDefaultRatio;
+        static int s_IdCurrentRatio;
+        static int s_IdGuiXOffset;
+        static int s_IdGuiYOffset;
+        static int s_IdRandom;
+        static int s_IdUnscaledTime;
+        static int s_IdScaledTime;
+        static int s_IdTimeScale;
+        static int s_IdCameraForward;
+        static int s_IdIsEditor;
+
+        static int s_GsvcAllScene = int.MinValue;
+        static int s_GsvcAllLastW = -1;
+        static int s_GsvcAllLastH = -1;
+        static int s_GsvcAllScreenCheckFrame = -100;
+        static float s_GsvcAllLastScaledTime = float.NaN;
+        static float s_GsvcAllLastTimeScale = float.NaN;
+        static float s_GsvcAllLastKaszetaX = float.NaN;
+        static float s_GsvcAllLastKaszetaY = float.NaN;
+        static int s_GsvcAllLastKxHandle = -1;
+        static int s_GsvcAllLastKyHandle = -1;
+        static bool s_GsvcAllHasCamFwd;
+        static Vector3 s_GsvcAllLastCamFwd;
+        static bool s_GsvcAllHasIsEditor;
+
+        public static void FastGlobalShaderUpdateAllTheTime(
+            GlobalShaderValueControl g,
+            int kaszetaXHandle,
+            int kaszetaYHandle)
+        {
+            if (g == null)
+                return;
+
+            if (!s_GsvcAllIdsInit)
+            {
+                s_GsvcAllIdsInit = true;
+                s_IdDefaultToCurrentRatio = Shader.PropertyToID("_DefaultScreenRatioToCurrentScreenRatioRatio");
+                s_IdDefaultRatio = Shader.PropertyToID("_DefaultScreenRatio");
+                s_IdCurrentRatio = Shader.PropertyToID("_CurrentScreenRatio");
+                s_IdGuiXOffset = Shader.PropertyToID("_GuiXOffset");
+                s_IdGuiYOffset = Shader.PropertyToID("_GuiYOffset");
+                s_IdRandom = Shader.PropertyToID("_Random");
+                s_IdUnscaledTime = Shader.PropertyToID("_GlobalUnscaledTime");
+                s_IdScaledTime = Shader.PropertyToID("_GlobalScaledTime");
+                s_IdTimeScale = Shader.PropertyToID("_GlobalTimeScale");
+                s_IdCameraForward = Shader.PropertyToID("_CameraForward");
+                s_IdIsEditor = Shader.PropertyToID("_GlobalIsEditor");
+            }
+
+            int sh = GetActiveSceneHandleCached();
+            int frame = Time.frameCount;
+            bool sceneChanged = sh != s_GsvcAllScene;
+            if (sceneChanged)
+            {
+                s_GsvcAllScene = sh;
+                s_GsvcAllLastW = -1;
+                s_GsvcAllLastH = -1;
+                s_GsvcAllLastScaledTime = float.NaN;
+                s_GsvcAllLastTimeScale = float.NaN;
+                s_GsvcAllLastKaszetaX = float.NaN;
+                s_GsvcAllLastKaszetaY = float.NaN;
+                s_GsvcAllHasCamFwd = false;
+                s_GsvcAllHasIsEditor = false;
+            }
+
+            bool checkScreen = sceneChanged || s_GsvcAllLastW <= 0 ||
+                !VitaPostFX.Enabled() || (frame - s_GsvcAllScreenCheckFrame) >= 30 || frame < s_GsvcAllScreenCheckFrame;
+            if (checkScreen)
+            {
+                s_GsvcAllScreenCheckFrame = frame;
+                int w = Screen.width;
+                int h = Screen.height;
+                if (w != s_GsvcAllLastW || h != s_GsvcAllLastH)
+                {
+                    s_GsvcAllLastW = w;
+                    s_GsvcAllLastH = h;
+                    float wf = (float)w;
+                    float hf = (float)h;
+                    float curRatio = wf / hf;
+                    float defRatio = 1.77777779f;
+                    float ratioRatio = defRatio / curRatio;
+                    Shader.SetGlobalFloat(s_IdDefaultToCurrentRatio, ratioRatio);
+                    Shader.SetGlobalFloat(s_IdDefaultRatio, defRatio);
+                    Shader.SetGlobalFloat(s_IdCurrentRatio, curRatio);
+                    Shader.SetGlobalFloat(s_IdGuiXOffset, ((wf - hf * defRatio) * 0.5f) / ratioRatio / wf);
+                    Shader.SetGlobalFloat(s_IdGuiYOffset, ((hf - wf / defRatio) * 0.5f) * ratioRatio / hf);
+                }
+            }
+
+            // Preserve UnityEngine.Random call for exact RNG state determinism across PC & replay.
+            Shader.SetGlobalFloat(s_IdRandom, UnityEngine.Random.Range(0f, 1f));
+            Shader.SetGlobalFloat(s_IdUnscaledTime, Time.unscaledTime);
+
+            float scaledTime = Time.time;
+            if (scaledTime != s_GsvcAllLastScaledTime)
+            {
+                s_GsvcAllLastScaledTime = scaledTime;
+                Shader.SetGlobalFloat(s_IdScaledTime, scaledTime);
+            }
+
+            float ts = Time.timeScale;
+            if (ts != s_GsvcAllLastTimeScale)
+            {
+                s_GsvcAllLastTimeScale = ts;
+                Shader.SetGlobalFloat(s_IdTimeScale, ts);
+            }
+
+            float kx = g.GlobalKaszetaX;
+            if (kx != s_GsvcAllLastKaszetaX || kaszetaXHandle != s_GsvcAllLastKxHandle)
+            {
+                s_GsvcAllLastKaszetaX = kx;
+                s_GsvcAllLastKxHandle = kaszetaXHandle;
+                Shader.SetGlobalFloat(kaszetaXHandle, kx);
+            }
+
+            float ky = g.GlobalKaszetaY;
+            if (ky != s_GsvcAllLastKaszetaY || kaszetaYHandle != s_GsvcAllLastKyHandle)
+            {
+                s_GsvcAllLastKaszetaY = ky;
+                s_GsvcAllLastKyHandle = kaszetaYHandle;
+                Shader.SetGlobalFloat(kaszetaYHandle, ky);
+            }
+
+            CameraManager cm = CameraManager.Instance;
+            if (cm != null)
+            {
+                Transform camTf = cm.CurrentCameraTransform;
+                if (camTf != null)
+                {
+                    Vector3 fwd = camTf.forward;
+                    fwd.Normalize();
+                    if (!s_GsvcAllHasCamFwd ||
+                        fwd.x != s_GsvcAllLastCamFwd.x ||
+                        fwd.y != s_GsvcAllLastCamFwd.y ||
+                        fwd.z != s_GsvcAllLastCamFwd.z)
+                    {
+                        s_GsvcAllHasCamFwd = true;
+                        s_GsvcAllLastCamFwd = fwd;
+                        Shader.SetGlobalVector(s_IdCameraForward, (Vector4)fwd);
+                    }
+                }
+            }
+
+            if (!s_GsvcAllHasIsEditor)
+            {
+                float isEd = Application.isPlaying ? 0f : 1f;
+                s_GsvcAllHasIsEditor = true;
+                Shader.SetGlobalFloat(s_IdIsEditor, isEd);
+            }
+        }
+
+        // --- 11g. PejAiController helpers (GetGroundPosition, isWeaponInRightPosition, DynamicCollision, cached Transform) ---
+        static readonly Dictionary<int, Transform> s_CtrlTransforms = new Dictionary<int, Transform>();
+
+        static Transform GetCachedCtrlTransform(PejAiController ctrl, int id)
+        {
+            Transform tf;
+            if (!s_CtrlTransforms.TryGetValue(id, out tf) || tf == null)
+            {
+                tf = ctrl.transform;
+                if (s_CtrlTransforms.Count > 256)
+                    s_CtrlTransforms.Clear();
+                s_CtrlTransforms[id] = tf;
+            }
+            return tf;
+        }
+
+        struct GroundPosCacheEntry
+        {
+            public int Frame;
+            public int Mask;
+            public Vector3 QueryPos;
+            public Vector3 Result;
+        }
+
+        const int GroundPosCacheSize = 8;
+        static readonly GroundPosCacheEntry[] s_GroundPosCache = new GroundPosCacheEntry[GroundPosCacheSize];
+        static int s_GroundPosWriteIdx;
+
+        static bool CoreAiOptActive()
+        {
+            if (!VitaPostFX.Enabled())
+                return false;
+            EnsureAnimConfigParsed();
+            if (!s_CoreAiBudget || !CoreFightActive())
+                return false;
+            SHReplays.SHReplaysManager replayMgr = SHReplays.SHReplaysManager.Instance;
+            return replayMgr == null || !replayMgr.Playback;
+        }
+
+        public static Vector3 FastGetGroundPosition(Vector3 pos, int groundLayers)
+        {
+            GetActiveSceneHandleCached();
+            int frame = Time.frameCount;
+            int maxAge = CoreAiOptActive() ? 4 : 0;
+
+            for (int i = 0; i < GroundPosCacheSize; i++)
+            {
+                GroundPosCacheEntry e = s_GroundPosCache[i];
+                if (e.Frame <= 0 || e.Mask != groundLayers)
+                    continue;
+                int age = frame - e.Frame;
+                if (age < 0 || age > maxAge)
+                    continue;
+                if (age == 0)
+                {
+                    if (e.QueryPos.x == pos.x && e.QueryPos.y == pos.y && e.QueryPos.z == pos.z)
+                        return e.Result;
+                }
+                else
+                {
+                    float dx = pos.x - e.QueryPos.x;
+                    float dy = pos.y - e.QueryPos.y;
+                    float dz = pos.z - e.QueryPos.z;
+                    if (dx * dx + dz * dz <= 0.0016f && dy >= -0.02f && dy <= 0.02f)
+                        return e.Result;
+                }
+            }
+
+            RaycastHit hit;
+            Vector3 origin = new Vector3(pos.x, pos.y + 0.2f, pos.z);
+            Vector3 res = Physics.Raycast(origin, Vector3.down, out hit, 15f, groundLayers)
+                ? hit.point
+                : new Vector3(pos.x, pos.y - 1999f, pos.z);
+
+            GroundPosCacheEntry ne;
+            ne.Frame = frame;
+            ne.Mask = groundLayers;
+            ne.QueryPos = pos;
+            ne.Result = res;
+            s_GroundPosCache[s_GroundPosWriteIdx] = ne;
+            s_GroundPosWriteIdx = (s_GroundPosWriteIdx + 1) & (GroundPosCacheSize - 1);
+            return res;
+        }
+
+        struct WeaponPosCacheEntry
+        {
+            public int Frame;
+            public Vector3 EyePos;
+            public Vector3 SpawnPos;
+            public bool Blocked;
+        }
+
+        static readonly Dictionary<int, GunPejAiWeapon> s_WeaponGunCache = new Dictionary<int, GunPejAiWeapon>();
+        static readonly Dictionary<int, WeaponPosCacheEntry> s_WeaponPosCache = new Dictionary<int, WeaponPosCacheEntry>();
+
+        public static bool FastIsWeaponInRightPosition(
+            PejAiController ctrl,
+            PejAiWeapon weapon,
+            Transform eyes,
+            int groundLayers,
+            ref float currentAfterGlow)
+        {
+            if (weapon == null)
+                return true;
+
+            GunPejAiWeapon gun = weapon as GunPejAiWeapon;
+            if (gun == null)
+            {
+                int wid = weapon.GetInstanceID();
+                if (!s_WeaponGunCache.TryGetValue(wid, out gun))
+                {
+                    gun = weapon.GetComponent<GunPejAiWeapon>();
+                    if (s_WeaponGunCache.Count > 256)
+                        s_WeaponGunCache.Clear();
+                    s_WeaponGunCache[wid] = gun;
+                }
+                if (gun == null)
+                    return true;
+            }
+
+            Transform sp = gun.bulletSpawnPoint;
+            if (eyes == null || sp == null)
+                return true;
+
+            Vector3 eyePos = eyes.position;
+            Vector3 spPos = sp.position;
+
+            int frame = Time.frameCount;
+            int cid = ctrl != null ? ctrl.GetInstanceID() : 0;
+            bool coreAi = cid != 0 && CoreAiOptActive();
+            if (coreAi)
+            {
+                WeaponPosCacheEntry ce;
+                if (s_WeaponPosCache.TryGetValue(cid, out ce))
+                {
+                    int age = frame - ce.Frame;
+                    if (age >= 0 && age <= 2)
+                    {
+                        float deSq = (eyePos.x - ce.EyePos.x) * (eyePos.x - ce.EyePos.x) +
+                                     (eyePos.y - ce.EyePos.y) * (eyePos.y - ce.EyePos.y) +
+                                     (eyePos.z - ce.EyePos.z) * (eyePos.z - ce.EyePos.z);
+                        float dsSq = (spPos.x - ce.SpawnPos.x) * (spPos.x - ce.SpawnPos.x) +
+                                     (spPos.y - ce.SpawnPos.y) * (spPos.y - ce.SpawnPos.y) +
+                                     (spPos.z - ce.SpawnPos.z) * (spPos.z - ce.SpawnPos.z);
+                        if (deSq < 0.0016f && dsSq < 0.0016f)
+                        {
+                            if (ce.Blocked)
+                                currentAfterGlow = -1f;
+                            return !ce.Blocked;
+                        }
+                    }
+                }
+            }
+
+            Vector3 diff = new Vector3(spPos.x - eyePos.x, spPos.y - eyePos.y, spPos.z - eyePos.z);
+            float dist = (float)Math.Sqrt(diff.x * diff.x + diff.y * diff.y + diff.z * diff.z);
+            bool blocked = Physics.Raycast(eyePos, diff, dist, groundLayers);
+
+            if (coreAi)
+            {
+                WeaponPosCacheEntry ne;
+                ne.Frame = frame;
+                ne.EyePos = eyePos;
+                ne.SpawnPos = spPos;
+                ne.Blocked = blocked;
+                if (s_WeaponPosCache.Count > 256)
+                    s_WeaponPosCache.Clear();
+                s_WeaponPosCache[cid] = ne;
+            }
+
+            if (blocked)
+                currentAfterGlow = -1f;
+            return !blocked;
+        }
+
+        struct ObstructionDims
+        {
+            public float Height;
+            public float RadiusSq;
+        }
+
+        static readonly Dictionary<int, ObstructionDims> s_ObstructionDims = new Dictionary<int, ObstructionDims>();
+
+        // Exact early-out for PejAiController.DynamicCollisionWithPlayer(): caches enemy transform
+        // and CapsuleCollider height/radius so distant enemies skip get_transform + get_height + sqrt.
+        public static bool ShouldSkipDynamicCollisionWithPlayer(PejAiController ctrl, CapsuleCollider obstruction)
+        {
+            if (ctrl == null || obstruction == null)
+                return false;
+            Transform playerTf = PejAiController.Player;
+            if (playerTf == null)
+                return false;
+
+            int cid = ctrl.GetInstanceID();
+            Transform ctrlTf = GetCachedCtrlTransform(ctrl, cid);
+            Vector3 ePos = ctrlTf.position;
+            Vector3 pPos = playerTf.position;
+
+            int oid = obstruction.GetInstanceID();
+            ObstructionDims dims;
+            if (!s_ObstructionDims.TryGetValue(oid, out dims))
+            {
+                dims.Height = obstruction.height;
+                float r = obstruction.radius;
+                dims.RadiusSq = r * r;
+                if (s_ObstructionDims.Count > 256)
+                    s_ObstructionDims.Clear();
+                s_ObstructionDims[oid] = dims;
+            }
+
+            float dy = pPos.y - ePos.y;
+            if (dy < 0f) dy = -dy;
+            if (dy >= dims.Height)
+                return true;
+
+            float dx = pPos.x - ePos.x;
+            float dz = pPos.z - ePos.z;
+            return (dx * dx + dz * dz) >= dims.RadiusSq;
+        }
+
+        // --- 11i. Core stage 3 SHGUI fast integer random (replaces Random.Range in SHGUIscramblebar / SHGUIScrambHotswitch) ---
+        public static int FastRandomRangeInt(int min, int max)
+        {
+            if (!CoreAiOptActive())
+                return UnityEngine.Random.Range(min, max);
+            if (max <= min)
+                return min;
+            uint r = s_UiRng;
+            r ^= r << 13;
+            r ^= r >> 17;
+            r ^= r << 5;
+            s_UiRng = r;
+            return min + (int)(r % (uint)(max - min));
+        }
+
+        // --- 11j. AudioManager.Update AudioSourcePlaying polling stride + CameraEffectsManager cmosArray filter ---
+        static int s_AudioPollScene = int.MinValue;
+
+        public static void TickAudioSourcePlaying(AudioManager mgr, LinkedList<AudioSource> playing)
+        {
+            if (mgr == null || playing == null || playing.Count == 0)
+                return;
+
+            int sh = GetActiveSceneHandleCached();
+            if (VitaPostFX.Enabled())
+            {
+                bool sceneChanged = sh != s_AudioPollScene;
+                if (sceneChanged)
+                    s_AudioPollScene = sh;
+                else if (playing.Count <= 128 && (Time.frameCount % 3) != 0)
+                    return;
+            }
+
+            LinkedListNode<AudioSource> node = playing.First;
+            while (node != null)
+            {
+                LinkedListNode<AudioSource> next = node.Next;
+                AudioSource src = node.Value;
+                if (src == null)
+                {
+                    playing.Remove(node);
+                }
+                else if (!src.isPlaying)
+                {
+                    if (mgr.ReturnInstace(src, false))
+                        playing.Remove(node);
+                }
+                node = next;
+            }
+        }
+
+        static CustomMaterialOnScreen[] s_LastCmosSource;
+        static CustomMaterialOnScreen[] s_FilteredCmosBoolPower;
+
+        public static void SyncCameraEffectsBoolPower(CustomMaterialOnScreen[] cmosArray)
+        {
+            if (cmosArray == null || cmosArray.Length == 0)
+                return;
+
+            if (!object.ReferenceEquals(s_LastCmosSource, cmosArray))
+            {
+                s_LastCmosSource = cmosArray;
+                int n = 0;
+                for (int i = 0; i < cmosArray.Length; i++)
+                {
+                    CustomMaterialOnScreen c = cmosArray[i];
+                    if (c != null && c.HasEffectBoolPower())
+                        n++;
+                }
+                CustomMaterialOnScreen[] filtered = new CustomMaterialOnScreen[n];
+                int w = 0;
+                for (int i = 0; i < cmosArray.Length; i++)
+                {
+                    CustomMaterialOnScreen c = cmosArray[i];
+                    if (c != null && c.HasEffectBoolPower())
+                        filtered[w++] = c;
+                }
+                s_FilteredCmosBoolPower = filtered;
+            }
+
+            CustomMaterialOnScreen[] list = s_FilteredCmosBoolPower;
+            for (int i = 0; i < list.Length; i++)
+            {
+                CustomMaterialOnScreen c = list[i];
+                if (c == null)
+                    continue;
+                bool want = c.GetEffectBoolPower();
+                if (c.enabled != want)
+                    c.enabled = want;
+            }
+        }
+
+        static void PruneWave11SceneCaches()
+        {
+            s_CoreFightFrame = -1;
+            s_CrystalCache.Clear();
+            s_CustomColShapes.Clear();
+            s_CustomBulletTfs.Clear();
+            s_PejAiTargetTfs.Clear();
+            s_CtrlTransforms.Clear();
+            s_WeaponGunCache.Clear();
+            s_WeaponPosCache.Clear();
+            s_ObstructionDims.Clear();
+            s_LastCmosSource = null;
+            s_FilteredCmosBoolPower = null;
+            for (int i = 0; i < GroundPosCacheSize; i++)
+                s_GroundPosCache[i].Frame = 0;
         }
     }
 }
