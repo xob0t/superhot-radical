@@ -1362,7 +1362,10 @@ class VitaPackAndPassTests(unittest.TestCase):
         self.assertIn("bool crowdStagger = IsCrowdStaggerEligibleForAnimator(id);", anim_lod)
         self.assertIn("if (farVisible || crowdStagger)", anim_lod)
         self.assertIn("desiredStride = 2;", anim_lod)
-        self.assertIn("((uint)(frame + id) % (uint)desiredStride) == 0u", anim_lod)
+        self.assertIn("s_CoreCrowd && sqrDist > 100f && desiredStride > 1", anim_lod)
+        self.assertIn("int phase = distant ? st.CorePhase : id;", anim_lod)
+        self.assertIn("catchUp || ((uint)(frame + phase) % (uint)desiredStride) == 0u", anim_lod)
+        self.assertIn("st.CoreOffscreen && !outside", anim_lod)
         # In crowd rooms (>= 3 live), over-broad useBodyRotation/animAimIKWeight must NOT block
         # AnimLOD stagger; firing, 4-frame grace, grab, and close melee (<4.5 m) stay protected.
         crit_line = anim_lod.split("bool critical =", 1)[1].split(";", 1)[0]

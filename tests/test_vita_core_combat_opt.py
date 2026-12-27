@@ -435,16 +435,45 @@ class CoreCombatOptMathTests(unittest.TestCase):
 
 
 class CoreCombatRepairedILTests(unittest.TestCase):
-    def _dump(self, *filters):
-        if not REPAIRED_ACS.is_file() or not ILDUMP.is_file():
-            self.skipTest("Repaired Assembly-CSharp.dll or ILDump.exe not present in work/")
+    def _dump(self, *filters, assembly=REPAIRED_ACS):
+        if not assembly.is_file() or not ILDUMP.is_file():
+            self.skipTest(f"Repaired {assembly.name} or ILDump.exe not present in work/")
         out = subprocess.check_output(
-            [str(ILDUMP), str(REPAIRED_ACS), *filters],
+            [str(ILDUMP), str(assembly), *filters],
             text=True,
             encoding="utf-8",
             errors="replace",
         )
         return out
+
+    def test_core_pose_budget_uses_live_timeline_and_protects_attacks(self):
+        compat = REPAIRED_ACS.with_name("SHCompat.dll")
+        gate = self._dump("VitaScriptOpt::CoreFightActive()", assembly=compat)
+        self.assertIn("LevelTimeline::Instance", gate)
+        self.assertIn("isinst TowerTop3FlowControlVariant3", gate)
+        self.assertIn("::get_isActiveAndEnabled()", gate)
+        crowd = self._dump("VitaScriptOpt::EnsureCrowdSnapshot()", assembly=compat)
+        self.assertIn("::CoreFightActive()", crowd)
+        pose = self._dump("VitaScriptOpt::PrepareEnemyAnimatorLateUpdate(", assembly=compat)
+        for attack in ("::ShotGraceUntil", "::get_MeleeDamage()", "::get_MeleeWeaponDamage()"):
+            self.assertLess(pose.index(attack), pose.index("::CoreStride"))
+        self.assertIn("::CoreOffscreen", pose)
+        self.assertIn("::CorePhase", pose)
+        self.assertIn("::AccumDt", pose)
+        self.assertIn("UnityEngine.Animator::Update(System.Single)", pose)
+
+    def test_core_ragdoll_budget_only_changes_interpolation_outside_replay(self):
+        compat = REPAIRED_ACS.with_name("SHCompat.dll")
+        update = self._dump("VitaScriptOpt::UpdateCoreBones(", assembly=compat)
+        restore = self._dump("VitaScriptOpt::RestoreCoreBones(", assembly=compat)
+        for guard in ("::CoreFightActive()", "::get_Playback()", "::get_IsRecording()"):
+            self.assertLess(update.index(guard), update.index("::set_interpolation("))
+        self.assertIn("::RestoreCoreBones(", update)
+        for method in (update, restore):
+            self.assertEqual(re.findall(r"UnityEngine\.Rigidbody::set_(\w+)", method), ["interpolation"])
+            self.assertNotIn("UnityEngine.Collider::set_enabled", method)
+            self.assertNotIn("::FreezeRagdollEntry(", method)
+            self.assertNotIn("UnityEngine.Time::set_", method)
 
     def test_body_hierarchy_is_collected_once_after_head_replacement(self):
         for method, element in (("PejAiBody::Start()", "BodyPart"),

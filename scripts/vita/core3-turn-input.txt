@@ -1,0 +1,14 @@
+frame 45 button joystick1 0 down
+frame 51 button joystick1 0 up
+frame 85 button joystick1 0 down
+frame 91 button joystick1 0 up
+frame 515 axis joystick1 0 -1
+frame 523 axis joystick1 3 1
+frame 536 axis joystick1 3 0
+frame 540 button joystick1 5 down
+frame 546 button joystick1 5 up
+frame 548 axis joystick1 0 0
+frame 553 axis joystick1 3 -1
+frame 565 axis joystick1 3 0
+frame 574 axis joystick1 3 1
+frame 612 axis joystick1 3 0

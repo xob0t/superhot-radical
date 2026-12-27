@@ -69,6 +69,18 @@ A shorter fight can produce fewer simulation steps and a better average without 
 cost of those frames. Runs overriding `SUPERHOT_VITA_FIXED_DT` or `SUPERHOT_VITA_MAX_DT` are
 diagnostics only. Use `--allow-profiled` to inspect them.
 
+For a same-build comparison, set both `SUPERHOT_VITA_CORE_POSES=0` and
+`SUPERHOT_VITA_CORE_BONES=0` on the control run. The first switch restores the
+usual distant enemy update schedule. The second keeps interpolating fallen
+enemies behind the player. Neither switch changes the fixed timestep.
+
+Use `scripts/vita/core3-turn-input.txt` separately on the offline PC build with
+the same Core save and overlay, Vita pad and post effects, and a 30 Hz fixed
+clock. This route turns back toward the two opening casualties. Compare
+frames 570, 580, 590, 600, 609 and 620 with and without the bone change.
+Check that both falls continue and smoothing resumes as the player turns.
+The turn route is a visual check and does not qualify for the timing gate.
+
 ### Replay Regression (`tools/check_vita_replay.py`)
 
 ```powershell
