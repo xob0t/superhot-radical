@@ -616,6 +616,22 @@ class DecimateVitaMeshesTests(unittest.TestCase):
             out, _ = worker.decimate(pos, tris, target_tris=12, nrm=nrm, uv1=uv1)
         np.testing.assert_array_equal(out, tris)
 
+    def test_shared_atlas_keeps_open_slats_among_large_charts(self):
+        # Remove one end cap from each slat. Five banks of small charts
+        # can collapse across corners, while two large-chart banks dilute
+        # the damage to 120 of 840 faces, below the 25% oblique cutoff.
+        pos, nrm, uv1, tris = self._slats_and_panel()
+        slats = tris.reshape(-1, 6, 6)[:, 1:, :].ravel()
+        offsets = np.arange(7, dtype=np.uint32)
+        indices = (slats + offsets[:, None] * len(pos)).ravel()
+        banks = np.tile(pos, (7, 1))
+        banks[:, 0] += np.repeat(offsets, len(pos)) * .3
+        atlas = np.tile(uv1, (7, 1))
+        atlas[5 * len(pos):] *= 16
+        with dvm.QemWorker(dvm.ensure_qem_helper()) as worker:
+            out, _ = worker.decimate(banks, indices, 12, nrm=np.tile(nrm, (7, 1)), uv1=atlas)
+        np.testing.assert_array_equal(out, indices)
+
     def test_relief_keeps_fronts_and_requires_dense_world_space_backing(self):
         with dvm.QemWorker(dvm.ensure_qem_helper()) as worker:
             for count, gap, world in ((16, 0, True), (15, 0, True), (16, .03, True), (16, 0, False)):
