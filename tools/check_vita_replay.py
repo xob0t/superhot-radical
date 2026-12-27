@@ -97,7 +97,8 @@ def check_spawned_enemy(path):
     from PIL import Image
 
     with Image.open(path) as image:
-        crop = image.crop((380, 180, 520, 360)).convert("RGB")
+        # Native playback can put the figure at x=517..540 inside the O.
+        crop = image.crop((380, 180, 550, 360)).convert("RGB")
     # In shadow red and blue can nearly tie (e.g. 61, 50, 59 on the legs).
     # The room is blue-grey, while the crystal still has a clear green deficit.
     remaining = set()
@@ -139,6 +140,33 @@ def dark_pixels(path, box):
                if r < 45 and g < 45 and b < 45)
 
 
+def clipped_by_title(path):
+    """The right stroke of the white O can cover the settled body at f835."""
+    from PIL import Image
+
+    with Image.open(path) as image:
+        crop = image.crop((550, 292, 650, 346)).convert("RGB")
+    # Require a visible segment of the body ending against the solid glyph,
+    # rather than accepting an empty region or isolated shards near the wall.
+    rows = area = 0
+    for y in range(crop.height):
+        red = []
+        for x in range(crop.width - 11):
+            r, g, b = crop.getpixel((x, y))
+            if r - g >= 10 and r - b >= 4:
+                red.append(x)
+            elif red and red[-1] == x - 1 and all(
+                    min(crop.getpixel((i, y))) >= 245 for i in range(x, x + 12)):
+                rows += 1
+                area += sum(i >= x - 12 for i in red)
+                break
+        else:
+            rows = area = 0
+        if rows >= 12 and area >= 60:
+            return True
+    return False
+
+
 def check_body(render, shots=SHOTS):
     shot_set = set(shots)
     corridor_frames = [f for f in CORRIDOR if f in shot_set]
@@ -161,10 +189,15 @@ def check_body(render, shots=SHOTS):
     print("Right-wall body pixels " + ", ".join(f"f{f}={len(m)}" for f, m in masks.items()))
     # The live and early playback controls both exceed 200. Releasing the mimic
     # on settle leaves only 78-99 pixels of debris, versus 288-428 with the body.
+    move_ref = SETTLED[-1] if SETTLED[-1] in masks else body_shots[-1]
     for frame, mask in masks.items():
+        if (frame == 835 and len(mask) < 150 and len(masks.get(825, ())) >= 250
+                and clipped_by_title(render / "shot-835-backbuffer.png")):
+            # Measure motion on the last clear view. The title edge moves too.
+            move_ref = 825
+            continue
         if len(mask) < 150:
             raise ValueError(f"body missing at frame {frame} ({len(mask)} red pixels)")
-    move_ref = SETTLED[-1] if SETTLED[-1] in masks else body_shots[-1]
     if len(masks[move_ref] - masks[body_shots[1]]) < 75:
         raise ValueError("replay silhouette did not move during the fall")
     if 815 in shots:

@@ -123,6 +123,35 @@ class ReplayTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "spawned third enemy"):
                 replay.check_spawned_enemy(path)
 
+    def test_native_title_must_visibly_clip_the_settled_body(self):
+        try:
+            from PIL import Image
+        except ImportError:
+            self.skipTest("requires Pillow")
+
+        with tempfile.TemporaryDirectory() as temp, redirect_stdout(StringIO()):
+            render = Path(temp)
+            for frame in replay.VITA_SHOTS:
+                image = Image.new("RGB", (960, 544), "gray")
+                if frame == 815:
+                    image.paste("red", (525, 225, 535, 280))
+                if frame != 835:
+                    x = 530 if frame == 795 else 575
+                    image.paste("red", (x, 310, x + 20, 325))
+                image.save(render / f"shot-{frame}-backbuffer.png")
+            path = render / "shot-835-backbuffer.png"
+            image.paste("white", (595, 280, 655, 365))
+            image.save(path)
+            with self.assertRaisesRegex(ValueError, "body missing at frame 835"):
+                replay.check_body(render, replay.VITA_SHOTS)
+            image.paste("red", (590, 310, 595, 325))
+            image.save(path)
+            replay.check_body(render, replay.VITA_SHOTS)
+            image.paste("gray", (595, 280, 655, 365))
+            image.save(path)
+            with self.assertRaisesRegex(ValueError, "body missing at frame 835"):
+                replay.check_body(render, replay.VITA_SHOTS)
+
     def test_body_survives_and_moves(self):
         try:
             from PIL import Image
