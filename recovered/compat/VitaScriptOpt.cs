@@ -1957,7 +1957,7 @@ namespace SHCompat
                 return true;
             if (IsCrowdActive())
             {
-                if (s_CoreCrowd && s_CoreAiBudget && sqrDist > 144f)
+                if (CoreAiOptActive() && sqrDist > 144f)
                     return true;
                 return IsOutsideCamFrustum(toEnemy, sqrDist);
             }
@@ -6447,7 +6447,7 @@ namespace SHCompat
             bool vita = VitaPostFX.Enabled();
             // Core stage 3: skip PejAiLookAtTarget (head look-at only, never AimTarget) when its
             // owner is > 12 m away or outside camera frustum (where LookAtIK is already skipped).
-            if (CoreAiOptActive() && s_CoreCrowd && (self is PejAiLookAtTarget))
+            if (CoreAiOptActive() && IsCrowdActive() && (self is PejAiLookAtTarget))
             {
                 Transform bodyTf = self.Body;
                 if (bodyTf != null)
@@ -8842,7 +8842,7 @@ namespace SHCompat
         static void ApplyCrystalFocus(ConcreteCrystalController c, bool focus, int propId, bool isHotswitch)
         {
             GameObject container = c.CrystalContainer;
-            if (container == null)
+            if (container == null || propId == 0)
                 return;
 
             int id = c.GetInstanceID();
@@ -9424,6 +9424,7 @@ namespace SHCompat
         static void PruneWave11SceneCaches()
         {
             s_CoreFightFrame = -1;
+            s_CcPosFrame = -1;
             s_CrystalCache.Clear();
             s_CustomColShapes.Clear();
             s_CustomBulletTfs.Clear();

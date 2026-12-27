@@ -685,6 +685,9 @@ namespace SHCompat
             s_UploadedCoords = s_UploadedForeground = s_UploadedBackground = null;
             s_LastOverlayCheckMat = null;
             s_LastClearedSHGUI = null;
+            s_LastHsBarCells = -1;
+            s_LastHsBarRedrawFrame = -100;
+            s_LastHsBarDrawn = false;
             s_DirectBBCamera = null;
             s_DirectBBOverlay = null;
             s_ActiveHotswitchBlooms.Clear();
@@ -1281,16 +1284,19 @@ namespace SHCompat
                 gui.delayedQueuePop || gui.DontDrawCounter > 0)
             {
                 s_LastIdleTmSettled = false;
+                s_LastHsBarDrawn = false;
                 return false;
             }
             if (gui.viewQueue != null && gui.viewQueue.Count != 0)
             {
                 s_LastIdleTmSettled = false;
+                s_LastHsBarDrawn = false;
                 return false;
             }
             if (!object.ReferenceEquals(s_LastClearedSHGUI, gui))
             {
                 s_LastIdleTmSettled = false;
+                s_LastHsBarDrawn = false;
                 return false;
             }
             bool allowStaticTmText = false;
