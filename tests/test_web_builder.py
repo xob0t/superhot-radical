@@ -646,7 +646,8 @@ globalThis.self = {{
   addEventListener() {{}},
   postMessage() {{}},
 }};
-import {{ readBaseManifest, parseDeclaredCgPrograms, writeVpk }} from {json.dumps(vpk_url)};
+import {{ readBaseManifest, parseDeclaredCgPrograms }} from {json.dumps(vpk_url)};
+import {{ writeGamePackage }} from {json.dumps((site / 'web/browser_build.js').as_uri())};
 import * as pyrun from {json.dumps(pyrun_url)};
 import {{ encodeBlocks }} from {json.dumps(dxt_url)};
 import {{ loadShAotWasm }} from {json.dumps(loader_url)};
@@ -867,9 +868,10 @@ for (const bad of ['aot/extra.bin', 'cg/extra.json', 'aot/sh-aot-wasm/_framework
   assert.throws(() => readBaseManifest(m), /unlisted path/);
 }}
 
-const fakeZip = {{ addBytes: async () => {{}}, addBlob: async () => {{}}, finish: async () => 0 }};
+const target = {{ createWritable: () => assert.fail('Opened file before checking names') }};
 await assert.rejects(
-  () => writeVpk(fakeZip, {{
+  () => writeGamePackage(target, {{
+    parseCg: parseDeclaredCgPrograms,
     base: ok,
     ebootBytes: new Uint8Array([1, 2, 3, 4]),
     readBase: async () => new Uint8Array(1),

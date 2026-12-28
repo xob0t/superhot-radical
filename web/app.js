@@ -2,9 +2,9 @@
 // Compiles eboot.bin locally via .NET 11 Browser WASM + llvm.wasm + sdk-3d, prepares Vita textures,
 // Cubemap streams, QEM decimation, static-batch consolidation, cg-jobs.bin, LiveArea art, and 25 trophies,
 // and streams SUPERHOT.vpk directly to disk with zero encrypted base assets.
-import { ZipStreamWriter } from './zip_stream.js';
+import { compileSources, inWorker, writeGamePackage } from './browser_build.js';
 import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=5';
-import { readBaseManifest, writeVpk } from './vpk.js?v=5';
+import { readBaseManifest, parseDeclaredCgPrograms, applySparsePatchToBlob } from './vpk.js?v=6';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
 
@@ -172,30 +172,21 @@ async function readManagedDlls(seq, filesMap) {
   return managedDlls;
 }
 
-async function withAotWorker(run) {
-  const aotClient = attachCoordinatorWorker(new Worker('aot_sh_worker.js?v=5', { type: 'module' }), {
-    onLine(text) {
-      logLine(text);
-      render();
-    },
-    onStep(fraction, text) {
-      buildProgress(0, Math.max(0, Math.min(1, fraction || 0)), text);
-    },
-    onDead() {
-      if (aotClientActive === aotClient) aotClientActive = null;
-    },
-  });
-  aotClientActive = aotClient;
-  try {
-    return await run(aotClient);
-  } finally {
-    if (aotClientActive === aotClient) aotClientActive = null;
-    aotClient.terminate();
-  }
-}
+const aotScript = 'aot_sh_worker.js?v=6';
+const aotEvents = {
+  onStart(client) { aotClientActive = client; },
+  onLine(text) {
+    logLine(text);
+    render();
+  },
+  onStep(fraction, text) {
+    buildProgress(0, Math.max(0, Math.min(1, fraction || 0)), text);
+  },
+  onDead() { aotClientActive = null; },
+};
 
 function translateManaged({ seq, baseManifest, filesMap, roots }) {
-  return withAotWorker(async (client) => {
+  return inWorker(aotScript, aotEvents, async (client) => {
     const [metadata, managedDlls] = await Promise.all([
       roots,
       readManagedDlls(seq, filesMap),
@@ -210,12 +201,6 @@ function translateManaged({ seq, baseManifest, filesMap, roots }) {
       engineClassesBytes,
     }], transfer);
   });
-}
-
-function compileSources(sources) {
-  const { generatedH, cppFiles, headersGz, sdkGz, llvmGz, vecWasm } = sources;
-  const buffers = [generatedH, ...cppFiles.values(), headersGz, sdkGz, llvmGz, vecWasm];
-  return withAotWorker((client) => client.call('buildEboot', [sources], buffers.map((b) => b.buffer)));
 }
 
 // --- folder scanning (webkitdirectory FileList + drag-and-drop FileSystemEntry) ----------------------------------
@@ -478,7 +463,7 @@ async function startFromEntries(rootName, fileEntries, started = Date.now()) {
     if (seq !== buildSeq || !sources || !dataRes) return;
 
     // Both Pyodide and .NET have exited before Clang allocates a PCH per worker.
-    const aotRes = await compileSources(sources);
+    const aotRes = await compileSources(aotScript, aotEvents, sources);
     if (seq !== buildSeq) return;
     ui.ebootBytes = new Uint8Array(aotRes.ebootBytes);
     ui.result = { ...dataRes, archiveBase };
@@ -553,31 +538,30 @@ async function saveVpk() {
   render();
   logLine(`Writing ${fileHandle.name}`);
 
-  let writable = null;
   try {
-    writable = await fileHandle.createWritable();
-    const zip = new ZipStreamWriter(writable);
     const getFile = (rel) => {
       const file = ui.files.get(rel.toLowerCase());
       if (!file) throw new Error(`Missing mounted game file: ${rel}`);
       return file;
     };
     const gameFiles = ui.result.game.map(([dst, rel]) => [dst, getFile(rel)]);
-    const gameSlices = ui.result.gameSlices.map(([dst, rel, start, end]) => [dst, getFile(rel), start, end]);
-    const patchedFiles = ui.result.patched.map(([dst, rel, buf]) => [dst, getFile(rel), new Uint8Array(buf)]);
-    const totalSize = await writeVpk(zip, {
+    for (const [dst, rel, start, end] of ui.result.gameSlices) {
+      gameFiles.push([dst, getFile(rel).slice(start, end)]);
+    }
+    for (const [dst, rel, buf] of ui.result.patched) {
+      gameFiles.push([dst, applySparsePatchToBlob(getFile(rel), new Uint8Array(buf))]);
+    }
+    const totalSize = await writeGamePackage(fileHandle, {
       base: ui.base,
+      parseCg: parseDeclaredCgPrograms,
       ebootBytes: ui.ebootBytes,
       readBase: (rel) => ui.result.archiveBase.get(rel),
       outputs: ui.result.outputs.map(([dst, buf]) => [dst, new Uint8Array(buf)]),
       gameFiles,
-      gameSlices,
-      patchedFiles,
       onStep: (fraction, text) => { ui.step = [fraction, text]; },
     });
-    writable = null;
 
-    logLine(`Wrote ${fileHandle.name} (${MB(totalSize)}, ${zip.entries.length} entries) in ${clock(Date.now() - ui.started)}`);
+    logLine(`Wrote ${fileHandle.name} (${MB(totalSize)}) in ${clock(Date.now() - ui.started)}`);
     Object.assign(ui, {
       state: 'saved',
       step: [1, 'Done'],
@@ -585,9 +569,6 @@ async function saveVpk() {
     });
   } catch (e) {
     logLine(`Save failed: ${e.message}`);
-    if (writable) {
-      try { await writable.abort(); } catch { /* ignore */ }
-    }
     Object.assign(ui, {
       state: 'ready',
       note: ['err', `Failed to write VPK: ${e.message}. Click Save again to retry.`],

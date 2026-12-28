@@ -58,3 +58,14 @@ node --check web/pyrun.js
 node --check web/vpk.js
 node --check tools/web-aot/sh_aot_wasm.mjs
 ```
+
+## Full browser check
+
+After staging and verifying the site, run the shared check from the port checkout with a local copy of the game. This exercises folder selection, translation, data conversion, ARM compilation and saving to a temporary file. It checks the VPK and prints its SHA-256 digest without launching the game.
+
+```sh
+python -m pip install playwright
+python -I ../radical/tools/web-builder/check_web.py --site work/web-site --game "<game folder>" --channel msedge
+```
+
+Use the directory passed to `--assemble-site` for `--site`. Substitute `--channel chrome` to use Chrome.

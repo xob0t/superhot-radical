@@ -9,3 +9,5 @@ AGENTS.local.md
 *.exe
 *.vpk
 *.pdb
+tools/web-aot/bin/
+tools/web-aot/obj/
