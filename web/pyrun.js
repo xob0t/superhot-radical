@@ -2,7 +2,7 @@
 // Zero encrypted assets. Nothing here touches the DOM.
 'use strict';
 
-import { parseDeclaredCgPrograms } from './vpk.js?v=5';
+import { parseDeclaredCgPrograms } from './vpk.js?v=6';
 
 export const PACKAGES = ['numpy', 'pillow', 'lz4', 'brotli', 'attrs', 'fsspec'];
 

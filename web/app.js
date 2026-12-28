@@ -3,7 +3,7 @@
 // Cubemap streams, QEM decimation, static-batch consolidation, cg-jobs.bin, LiveArea art, and 25 trophies,
 // and streams SUPERHOT.vpk directly to disk with zero encrypted base assets.
 import { compileSources, inWorker, writeGamePackage } from './browser_build.js';
-import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=5';
+import { attachCoordinatorWorker, readBaseChecked } from './pyrun.js?v=6';
 import { readBaseManifest, parseDeclaredCgPrograms, applySparsePatchToBlob } from './vpk.js?v=6';
 
 const el = Object.fromEntries([...document.querySelectorAll('[id]')].map((n) => [n.id, n]));
@@ -130,7 +130,7 @@ function stopAotWorker() {
 
 function callPy(fn, ...args) {
   if (!workerClient) {
-    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=5', { type: 'module' }), {
+    workerClient = attachCoordinatorWorker(new Worker('worker.js?v=6', { type: 'module' }), {
       onLine(text) {
         logLine(text);
         render();
