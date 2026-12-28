@@ -1,4 +1,4 @@
-// SUPERHOT browser builder: format-3 open-source base validation, sparse in-place Blob patching, and VPK streaming.
+// SUPERHOT browser builder: format-3 open-source base validation, and sparse in-place Blob patching.
 // Zero encrypted assets and zero hosted game binaries. Nothing here touches the DOM.
 'use strict';
 
@@ -18,7 +18,6 @@ const ALLOWED_STORE_PATHS = new Set([
 ]);
 const CG_KEYWORD_RE = /^[A-Za-z0-9_]{1,128}$/;
 const CG_MAX_MANIFEST_BYTES = 1 << 20;
-const CG_MAX_SOURCE_BYTES = 256 << 10;
 const CG_MAX_PROGRAMS = 4096;
 const CG_BLEND_FACTORS = new Set([
   'Zero', 'One', 'DstColor', 'SrcColor', 'OneMinusDstColor', 'SrcAlpha', 'OneMinusSrcColor',
@@ -332,104 +331,4 @@ export function applySparsePatchToBlob(file, patchInput) {
     throw new Error(`Patched Blob size ${blob.size} != expected ${fileSize}.`);
   }
   return blob;
-}
-
-// Streams the self-contained VPK: browser-compiled eboot.bin, verified open-source base files,
-// browser-built data/cg-jobs.bin/LiveArea/trophies, and untouched/sliced/sparse-patched player files.
-export async function writeVpk(zip, {
-  base,
-  ebootBytes,
-  readBase,
-  outputs,
-  gameFiles,
-  gameSlices = [],
-  patchedFiles = [],
-  onStep = () => {},
-}) {
-  if (!(ebootBytes instanceof Uint8Array) || ebootBytes.byteLength === 0) {
-    throw new Error('Missing browser-compiled eboot.bin.');
-  }
-  const seenVpkLower = new Set(['eboot.bin']);
-  for (const list of [base.vpkEntries, outputs, gameFiles, gameSlices, patchedFiles]) {
-    for (const entry of list) {
-      const dst = entry[0];
-      if (typeof dst !== 'string' || !dst) {
-        throw new Error('VPK entry has an empty path.');
-      }
-      const low = dst.toLowerCase();
-      if (seenVpkLower.has(low)) {
-        throw new Error(`Duplicate VPK entry path (case-insensitive collision): ${dst}`);
-      }
-      seenVpkLower.add(low);
-    }
-  }
-  const total = ebootBytes.byteLength
-    + base.vpkEntries.reduce((n, [, rel]) => n + base.files[rel].size, 0)
-    + outputs.reduce((n, [, b]) => n + b.byteLength, 0)
-    + gameFiles.reduce((n, [, f]) => n + f.size, 0)
-    + gameSlices.reduce((n, [, , start, end]) => n + (end - start), 0)
-    + patchedFiles.reduce((n, [, f]) => n + f.size, 0);
-  let done = 0;
-  const step = (text) => onStep(Math.min(0.99, done / Math.max(1, total)), text);
-
-  step('Adding eboot.bin');
-  await zip.addBytes('eboot.bin', ebootBytes);
-  done += ebootBytes.byteLength;
-
-  // Verify cg/cg-programs.txt matches the manifest's cg/*.cg set strictly before streaming shaders.
-  const cgManifestBytes = await readBase('cg/cg-programs.txt');
-  const declaredCg = parseDeclaredCgPrograms(new TextDecoder('utf-8').decode(cgManifestBytes));
-  const manifestCg = new Set(Object.keys(base.files).filter((p) => FLAT_CG_RE.test(p)));
-  for (const rel of declaredCg) {
-    if (!manifestCg.has(rel)) throw new Error(`base-manifest.json is missing declared shader ${rel}.`);
-  }
-  for (const rel of manifestCg) {
-    if (!declaredCg.has(rel)) throw new Error(`base-manifest.json contains undeclared shader ${rel}.`);
-  }
-
-  for (const [dst, rel] of base.vpkEntries) {
-    step(`Adding ${dst}`);
-    const bytes = rel === 'cg/cg-programs.txt' ? cgManifestBytes : await readBase(rel);
-    if (FLAT_CG_RE.test(rel)) {
-      if (bytes.byteLength === 0 || bytes.byteLength > CG_MAX_SOURCE_BYTES || bytes.includes(0)
-        || !new TextDecoder('utf-8').decode(bytes).trim()) {
-        throw new Error(`Invalid Cg shader source ${rel} (empty, NUL byte, or > 256 KiB).`);
-      }
-    }
-    await zip.addBytes(dst, bytes);
-    done += bytes.byteLength;
-  }
-  for (const [dst, bytes] of outputs) {
-    step(`Adding ${dst}`);
-    await zip.addBytes(dst, bytes);
-    done += bytes.byteLength;
-  }
-  for (const [dst, file] of gameFiles) {
-    let seen = 0;
-    await zip.addBlob(dst, file, (_phase, n) => {
-      seen += n / 2;
-      onStep(Math.min(0.99, (done + seen) / Math.max(1, total)), `Streaming ${dst}`);
-    });
-    done += file.size;
-  }
-  for (const [dst, file, start, end] of gameSlices) {
-    const slice = file.slice(start, end);
-    let seen = 0;
-    await zip.addBlob(dst, slice, (_phase, n) => {
-      seen += n / 2;
-      onStep(Math.min(0.99, (done + seen) / Math.max(1, total)), `Streaming ${dst}`);
-    });
-    done += slice.size;
-  }
-  for (const [dst, file, patchBytes] of patchedFiles) {
-    const patchedBlob = applySparsePatchToBlob(file, patchBytes);
-    let seen = 0;
-    await zip.addBlob(dst, patchedBlob, (_phase, n) => {
-      seen += n / 2;
-      onStep(Math.min(0.99, (done + seen) / Math.max(1, total)), `Patching ${dst}`);
-    });
-    done += patchedBlob.size;
-  }
-  step('Finalizing VPK');
-  return zip.finish();
 }

@@ -541,7 +541,7 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
             for rel in (
                 "index.html", ".nojekyll", stage_web.SITE_MARKER,
                 "web/index.html", "web/app.js", "web/dxt.js", "web/worker.js", "web/aot_sh_worker.js",
-                "web/pyrun.js", "web/vpk.js", "web/sh_aot_wasm.mjs", "web/aot-toolchain.json",
+                "web/pyrun.js", "web/py_runtime.js", "web/style.css", "web/vpk.js", "web/sh_aot_wasm.mjs", "web/aot-toolchain.json",
                 "web/zip_stream.js", "web/worker_helpers.js", "web/aot_tar.js", "web/aot_compile.js",
                 "web/aot_pool.js", "web/aot_worker.js", "web/wasi_vfs.js", "web/relpack.js", "web/fself.js",
                 "web/py/files.json", "web/py/packages.zip", "web/py/cg_jobs.py", "web/py/engine_classes.py",
@@ -605,7 +605,7 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
             if node:
                 for jf in (
                     REPO / "web" / "app.js",
-                    REPO / "web" / "dxt.js",
+                    RADICAL / "tools/web-builder/dxt.js",
                     REPO / "web" / "worker.js",
                     REPO / "web" / "aot_sh_worker.js",
                     REPO / "web" / "pyrun.js",
@@ -646,7 +646,8 @@ globalThis.self = {{
   addEventListener() {{}},
   postMessage() {{}},
 }};
-import {{ readBaseManifest, parseDeclaredCgPrograms, writeVpk }} from {json.dumps(vpk_url)};
+import {{ readBaseManifest, parseDeclaredCgPrograms }} from {json.dumps(vpk_url)};
+import {{ writeGamePackage }} from {json.dumps((site / 'web/browser_build.js').as_uri())};
 import * as pyrun from {json.dumps(pyrun_url)};
 import {{ encodeBlocks }} from {json.dumps(dxt_url)};
 import {{ loadShAotWasm }} from {json.dumps(loader_url)};
@@ -867,9 +868,10 @@ for (const bad of ['aot/extra.bin', 'cg/extra.json', 'aot/sh-aot-wasm/_framework
   assert.throws(() => readBaseManifest(m), /unlisted path/);
 }}
 
-const fakeZip = {{ addBytes: async () => {{}}, addBlob: async () => {{}}, finish: async () => 0 }};
+const target = {{ createWritable: () => assert.fail('Opened file before checking names') }};
 await assert.rejects(
-  () => writeVpk(fakeZip, {{
+  () => writeGamePackage(target, {{
+    parseCg: parseDeclaredCgPrograms,
     base: ok,
     ebootBytes: new Uint8Array([1, 2, 3, 4]),
     readBase: async () => new Uint8Array(1),
@@ -1176,8 +1178,9 @@ console.log('CANCEL_RETRY_OK');
 
     @unittest.skipUnless(shutil.which("node"), "Node is required")
     def test_managed_output_transfers_owned_buffers_and_releases_files(self):
-        loader = (REPO / "tools" / "web-aot" / "sh_aot_wasm.mjs").as_uri()
         with tempfile.TemporaryDirectory() as td:
+            site = stage_web.assemble_site(Path(td) / "site", radical_root=RADICAL)
+            loader = (site / "web/sh_aot_wasm.mjs").as_uri()
             # A small .NET loader fixture with the same owned-array readFile contract as MEMFS.
             root = Path(td)
             (root / "dotnet.js").write_text("export const dotnet = globalThis.dotnet;", encoding="utf-8")
@@ -1441,15 +1444,15 @@ assert.deepEqual(dlls, names.map((n) => [n, n]));
                 self.assertIn("invalid builds list", res["error"])
 
         # Verify worker.js propagates coordinator validation refusals without retrying,
-        # pyrun.js ignores post-termination messages, and aot_sh_worker.js passes the same
+        # py_runtime.js ignores post-termination messages, and browser_compile.js passes the same
         # PCH template instantiation flags to both the compile pool and buildVitaEboot.
         worker_js = (REPO / "web" / "worker.js").read_text(encoding="utf-8")
         self.assertIn("if (error instanceof BuildFailure || error?.type === 'Refused') throw error;", worker_js)
         self.assertIn("bufferWorkerReads(py.FS.filesystems.WORKERFS);", worker_js)
-        pyrun_js = (REPO / "web" / "pyrun.js").read_text(encoding="utf-8")
+        pyrun_js = (RADICAL / "tools/web-builder/py_runtime.js").read_text(encoding="utf-8")
         self.assertIn("if (dead) return;", pyrun_js)
-        aot_worker_js = (REPO / "web" / "aot_sh_worker.js").read_text(encoding="utf-8")
-        self.assertIn("const extraCcFlags = ['-fpch-instantiate-templates'];", aot_worker_js)
+        aot_worker_js = (RADICAL / "tools/web-builder/browser_compile.js").read_text(encoding="utf-8")
+        self.assertIn("extraCcFlags = ['-fpch-instantiate-templates']", aot_worker_js)
         self.assertIn("extraFlags: extraCcFlags", aot_worker_js)
         self.assertIn("ARM timings: header", aot_worker_js)
         csproj = (REPO / "tools" / "web-aot" / "ShAotWasm.csproj").read_text(encoding="utf-8")
