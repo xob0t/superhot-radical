@@ -232,6 +232,16 @@ def load_aot_toolchain_pin(pin_path: Path | None = None) -> dict:
     return doc
 
 
+def check_sdk_uniform_buffers(blob: bytes) -> None:
+    # The v1 SDK links successfully but leaves the shaders' camera and skin buffers unbound.
+    # The relocatable engine object must reference both GXM imports before the final link.
+    with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as sdk:
+        engine = sdk.extractfile("lib/radical_engine_prelowered.o").read()
+    for symbol in ("sceGxmSetVertexUniformBuffer", "sceGxmSetFragmentUniformBuffer"):
+        if symbol.encode("ascii") + b"\0" not in engine:
+            raise ValueError(f"3D SDK lacks {symbol}, required for camera and skinning buffers")
+
+
 def _cg_blend_error(field: str) -> str | None:
     seen = set()
     for item in field.split(" "):
@@ -666,6 +676,8 @@ def stage_open_base(
                     f"AOT toolchain asset {src_art} digest mismatch: "
                     f"size={len(blob)} (want {spec['size']}), sha256={sha256_bytes(blob)} (want {spec['sha256']})"
                 )
+            if dst_name == "sdk.tar.gz":
+                check_sdk_uniform_buffers(blob)
             write_entry(f"aot/{dst_name}", blob)
 
         fw_count = 0
@@ -893,7 +905,7 @@ def main(argv=None):
     ap.add_argument("--stage-open-base", metavar="BASE_DIR", help="build format-3 open-source web/base/ into BASE_DIR")
     ap.add_argument("--verify-base", metavar="BASE_DIR", help="validate a staged format-3 web/base/ directory")
     ap.add_argument("--radical", help="Radical checkout")
-    ap.add_argument("--aot-toolchain-dir", help="directory containing pinned aot-toolchain-v1 assets (with sdk-3d.tar.gz)")
+    ap.add_argument("--aot-toolchain-dir", help="directory containing pinned AOT toolchain assets (with sdk-3d.tar.gz)")
     ap.add_argument("--sh-aot-wasm-dir", help="published ShAotWasm directory containing wwwroot/_framework")
     ap.add_argument("--qem-wasm", help="path to compiled qem_decimate.wasm")
     ap.add_argument("--schemas", help="directory containing 2020.3.24f1.bin and 2020.3.22f1.bin")

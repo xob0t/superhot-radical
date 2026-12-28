@@ -473,13 +473,23 @@ console.log('GOG_SCAN_OK');
 
 
 class TestOpenBaseAndJsModules(unittest.TestCase):
-    def _make_open_base_fixture(self, root: Path) -> Path:
+    def test_staging_rejects_sdk_missing_either_secondary_buffer_binding(self):
+        for missing, present in (("Vertex", "Fragment"), ("Fragment", "Vertex")):
+            with self.subTest(missing=missing), tempfile.TemporaryDirectory() as td:
+                with self.assertRaisesRegex(ValueError, f"sceGxmSet{missing}UniformBuffer"):
+                    self._make_open_base_fixture(Path(td), engine=f"sceGxmSet{present}UniformBuffer\0".encode())
+
+    def _make_open_base_fixture(
+        self, root: Path, *, engine: bytes = b"sceGxmSetVertexUniformBuffer\0sceGxmSetFragmentUniformBuffer\0"
+    ) -> Path:
         tc_dir = root / "aot-tc"
         tc_dir.mkdir(parents=True)
         pin = stage_web.load_aot_toolchain_pin()
         fake_pin = json.loads(json.dumps(pin))
         for name, spec in fake_pin["artifacts"].items():
             payload = f"synthetic-{name}".encode("ascii")
+            if name == "sdk.tar.gz":
+                payload = stage_web._make_deterministic_tar_gz([("lib/radical_engine_prelowered.o", engine)])
             (tc_dir / spec["asset"]).write_bytes(payload)
             spec["size"] = len(payload)
             spec["sha256"] = sha256_bytes(payload)
