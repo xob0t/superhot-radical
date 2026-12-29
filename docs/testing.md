@@ -11,6 +11,21 @@ python -I -m unittest discover -s tests -p test_compat.py -v # Managed + native 
 
 `test_compat.py` tests repaired assemblies under .NET Framework and compiles a small native Windows host against Radical's public IL2CPP loader to verify JSON serialization, KopiLua source/bytecode/C# interop, and progress registration (skips native portion if `port.py build` has not been run).
 
+## SUPERHOT Combat Replay in Radical's Gate
+
+Keep this checkout beside Radical as `superhot-radical` or set `gate.ports.superhot` in Radical's local config. Radical reads [gate.json](../gate.json) from the selected port commit. Set `SUPERHOT_GAME` to the installed game directory to include SUPERHOT in default runs and integration batches. Without it, `--list` shows how to opt in and `--games superhot` reports the missing setup. Other games can run without this checkout, the game, PhysX or Pillow.
+
+Install the [PC build prerequisites](../README.md#building-from-source), including Pillow. From the Radical checkout, use `--replay 3` to check determinism or `--routes` to compare an engine change.
+
+```powershell
+python -I tools/gate/gate.py --games superhot --replay 3
+python -I tools/gate/gate.py --games superhot --routes first-room-replay
+```
+
+The gate runs `port.py build` against the selected install to create the offline dn2cpp package and Unity 2020 schemas. The port checks the game against its pack and the host checks the DLL against the package manifest.
+
+The first-room route runs 930 frames at 30 Hz on PC with Vita controls and post effects. [check_vita_replay.py](../tools/check_vita_replay.py) runs with `--check` to verify three shots, three enemy deaths, playback and visible bodies and weapons. Each fresh run writes `check.log`. The gate compares every frame's state hash and 11 screenshots. For console performance, see [PS Vita Gates](#ps-vita-gates).
+
 ## Windows Gameplay and Visual Checks
 
 Build Radical with `-DRADICAL_PHYSICS3D=ON -DRADICAL_NAVMESH=ON` and run `python -I port.py build` first. Each check launches hidden, muted, fixed-step sandboxes under `work/` and accepts `--check <capture-dir>` (or `compare <control> <pressed>` for `check_input.py`) to re-validate saved evidence.
