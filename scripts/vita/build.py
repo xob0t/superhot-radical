@@ -25,6 +25,7 @@ Usage:
     python -I scripts/vita/build.py --precompile-shaders [--no-livearea] [--no-trophies] [--vita-test-controls] [stages ...] [build.py options ...]
 """
 
+from functools import cache
 import os
 from pathlib import Path
 import subprocess
@@ -43,15 +44,6 @@ VPK = port.WORK / "recovered-build" / "armv7-dn2cpp" / "vpk" / "radical_vita_gam
 LIVEAREA_DIR = port.WORK / "livearea"
 TROPHIES_DIR = port.WORK / "trophies"
 TROPHIES_COMM_ID = "SPHT00001_00"
-KNOWN_STAGES = ("tools", "recover", "repair", "link", "il2cpp", "package", "vpk")
-_VALUE_OPTS = frozenset({
-    "--arch", "--config", "--backend", "--game", "--dn2cpp", "--dotnet", "--preserve-list",
-    "--rewind", "--signatures", "--engine", "--cecil", "--unity", "--rewind-output",
-    "--recovered", "--vita-host", "--vita-jobs", "--vita-heap-mb", "--vita-opt",
-    "--vita-gc-time-slice-ms", "--vita-livearea", "--vita-trophy", "--vita-shader-cache",
-    "--dn2cpp-float-semantics", "--schemas", "--radical-exe", "--precompile-backend",
-    "--psp2cgc", "--precompile-jobs",
-})
 _RCGJ_MAGIC = b"RCGJ"
 _TRP_MAGIC = b"\xdc\xa2\x4d\x00"
 
@@ -78,25 +70,10 @@ def _opt_value(args, name):
     return None
 
 
-def _strip_flag(args, name):
-    flag = f"--{name}"
-    out = []
-    for i, a in enumerate(args):
-        if a == "--":
-            out.extend(args[i:])
-            break
-        if a == flag:
-            continue
-        out.append(a)
-    return out
-
-
-def _stages_in(args):
+def _forwarded(args):
     head = _head(args)
-    return [
-        a for i, a in enumerate(head)
-        if a in KNOWN_STAGES and (i == 0 or head[i - 1] not in _VALUE_OPTS)
-    ]
+    flags = {"--release", "--no-shaders", "--no-livearea", "--no-trophies"}
+    return [arg for arg in head if arg not in flags] + args[len(head):]
 
 
 def reserved(args):
@@ -111,14 +88,27 @@ def reserved(args):
     return out
 
 
-def needs_package_or_vpk(args):
-    stages = _stages_in(args)
-    return (not stages) or ("package" in stages) or ("vpk" in stages)
+@cache
+def _locator():
+    return port.locate()
 
 
-def runs_vpk(args):
-    stages = _stages_in(args)
-    return (not stages) or ("vpk" in stages)
+@cache
+def _pipeline():
+    engine = _locator().radical_tools("recovered", exe=False)
+    return port.load_module("radical_build", engine / "tools" / "recovered" / "build.py")
+
+
+def _plan(args):
+    pipeline = _pipeline()
+    if not hasattr(pipeline, "forwarded_stages"):
+        sys.exit("Radical lacks forwarded_stages(). Update Radical or set RADICAL_ROOT to a newer checkout.")
+    return pipeline.forwarded_stages(["--arch", "armv7", *_forwarded(args)])
+
+
+def _export_dir(arg):
+    # A bare stage after --export-* starts a build. Use --export-*=DIR for an ambiguous name.
+    return not arg.startswith("-") and arg != "tools" and arg not in _pipeline().STAGES
 
 
 def parse_livearea_args(args):
@@ -136,7 +126,7 @@ def parse_livearea_args(args):
             no_livearea = True
             i += 1
         elif a == "--export-livearea":
-            if i + 1 < len(args) and not args[i + 1].startswith("-") and args[i + 1] not in KNOWN_STAGES:
+            if i + 1 < len(args) and _export_dir(args[i + 1]):
                 export_livearea = args[i + 1]
                 i += 2
             else:
@@ -151,11 +141,11 @@ def parse_livearea_args(args):
     return forwarded, no_livearea, export_livearea
 
 
-def want_livearea(args, *, no_livearea=False):
+def want_livearea(args, *, no_livearea=False, plan=None):
     """Whether this invocation should auto-generate and inject PS Vita LiveArea art."""
     if no_livearea or _has_opt(args, "no-livearea") or _has_opt(args, "vita-livearea"):
         return False
-    return runs_vpk(args)
+    return "vpk" in (plan or _plan(args)).stages
 
 
 def export_livearea(engine, out_dir=LIVEAREA_DIR, *, force=False):
@@ -184,7 +174,7 @@ def parse_trophy_args(args):
             no_trophies = True
             i += 1
         elif a == "--export-trophies":
-            if i + 1 < len(args) and not args[i + 1].startswith("-") and args[i + 1] not in KNOWN_STAGES:
+            if i + 1 < len(args) and _export_dir(args[i + 1]):
                 export_trophies_dir = args[i + 1]
                 i += 2
             else:
@@ -199,11 +189,11 @@ def parse_trophy_args(args):
     return forwarded, no_trophies, export_trophies_dir
 
 
-def want_trophies(args, *, no_trophies=False):
+def want_trophies(args, *, no_trophies=False, plan=None):
     """Whether this invocation should auto-generate and inject PS Vita TROPHY.TRP."""
     if no_trophies or _has_opt(args, "no-trophies") or _has_opt(args, "vita-trophy"):
         return False
-    return runs_vpk(args)
+    return "vpk" in (plan or _plan(args)).stages
 
 
 def export_trophies(engine, out_dir=TROPHIES_DIR, *, force=False, offline=False):
@@ -318,8 +308,7 @@ def ensure_schemas(engine, schemas_dir):
     return schemas
 
 
-def build_command(engine, game, args, *, schemas=None, release=False, livearea=None, trophy=None):
-    """Constructs the Radical tools/recovered/build.py invocation for a PS Vita build."""
+def _validate(args, release):
     bad = reserved(args)
     if bad:
         raise ValueError(f"{', '.join(bad)}: owned by scripts/vita/build.py (recovered/, work/, armv7, dn2cpp)")
@@ -333,21 +322,24 @@ def build_command(engine, game, args, *, schemas=None, release=False, livearea=N
         raise ValueError("--no-trophies conflicts with --vita-trophy.")
     if release and has_no_trophies:
         raise ValueError("Release builds require PS Vita trophies; remove --no-trophies.")
-    mode = shader_mode(args, release=release)
-    forwarded = _strip_flag(
-        _strip_flag(_strip_flag(_strip_flag(args, "release"), "no-shaders"), "no-livearea"),
-        "no-trophies",
-    )
+    return shader_mode(args, release=release)
+
+
+def build_command(engine, game, args, *, schemas=None, release=False, livearea=None, trophy=None, plan=None):
+    """Constructs the Radical tools/recovered/build.py invocation for a PS Vita build."""
+    mode = _validate(args, release)
+    plan = plan or _plan(args)
+    forwarded = _forwarded(args)
     extra = []
     if not _has_opt(forwarded, "game"):
         extra += ["--game", str(game)]
     if not _has_opt(forwarded, "vita-opt"):
         extra.append(f"--vita-opt={DEFAULT_VITA_OPT}")
-    if livearea is not None and runs_vpk(forwarded) and not _has_opt(forwarded, "vita-livearea"):
+    if livearea is not None and "vpk" in plan.stages and not _has_opt(forwarded, "vita-livearea"):
         extra += ["--vita-livearea", str(livearea)]
-    if trophy is not None and runs_vpk(forwarded) and not _has_opt(forwarded, "vita-trophy"):
+    if trophy is not None and "vpk" in plan.stages and not _has_opt(forwarded, "vita-trophy"):
         extra += ["--vita-trophy", f"{TROPHIES_COMM_ID}={trophy}"]
-    if needs_package_or_vpk(forwarded):
+    if "package" in plan.stages or "vpk" in plan.stages:
         if mode == "first-launch" and not _has_opt(forwarded, "first-launch-shaders"):
             extra.append("--first-launch-shaders")
         if mode == "precompile" and not _has_opt(forwarded, "precompile-shaders"):
@@ -378,16 +370,17 @@ def main(argv=None):
     args, no_livearea, export_la = parse_livearea_args(raw_args)
     args, no_trophies, export_trp = parse_trophy_args(args)
     release = _has_opt(args, "release")
-    if no_livearea and _has_opt(args, "vita-livearea"):
-        sys.exit("--no-livearea conflicts with --vita-livearea.")
-    if release and no_livearea:
-        sys.exit("Release builds require PS Vita LiveArea art; remove --no-livearea.")
-    if no_trophies and _has_opt(args, "vita-trophy"):
-        sys.exit("--no-trophies conflicts with --vita-trophy.")
-    if release and no_trophies:
-        sys.exit("Release builds require PS Vita trophies; remove --no-trophies.")
-    locator = port.locate()
+    try:
+        mode = _validate(raw_args, release)
+    except ValueError as err:
+        sys.exit(str(err))
+    standalone = not args and (export_la is not None or export_trp is not None)
+    plan = None if standalone else _plan(args)
+    if plan is not None and not plan.stages:
+        cmd = [sys.executable, "-I", _pipeline().__file__]
+        return subprocess.run([*cmd, "--arch", "armv7", *_forwarded(args)]).returncode
 
+    locator = _locator()
     exported_la_dir = None
     if export_la is not None:
         la_engine = locator.radical(needs=("port_helpers", "web_builder"), exe=False)
@@ -408,15 +401,11 @@ def main(argv=None):
             sys.exit(f"trophies: {err}")
         print(f"exported PS Vita trophies: {exported_trp_path}")
 
-    if (export_la is not None or export_trp is not None) and not args:
+    if plan is None:
         return 0
 
-    try:
-        mode = shader_mode(args, release=release)
-    except ValueError as err:
-        sys.exit(str(err))
-    do_livearea = want_livearea(args, no_livearea=no_livearea)
-    do_trophies = want_trophies(args, no_trophies=no_trophies)
+    do_livearea = want_livearea(args, no_livearea=no_livearea, plan=plan)
+    do_trophies = want_trophies(args, no_trophies=no_trophies, plan=plan)
     needs = ["pipeline", "port_helpers", "vita_target"]
     if do_livearea or _has_opt(args, "vita-livearea") or do_trophies or _has_opt(args, "vita-trophy"):
         needs.append("web_builder")
@@ -425,7 +414,7 @@ def main(argv=None):
     game = Path(game_opt) if game_opt else port.installed_game(locator)
     schemas_opt = _opt_value(args, "schemas")
     schemas = Path(schemas_opt) if schemas_opt else port.SCHEMAS
-    if needs_package_or_vpk(args) and mode in ("first-launch", "precompile"):
+    if ("package" in plan.stages or "vpk" in plan.stages) and mode in ("first-launch", "precompile"):
         ensure_schemas(engine, schemas)
     la_dir = None
     if do_livearea:
@@ -447,7 +436,7 @@ def main(argv=None):
                 sys.exit(f"trophies: {err}")
     try:
         cmd = build_command(
-            engine, game, args, schemas=schemas, release=release, livearea=la_dir, trophy=trp_path
+            engine, game, args, schemas=schemas, release=release, livearea=la_dir, trophy=trp_path, plan=plan
         )
     except ValueError as err:
         sys.exit(str(err))
@@ -455,7 +444,7 @@ def main(argv=None):
     rc = subprocess.run(cmd, env=env).returncode
     if rc != 0:
         return rc
-    if release and runs_vpk(args):
+    if release and "vpk" in plan.stages:
         try:
             jobs_size = verify_release_vpk(VPK)
         except ValueError as err:
