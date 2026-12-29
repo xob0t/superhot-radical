@@ -136,13 +136,14 @@ jobs:
             superhot-radical/tools/qem_decimate.cpp \
             -o "${{ github.workspace }}/qem_decimate.wasm"
 
-      - name: Download pinned open-source AOT toolchain (xob0t/radical aot-toolchain-v1, sdk-3d)
+      - name: Download pinned open-source AOT toolchain (sdk-3d)
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           mkdir -p "${{ github.workspace }}/aot-tc"
-          gh release download aot-toolchain-v1 --repo xob0t/radical \
+          tag=$(jq -er .tag superhot-radical/web/aot-toolchain.json)
+          gh release download "$tag" --repo xob0t/radical \
             --pattern "llvm.wasm.gz" \
             --pattern "vita-elf-create.wasm" \
             --pattern "headers.tar.gz" \

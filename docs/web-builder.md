@@ -35,9 +35,11 @@ The Pages workflow (`.github/workflows/web-builder.yml`) builds and deploys **[h
 
 1. Runs Radical's `tools/web-builder/tests` and SUPERHOT's `tests/test_web_builder.py` + `node --check`.
 2. Publishes `tools/web-aot/ShAotWasm.csproj` (`.NET 11` Browser WASM) and compiles `tools/qem_decimate.cpp` to `qem_decimate.wasm` using verified `wasi-sdk-29.0`.
-3. Downloads Radical's pinned open-source `aot-toolchain-v1` release (`llvm.wasm.gz`, `vita-elf-create.wasm`, `headers.tar.gz`, `sdk-3d.tar.gz`, `bcl-win-11.tar.gz`) and generates Unity `2020.3.24f1` + `2020.3.22f1` type-tree schemas.
+3. Downloads Radical's pinned open-source `aot-toolchain-v2` release (`llvm.wasm.gz`, `vita-elf-create.wasm`, `headers.tar.gz`, `sdk-3d.tar.gz`, `bcl-win-11.tar.gz`) and generates Unity `2020.3.24f1` + `2020.3.22f1` type-tree schemas.
 4. Runs `scripts/vita/stage_web.py --assemble-site`, `--stage-open-base`, and `--verify-base`.
 5. Uploads and deploys `site/` to GitHub Pages.
+
+The 3D SDK must bind secondary GXM uniform buffers for camera globals and skinning. The v1 SDK links SUPERHOT successfully, but the game freezes when the first room draws. Staging checks for both vertex and fragment buffer bindings in the pinned engine object. To update an affected installation, rebuild and reinstall the VPK. The engine is linked into `eboot.bin`.
 
 ### Timing and resource use
 
