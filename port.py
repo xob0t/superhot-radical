@@ -4,7 +4,6 @@ import argparse
 import hashlib
 import importlib.util
 import io
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -72,37 +71,31 @@ def build(engine, game):
                    env=dict(os.environ, MONO_CECIL=str(cecil())), check=True)
 
 
+def _harness(engine):
+    harness = load_module("coverage_common", engine / "tools/coverage/common.py")
+    if not hasattr(harness, "dn2cpp_command"):
+        sys.exit(f"Update Radical at {engine} for verified dn2cpp launches.")
+    return harness
+
+
 def verified_assembly(engine, game):
-    pipeline = load_module("recovered_build", engine / "tools/recovered/build.py")
-    pack = pipeline.packs.load(PACK)
-    try:
-        checked = pipeline.check_game(game, pack)
-    except pipeline.Refused as err:
-        sys.exit(str(err))
-    dll = PACKAGE / "GameAssembly.dll"
-    info_path = PACKAGE / "build-info.json"
-    if not info_path.is_file() or not dll.is_file():
-        sys.exit("Run port.py build first")
-    info = json.loads(info_path.read_text(encoding="utf-8"))
-    if (info["pack_digest"] != pack.digest or info["game_build"] != checked.build
-            or info["backend"] != "dn2cpp" or info[dll.name] != pipeline.sha256(dll)):
-        sys.exit("Game, offline pass or GameAssembly changed. Run port.py build again.")
-    return dll
+    return _harness(engine).verified_dn2cpp_assembly(game, PACK, PACKAGE)
 
 
 def launch(engine, game, frames, work, env):
-    dll = verified_assembly(engine, game)
+    if env.get("RADICAL_WINDOW") != "normal" and not 1 <= frames <= 2147483647:
+        raise ValueError("a hidden run needs a positive frame count")
+    cmd = _harness(engine).dn2cpp_command(engine / "build/radical.exe", game, work, SCHEMAS, frames,
+                                          pack=PACK, package=PACKAGE)
     work.mkdir(parents=True, exist_ok=True)
-    return subprocess.call([engine / "build/radical.exe", "--game", game, "--game-assembly", dll,
-                            "--work", work, "--schemas", SCHEMAS, "--frames", str(frames)],
-                           env=env, cwd=work)
+    return subprocess.call(cmd, env=env, cwd=work)
 
 
 def run(engine, game, frames, *, work=WORK, env=None):
-    if frames < 1:
-        raise ValueError("a hidden run needs a positive frame count")
-    env = dict(os.environ if env is None else env,
-               RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", RADICAL_FIXED_DT="1")
+    source = os.environ if env is None else env
+    forced = dict(RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", RADICAL_FIXED_DT="1")
+    env = {k: v for k, v in source.items() if k.upper() not in forced}
+    env.update(forced)
     return launch(engine, game, frames, work, env)
 
 
