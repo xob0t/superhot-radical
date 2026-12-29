@@ -89,14 +89,21 @@ def reserved(args):
 
 
 @cache
+def _locator():
+    return port.locate()
+
+
+@cache
 def _pipeline():
-    port.locate().radical_tools("recovered", exe=False)
-    import build
-    return build
+    engine = _locator().radical_tools("recovered", exe=False)
+    return port.load_module("radical_build", engine / "tools" / "recovered" / "build.py")
 
 
 def _plan(args):
-    return _pipeline().forwarded_stages(["--arch", "armv7", *_forwarded(args)])
+    pipeline = _pipeline()
+    if not hasattr(pipeline, "forwarded_stages"):
+        sys.exit("Radical lacks forwarded_stages(). Update Radical or set RADICAL_ROOT to a newer checkout.")
+    return pipeline.forwarded_stages(["--arch", "armv7", *_forwarded(args)])
 
 
 def _export_dir(arg):
@@ -367,12 +374,13 @@ def main(argv=None):
         mode = _validate(raw_args, release)
     except ValueError as err:
         sys.exit(str(err))
-    plan = _plan(args)
-    if not plan.stages:
+    standalone = not args and (export_la is not None or export_trp is not None)
+    plan = None if standalone else _plan(args)
+    if plan is not None and not plan.stages:
         cmd = [sys.executable, "-I", _pipeline().__file__]
         return subprocess.run([*cmd, "--arch", "armv7", *_forwarded(args)]).returncode
 
-    locator = port.locate()
+    locator = _locator()
     exported_la_dir = None
     if export_la is not None:
         la_engine = locator.radical(needs=("port_helpers", "web_builder"), exe=False)
@@ -393,7 +401,7 @@ def main(argv=None):
             sys.exit(f"trophies: {err}")
         print(f"exported PS Vita trophies: {exported_trp_path}")
 
-    if (export_la is not None or export_trp is not None) and not args:
+    if plan is None:
         return 0
 
     do_livearea = want_livearea(args, no_livearea=no_livearea, plan=plan)

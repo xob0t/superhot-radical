@@ -411,7 +411,7 @@ class VitaBuildLiveAreaWiringTests(unittest.TestCase):
         fake_run = MagicMock(return_value=MagicMock(returncode=0))
 
         with (
-            patch.object(VITA_BUILD.port, "locate", return_value=fake_locator),
+            patch.object(VITA_BUILD, "_locator", return_value=fake_locator),
             patch.object(VITA_BUILD.port, "installed_game", return_value=self.game),
             patch.object(VITA_BUILD.port, "cecil", return_value=self.tmp / "Mono.Cecil.dll"),
             patch.object(VITA_BUILD, "ensure_schemas", return_value=self.schemas),

@@ -3,6 +3,7 @@
 import importlib.util
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -38,6 +39,22 @@ class VitaBuildWrapperTests(unittest.TestCase):
         self.exe.write_bytes(b"exe")
         self.game = self.root / "SUPERHOT"
         self.schemas = self.root / "typetrees"
+
+    def test_older_pipeline_supports_standalone_exports_only(self):
+        with (
+            patch.object(vita_build, "_pipeline", return_value=SimpleNamespace(STAGES=["recover"])),
+            patch.object(vita_build, "export_livearea", return_value=Path("art")) as art,
+            patch.object(vita_build, "export_trophies", return_value=Path("TROPHY.TRP")) as trophies,
+            patch.object(vita_build, "subprocess") as process,
+        ):
+            self.assertEqual(vita_build.main(["--export-livearea", "art", "--export-trophies"]), 0)
+            self.assertEqual(art.call_args.kwargs["out_dir"], Path("art").resolve())
+            trophies.assert_called_once()
+            for args in (["--api-version"], ["--export-trophies", "recover"], []):
+                with self.assertRaisesRegex(SystemExit, "Update Radical or set RADICAL_ROOT"):
+                    vita_build.main(args)
+            trophies.assert_called_once()
+            process.run.assert_not_called()
 
     def test_stage_selection_and_forwarding(self):
         with (
@@ -301,7 +318,7 @@ class VitaBuildWrapperTests(unittest.TestCase):
         la_dir = self.root / "livearea"
 
         with (
-            patch.object(vita_build.port, "locate", return_value=fake_locator),
+            patch.object(vita_build, "_locator", return_value=fake_locator),
             patch.object(vita_build.port, "installed_game", return_value=self.game),
             patch.object(vita_build.port, "cecil", return_value=self.root / "Mono.Cecil.dll"),
             patch.object(vita_build, "ensure_schemas", return_value=self.schemas),
