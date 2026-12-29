@@ -37,13 +37,13 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: superhot-radical
-          fetch-tags: true
+          fetch-depth: 0
 
       - name: Checkout radical (pinned)
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
-          ref: 91f2a517e882b804e90033528bc28cfb2fe7ca99
+          ref: 502851a1160b8be3434f2a9ce083740a10d3ecb0
           path: radical
 
       - name: Checkout pinned dn2cpp + apply Radical patch
@@ -196,4 +196,4 @@ jobs:
     permissions:
       pages: write
       id-token: write
-    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@91f2a517e882b804e90033528bc28cfb2fe7ca99
+    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@502851a1160b8be3434f2a9ce083740a10d3ecb0
