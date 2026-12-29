@@ -111,6 +111,29 @@ class TestTextureCodecs(unittest.TestCase):
                 self.assertEqual(bc1, real_etcpak.compress_bc1(arr.tobytes(), w, h))
                 self.assertEqual(bc3, real_etcpak.compress_bc3(arr.tobytes(), w, h))
 
+    def test_strided_rgba_matches_packed_bytes(self):
+        pixels = np.random.default_rng(42).integers(0, 256, (8, 24, 4), dtype=np.uint8)
+        for view in (pixels[:, ::2], memoryview(pixels[::-1])):
+            h, w = view.shape[:2]
+            for compress in (texture_codecs.compress_bc1, texture_codecs.compress_bc3):
+                with self.subTest(strides=view.strides, codec=compress.__name__):
+                    self.assertEqual(compress(view, w, h), compress(view.tobytes(), w, h))
+
+    def test_strided_rgba_reaches_browser_encoder(self):
+        from unittest.mock import patch
+
+        pixels = np.arange(8 * 8 * 4, dtype=np.uint8).reshape(8, 8, 4)[:, ::2]
+        for compress, fmt, size in ((texture_codecs.compress_bc1, "DXT1", 16),
+                                    (texture_codecs.compress_bc3, "DXT5", 32)):
+            with patch.object(texture_codecs, "superhot_dxt") as dxt:
+                result = compress(memoryview(pixels), 4, 8)
+                dxt.encode.assert_called_once()
+                src, w, h, mode, dst = dxt.encode.call_args.args
+                self.assertEqual((w, h, mode, dst.nbytes), (4, 8, fmt, size))
+                self.assertTrue(src.c_contiguous)
+                self.assertEqual((src.ndim, src.format, src.tobytes()), (1, "B", pixels.tobytes()))
+                self.assertEqual(len(result), size)
+
     def test_setup_stand_ins(self):
         installed = builder.setup(stand_ins=True)
         self.assertIn("etcpak", installed)
@@ -429,6 +452,10 @@ console.log('GOG_SCAN_OK');
                 "stream_audio, compact_vita_streams, decimate_vita_meshes, consolidate_vita_static_batches, "
                 "superhot_livearea, superhot_trophies, subst, cg_jobs, livearea, trp, unityfs, engine_classes; "
                 "builder.setup(stand_ins=True); "
+                "import etcpak, texture2ddecoder, texture_fallback; "
+                "assert texture2ddecoder.unpack_unity_crunch is texture_fallback.unpack_unity_crunch; "
+                "assert len(etcpak.compress_bc1(bytes(64), 4, 4)) == 8; "
+                "assert len(etcpak.compress_bc3(bytes(64), 4, 4)) == 16; "
                 "print('PY_IMPORTS_OK')"
             )
             r = subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True, check=False)
