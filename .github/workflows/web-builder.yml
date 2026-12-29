@@ -37,7 +37,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           path: superhot-radical
-          fetch-tags: true
+          # A shallow fetch with --tags maps the release tag twice. Fetch history for git describe.
+          fetch-depth: 0
 
       - name: Checkout radical (pinned)
         uses: actions/checkout@v4
