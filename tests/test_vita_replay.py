@@ -2,12 +2,15 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
+import json
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(ROOT), str(ROOT / "tools")]
+import port
 import check_vita_replay as replay
 import check_vita_pacing as pacing
 
@@ -41,6 +44,32 @@ STUB System.Void Example::One()
 
 
 class ReplayTests(unittest.TestCase):
+    def test_gate_uses_offline_package_and_first_room_replay(self):
+        gate = json.loads((ROOT / "gate.json").read_text(encoding="utf-8"))
+        self.assertEqual(gate["game_install"]["env"], "SUPERHOT_GAME")
+        self.assertEqual(ROOT / gate["game_install"]["pack"], port.PACK / "game-pack.json")
+        self.assertCountEqual(gate["features"], ["physics3d", "navmesh"])
+        self.assertNotIn("RADICAL_WINDOW", gate["env"])
+        self.assertNotIn("RADICAL_AUDIO", gate["env"])
+
+        runtime = gate["runtime"]
+        self.assertEqual(runtime["kind"], "dn2cpp")
+        self.assertEqual(ROOT / runtime["game_assembly"], port.PACKAGE)
+        self.assertNotIn("il2cpp_data", runtime)
+        self.assertEqual(ROOT / runtime["schemas"], port.SCHEMAS)
+        self.assertIn(runtime["schemas"], runtime["keep"])
+
+        route = gate["routes"]["first-room-replay"]
+        self.assertEqual(route["frames"], replay.FRAMES)
+        self.assertEqual(tuple(route["shots"]), replay.SHOTS)
+        self.assertEqual(ROOT / route["check"], Path(replay.__file__))
+        self.assertIn(route["check"], runtime["keep"])
+        self.assertIn("tools/check_boot.py", runtime["keep"])
+        for key in ("input", "calls"):
+            script = ROOT / route[key]
+            self.assertEqual(script, ROOT / "scripts/vita" / f"replay-{key}.txt")
+            self.assertTrue(script.is_file(), script)
+
     def test_realtime_requires_clean_three_kill_route_and_counts_transition(self):
         log = LOG.split("\n", 1)[1]
         report = "".join(line for line in REPORT.splitlines(True) if not line.startswith("PASS render:"))

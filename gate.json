@@ -1,0 +1,24 @@
+{
+  "game_install": {"env": "SUPERHOT_GAME", "pack": "recovered/game-pack.json"},
+  "features": ["physics3d", "navmesh"],
+  "runtime": {
+    "kind": "dn2cpp",
+    "build": ["{python}", "-I", "port.py", "build", "--game", "{install}"],
+    "game_assembly": "work/recovered-build/x64-dn2cpp",
+    "keep": ["work/typetrees", "tools/check_boot.py", "tools/check_vita_replay.py"],
+    "schemas": "work/typetrees"
+  },
+  "env": {
+    "RADICAL_FIXED_DT": "30", "RADICAL_FIXED_DISPLAY": "960x544", "RADICAL_SYSTEM_LANGUAGE": "English",
+    "SUPERHOT_VITA_PAD": "1", "SUPERHOT_VITA_POSTFX": "1"
+  },
+  "traces": ["AddComponent(GlassBreaker) on 'Hips'", "AddComponent(SHReplays.SHMimicComponent)"],
+  "routes": {
+    "first-room-replay": {
+      "tier": "smoke fast full", "frames": 930,
+      "input": "scripts/vita/replay-input.txt", "calls": "scripts/vita/replay-calls.txt",
+      "shots": [505, 761, 765, 767, 800, 810, 815, 820, 859, 864, 900],
+      "check": "tools/check_vita_replay.py"
+    }
+  }
+}
