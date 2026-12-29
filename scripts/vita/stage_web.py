@@ -32,7 +32,6 @@ import runpy
 import secrets
 import shutil
 import stat
-import subprocess
 import sys
 import tarfile
 import tempfile
@@ -167,14 +166,6 @@ def sha256_file(path: Path) -> str:
 
 
 _file_sha256 = sha256_file
-
-
-def git_version(repo: Path = REPO) -> str:
-    r = subprocess.run(
-        ["git", "-C", str(repo), "describe", "--tags", "--always", "--dirty"],
-        capture_output=True, text=True, check=False,
-    )
-    return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "dev"
 
 
 class StoreImagesChanged(SystemExit):
@@ -568,7 +559,7 @@ def stage_open_base(
     if len(qem_bytes) < 8 or qem_bytes[:4] != b"\x00asm":
         raise ValueError(f"{qem_p}: not a valid WebAssembly binary")
 
-    ver = version if version is not None else git_version(repo_root)
+    ver = version if version is not None else export_base.port_version(repo_root)
     radical_sources = export_base._radical_sources_digest(radical)
     gp_doc = load_game_pack(repo_root / "recovered" / "game-pack.json")
     build_names = [b["name"] for b in gp_doc["game"]["builds"]]
@@ -591,6 +582,7 @@ def stage_open_base(
         TITLE_ID,
         short_title=SHORT_TITLE,
         extended_memory=True,
+        app_ver=export_base.app_version(ver),
     )
     radical_game_txt = export_base.make_packaged_game_txt(
         gp_ns,
@@ -912,7 +904,7 @@ def main(argv=None):
     ap.add_argument("--store-images", help="local directory holding pinned Steam store images")
     ap.add_argument("--trophies-cache", help="cache directory for trophy icons")
     ap.add_argument("--offline-trophies", action="store_true", help="only use cached trophy icons")
-    ap.add_argument("--version", help="override version string written to version.txt")
+    ap.add_argument("--version", help="override the release tag for version.txt and Vita APP_VER")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="site directory for --serve (default work/web-site)")
     ap.add_argument("--serve", nargs="?", const=8080, type=int, metavar="PORT", help="serve site locally")
     a = ap.parse_args(argv)

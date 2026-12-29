@@ -537,10 +537,12 @@ class TestOpenBaseAndJsModules(unittest.TestCase):
             store_images_dir=store_dir,
             trophies_cache_dir=root / "empty-trophies-cache",
             offline_trophies=True,
-            version="v1.0.0-test",
+            version="v1.7.2",
             repo=fake_repo,
             pin_path=fake_pin_path,
         )
+        self.assertEqual((base_out / "version.txt").read_text(encoding="utf-8").strip(), "v1.7.2")
+        self.assertIn(b"01.72\x00", (base_out / "param.sfo").read_bytes())
         return base_out
 
     def test_assemble_site_stage_open_base_and_js_validation(self):
