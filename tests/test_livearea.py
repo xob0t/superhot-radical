@@ -405,7 +405,7 @@ class VitaBuildLiveAreaWiringTests(unittest.TestCase):
             )
 
     def test_main_auto_exports_livearea_for_vpk_and_supports_standalone_export(self):
-        fake_locator = MagicMock()
+        fake_locator = MagicMock(wraps=VITA_BUILD.port.locate())
         fake_locator.radical.return_value = self.engine
         fake_locator.game.return_value = self.game
         fake_run = MagicMock(return_value=MagicMock(returncode=0))
@@ -417,7 +417,7 @@ class VitaBuildLiveAreaWiringTests(unittest.TestCase):
             patch.object(VITA_BUILD, "ensure_schemas", return_value=self.schemas),
             patch.object(VITA_BUILD, "export_livearea", return_value=self.la_dir) as exp_mock,
             patch.object(VITA_BUILD, "export_trophies", return_value=self.tmp / "TROPHY.TRP"),
-            patch.object(VITA_BUILD.subprocess, "run", fake_run),
+            patch.object(VITA_BUILD, "subprocess", run=fake_run),
         ):
             rc = VITA_BUILD.main(["--export-livearea", str(self.la_dir)])
             self.assertEqual(rc, 0)
