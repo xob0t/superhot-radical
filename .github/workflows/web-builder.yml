@@ -43,7 +43,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: xob0t/radical
-          ref: 502851a1160b8be3434f2a9ce083740a10d3ecb0
+          ref: 97879224a7ecd9cb09bfcc12ad0ec445a95e0b34
           path: radical
 
       - name: Checkout pinned dn2cpp + apply Radical patch
@@ -91,11 +91,12 @@ jobs:
           node --check tools/web-builder/relpack.js
           node --check tools/web-builder/fself.js
 
-      - name: Run SUPERHOT web-builder tests
+      - name: Run SUPERHOT launcher and web-builder tests
         working-directory: superhot-radical
         env:
           RADICAL_ROOT: ${{ github.workspace }}/radical
         run: |
+          python -I -B -m unittest discover -v -s tests -p test_port.py
           python -I -B -m unittest discover -v -s tests -p test_web_builder.py
           node --check web/app.js
           node --check web/worker.js
@@ -196,4 +197,4 @@ jobs:
     permissions:
       pages: write
       id-token: write
-    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@502851a1160b8be3434f2a9ce083740a10d3ecb0
+    uses: xob0t/radical/.github/workflows/deploy-web-builder.yml@97879224a7ecd9cb09bfcc12ad0ec445a95e0b34

@@ -26,8 +26,13 @@ class LaunchTests(unittest.TestCase):
         self.managed = self.game / "Demo_Data/Managed/Game.dll"
         self.managed.parent.mkdir(parents=True)
         self.managed.write_bytes(b"game")
+        (self.folder / "Compat.cs").write_text("class Compat {}")
         port.PACK.write_text(json.dumps({
-            "format": 1, "name": "demo", "assemblies": [{"name": "Game"}],
+            "format": 1, "name": "demo", "assemblies": [
+                {"name": "Compat", "replacement": {
+                    "sources": ["Compat.cs"], "references": ["mscorlib.dll"], "new_assembly": True}},
+                {"name": "Game"},
+            ],
             "game": {"scripting": "mono", "managed_dir": "Demo_Data/Managed",
                      "builds": [{"name": "build", "files": {
                          "Demo_Data/Managed/Game.dll": hashlib.sha256(b"game").hexdigest()}}]},
@@ -36,7 +41,7 @@ class LaunchTests(unittest.TestCase):
         self.info = self.folder / "build-info.json"
         self.info.write_text(json.dumps({
             "pack_digest": packs.load(port.PACK).digest, "game_build": "build", "backend": "dn2cpp",
-            self.dll.name: hashlib.sha256(b"test").hexdigest(),
+            "replaced": ["Compat"], self.dll.name: hashlib.sha256(b"test").hexdigest(),
         }))
 
     @patch("port.cecil", return_value=Path("Mono.Cecil.dll"))
@@ -52,6 +57,7 @@ class LaunchTests(unittest.TestCase):
         work = self.folder / "route"
         port.run(self.engine, self.game, 7, work=work, env={
             "RADICAL_WINDOW": "normal", "RADICAL_AUDIO": "device",
+            "Radical_Window": "normal", "radical_audio": "device",
             "RADICAL_INPUT_SCRIPT": "keys.txt", "RADICAL_RENDER_SHOT": "5",
         })
         args = call.call_args.args[0]
@@ -61,6 +67,8 @@ class LaunchTests(unittest.TestCase):
                                 "--frames", "7"])
         self.assertEqual(env["RADICAL_WINDOW"], "hidden")
         self.assertEqual(env["RADICAL_AUDIO"], "null")
+        self.assertNotIn("Radical_Window", env)
+        self.assertNotIn("radical_audio", env)
         self.assertEqual(env["RADICAL_FIXED_DT"], "1")
         self.assertEqual(env["RADICAL_INPUT_SCRIPT"], "keys.txt")
         self.assertEqual(env["RADICAL_RENDER_SHOT"], "5")
@@ -77,28 +85,34 @@ class LaunchTests(unittest.TestCase):
         env = call.call_args.kwargs["env"]
         self.assertEqual(args[0], self.engine / "build/radical.exe")
         self.assertEqual(args[args.index("--game-assembly") + 1], self.dll)
-        self.assertEqual(args[args.index("--frames") + 1], "0")
+        self.assertNotIn("--frames", args)
         self.assertEqual(args[args.index("--work") + 1], self.folder / "desktop")
         self.assertEqual(call.call_args.kwargs["cwd"], self.folder / "desktop")
         self.assertEqual({k: v for k, v in env.items() if k.upper().startswith("RADICAL_")},
                          {"RADICAL_WINDOW": "normal", "RADICAL_AUDIO": "device"})
+        with patch.object(port, "WORK", self.folder):
+            port.play(self.engine, self.game, 10)
+        self.assertEqual(call.call_args.args[0][-2:], ["--frames", "10"])
 
     @patch("port.subprocess.call")
     def test_play_checks_the_package_and_hidden_runs_are_bounded(self, call):
         self.dll.write_bytes(b"different")
         with self.assertRaises(SystemExit):
             port.play(self.engine, self.game, 10)
+        for frames in (-1, 0, 2147483648):
+            with self.subTest(frames=frames), self.assertRaises(ValueError):
+                port.run(self.engine, self.game, frames, env={"RADICAL_WINDOW": "normal"})
         with self.assertRaises(ValueError):
-            port.run(self.engine, self.game, 0)
+            port.launch(self.engine, self.game, 0, self.folder, {"RADICAL_WINDOW": "hidden"})
         call.assert_not_called()
 
     @patch("port.subprocess.call")
     def test_missing_or_stale_package_never_launches(self, call):
         self.assertEqual(port.verified_assembly(self.engine, self.game), self.dll)
         info = json.loads(self.info.read_text())
-        for key in ("game_build", "pack_digest", "backend", self.dll.name):
+        for key in ("game_build", "pack_digest", "backend", "replaced", self.dll.name):
             with self.subTest(key=key), self.assertRaisesRegex(SystemExit, "Run port.py build again"):
-                self.info.write_text(json.dumps({**info, key: "other"}))
+                self.info.write_text(json.dumps({**info, key: [] if key == "replaced" else "other"}))
                 port.run(self.engine, self.game, 1)
         self.info.write_text(json.dumps(info))
         self.dll.unlink()

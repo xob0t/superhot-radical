@@ -83,6 +83,8 @@ def verified_assembly(engine, game):
 
 
 def launch(engine, game, frames, work, env):
+    if env.get("RADICAL_WINDOW") != "normal" and not 1 <= frames <= 2147483647:
+        raise ValueError("a hidden run needs a positive frame count")
     cmd = _harness(engine).dn2cpp_command(engine / "build/radical.exe", game, work, SCHEMAS, frames,
                                           pack=PACK, package=PACKAGE)
     work.mkdir(parents=True, exist_ok=True)
@@ -90,10 +92,10 @@ def launch(engine, game, frames, work, env):
 
 
 def run(engine, game, frames, *, work=WORK, env=None):
-    if frames < 1:
-        raise ValueError("a hidden run needs a positive frame count")
-    env = dict(os.environ if env is None else env,
-               RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", RADICAL_FIXED_DT="1")
+    source = os.environ if env is None else env
+    forced = dict(RADICAL_WINDOW="hidden", RADICAL_AUDIO="null", RADICAL_FIXED_DT="1")
+    env = {k: v for k, v in source.items() if k.upper() not in forced}
+    env.update(forced)
     return launch(engine, game, frames, work, env)
 
 
