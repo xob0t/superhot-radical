@@ -1,5 +1,6 @@
 """Offline launch contract without loading the game or starting a player."""
 
+import hashlib
 import json
 from pathlib import Path
 import sys
@@ -19,18 +20,24 @@ class LaunchTests(unittest.TestCase):
         self.dll = self.folder / "GameAssembly.dll"
         self.dll.write_bytes(b"test")
         self.game = self.folder / "game"
-        self.engine = self.folder / "engine"
-        package = patch.object(port, "PACKAGE", self.folder)
-        package.start()
-        self.addCleanup(package.stop)
-        module = patch.object(port, "load_module")
-        self.pipeline = module.start().return_value
-        self.addCleanup(module.stop)
-        self.pipeline.packs.load.return_value.digest = "pack"
-        self.pipeline.check_game.return_value.build = "build"
-        self.pipeline.sha256.return_value = "dll"
-        info = {"pack_digest": "pack", "game_build": "build", "backend": "dn2cpp", self.dll.name: "dll"}
-        (self.folder / "build-info.json").write_text(json.dumps(info))
+        self.engine = port.locate().radical_root()
+        self.enterContext(patch.object(port, "PACKAGE", self.folder))
+        self.enterContext(patch.object(port, "PACK", self.folder / "game-pack.json"))
+        self.managed = self.game / "Demo_Data/Managed/Game.dll"
+        self.managed.parent.mkdir(parents=True)
+        self.managed.write_bytes(b"game")
+        port.PACK.write_text(json.dumps({
+            "format": 1, "name": "demo", "assemblies": [{"name": "Game"}],
+            "game": {"scripting": "mono", "managed_dir": "Demo_Data/Managed",
+                     "builds": [{"name": "build", "files": {
+                         "Demo_Data/Managed/Game.dll": hashlib.sha256(b"game").hexdigest()}}]},
+        }))
+        packs = port.load_module("pack", self.engine / "tools/recovered/pack.py")
+        self.info = self.folder / "build-info.json"
+        self.info.write_text(json.dumps({
+            "pack_digest": packs.load(port.PACK).digest, "game_build": "build", "backend": "dn2cpp",
+            self.dll.name: hashlib.sha256(b"test").hexdigest(),
+        }))
 
     @patch("port.cecil", return_value=Path("Mono.Cecil.dll"))
     @patch("port.subprocess.run")
@@ -42,17 +49,23 @@ class LaunchTests(unittest.TestCase):
 
     @patch("port.subprocess.call")
     def test_hidden_bounded_offline_run(self, call):
-        port.run(self.engine, self.game, 7)
+        work = self.folder / "route"
+        port.run(self.engine, self.game, 7, work=work, env={
+            "RADICAL_WINDOW": "normal", "RADICAL_AUDIO": "device",
+            "RADICAL_INPUT_SCRIPT": "keys.txt", "RADICAL_RENDER_SHOT": "5",
+        })
         args = call.call_args.args[0]
         env = call.call_args.kwargs["env"]
-        self.assertEqual(args[0], self.engine / "build/radical.exe")
-        self.assertEqual(args[args.index("--frames") + 1], "7")
-        self.assertEqual(args[args.index("--game-assembly") + 1], self.dll)
-        self.assertEqual(args[args.index("--schemas") + 1], port.SCHEMAS)
+        self.assertEqual(args, [self.engine / "build/radical.exe", "--game", self.game,
+                                "--game-assembly", self.dll, "--work", work, "--schemas", port.SCHEMAS,
+                                "--frames", "7"])
         self.assertEqual(env["RADICAL_WINDOW"], "hidden")
         self.assertEqual(env["RADICAL_AUDIO"], "null")
         self.assertEqual(env["RADICAL_FIXED_DT"], "1")
-        self.assertEqual(call.call_args.kwargs["cwd"], port.WORK)
+        self.assertEqual(env["RADICAL_INPUT_SCRIPT"], "keys.txt")
+        self.assertEqual(env["RADICAL_RENDER_SHOT"], "5")
+        self.assertEqual(call.call_args.kwargs["cwd"], work)
+        self.assertTrue(work.is_dir())
 
     @patch("port.subprocess.call")
     def test_manual_session_isolated_from_tests(self, call):
@@ -72,7 +85,7 @@ class LaunchTests(unittest.TestCase):
 
     @patch("port.subprocess.call")
     def test_play_checks_the_package_and_hidden_runs_are_bounded(self, call):
-        self.pipeline.sha256.return_value = "different"
+        self.dll.write_bytes(b"different")
         with self.assertRaises(SystemExit):
             port.play(self.engine, self.game, 10)
         with self.assertRaises(ValueError):
@@ -81,29 +94,22 @@ class LaunchTests(unittest.TestCase):
 
     @patch("port.subprocess.call")
     def test_missing_or_stale_package_never_launches(self, call):
-        self.pipeline.check_game.return_value.build = "other"
-        with self.assertRaises(SystemExit):
-            port.run(self.engine, self.game, 1)
-        self.pipeline.check_game.return_value.build = "build"
-        self.pipeline.sha256.return_value = "different"
-        with self.assertRaises(SystemExit):
-            port.run(self.engine, self.game, 1)
-        self.pipeline.sha256.return_value = "dll"
-        self.pipeline.packs.load.return_value.digest = "changed"
-        with self.assertRaises(SystemExit):
-            port.run(self.engine, self.game, 1)
+        self.assertEqual(port.verified_assembly(self.engine, self.game), self.dll)
+        info = json.loads(self.info.read_text())
+        for key in ("game_build", "pack_digest", "backend", self.dll.name):
+            with self.subTest(key=key), self.assertRaisesRegex(SystemExit, "Run port.py build again"):
+                self.info.write_text(json.dumps({**info, key: "other"}))
+                port.run(self.engine, self.game, 1)
+        self.info.write_text(json.dumps(info))
         self.dll.unlink()
-        with self.assertRaises(SystemExit):
+        with self.assertRaisesRegex(SystemExit, "Run port.py build first"):
             port.run(self.engine, self.game, 1)
         call.assert_not_called()
 
     @patch("port.subprocess.call")
-    def test_rejects_non_dn2cpp_package(self, call):
-        path = self.folder / "build-info.json"
-        info = json.loads(path.read_text())
-        info["backend"] = "il2cpp"
-        path.write_text(json.dumps(info))
-        with self.assertRaises(SystemExit):
+    def test_rejects_changed_install(self, call):
+        self.managed.write_bytes(b"changed")
+        with self.assertRaisesRegex(SystemExit, "not a build"):
             port.run(self.engine, self.game, 1)
         call.assert_not_called()
 

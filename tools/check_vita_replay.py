@@ -30,7 +30,7 @@ def capture(game, package):
     engine = locator.radical(needs=port.API, exe=True)
     game = game or port.installed_game(locator)
     if package:
-        port.PACKAGE = package.resolve()  # still checked by port.verified_assembly
+        port.PACKAGE = package.resolve()  # port.launch verifies this package too
     harness = port.load_module("coverage_common", engine / "tools/coverage/common.py")
     scripts = ROOT / "scripts/vita"
     env = harness.child_env(RADICAL_FIXED_DT=30, RADICAL_FIXED_DISPLAY="960x544",
