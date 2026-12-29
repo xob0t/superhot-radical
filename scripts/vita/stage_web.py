@@ -134,6 +134,7 @@ PORT_PY = {
 }
 RADICAL_PY = {
     "subst.py": "tools/texture-subst/subst.py",
+    "texture_fallback.py": "tools/texture-subst/texture_fallback.py",
     "cg_jobs.py": "tools/web-builder/cg_jobs.py",
     "livearea.py": "tools/web-builder/livearea.py",
     "trp.py": "tools/web-builder/trp.py",

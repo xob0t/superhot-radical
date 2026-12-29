@@ -8,7 +8,7 @@ web/worker.js runs this under Pyodide next to:
 - tools/stream_audio.py, tools/compact_vita_streams.py, tools/decimate_vita_meshes.py,
   tools/consolidate_vita_static_batches.py
 - tools/superhot_livearea.py, tools/superhot_trophies.py
-- Radical's tools/texture-subst/subst.py, tools/web-builder/{cg_jobs, livearea, trp}.py,
+- Radical's tools/texture-subst/{subst, texture_fallback}.py, tools/web-builder/{cg_jobs, livearea, trp}.py,
   and tools/recovered/{unityfs, engine_classes}.py
 - UnityPy's pure-Python reader + tpk_ar (unpacked from py/packages.zip)
 
