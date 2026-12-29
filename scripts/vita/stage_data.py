@@ -28,23 +28,15 @@ Adapted from xob0t/mrb-radical and xob0t/rubinite-radical (MIT, (c) 2026 xob0t) 
 """
 
 import argparse
-import ftplib
 import functools
 import hashlib
 import importlib.util
-import io
 import json
 import os
 import posixpath
-import re
-import secrets
-import shlex
 import shutil
 import stat
-import subprocess
 import sys
-import tarfile
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -57,8 +49,6 @@ import decimate_vita_meshes  # noqa: E402
 import port  # noqa: E402
 import stream_audio  # noqa: E402
 
-RECORD = ".radical-stage"
-MANIFEST = ".radical-stage.json"
 SCHEMAS = ("2020.3.24f1", "2020.3.22f1")
 LEFT_OUT_DIRS = ("Managed", "Plugins", "FFMPEGEncoding")
 TEXTURE_PACK = REPO / "work" / "textures" / "pack"
@@ -66,11 +56,8 @@ AUDIO_OVERLAY = stream_audio.OVERLAY / "resources.assets"
 KEEP = 2
 LOCK_NAME = "stage-superhot"
 CONSOLE_PORT_DEST = "ux0:radical-data/superhot"
-CONSOLE_MARGIN = 256 << 20
-CONSOLE_CLUSTER = 128 << 10
 CONSOLE_PARTS = ("data", "schemas")
 CONSOLE_OWNER = "superhot-radical scripts/vita/stage_data.py"
-LOCK_RECEIPTS = ("RADICAL_LOCKS", "RUB_LOCKS")
 
 _radical_cache = None
 
@@ -80,7 +67,7 @@ def radical_root():
     if _radical_cache is None:
         locator = port.locate()
         _radical_cache = locator.radical(
-            needs=("pipeline", "vita_target", "texture_subst"),
+            needs=("pipeline", "vita_target", "vita_staging", "texture_subst"),
             exe=False,
         )
     return _radical_cache
@@ -92,6 +79,11 @@ def _load_radical(rel, mod_name):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+@functools.lru_cache(maxsize=None)
+def staging():
+    return _load_radical("tools/vita/vita_staging.py", "radical_vita_staging")
 
 
 @functools.lru_cache(maxsize=None)
@@ -147,182 +139,6 @@ def port_dest():
 
 def request():
     return f"{port_dest()}/stage.request"
-
-
-VERIFY_FN = r"""
-import hashlib, json, os, sys
-def verify(d):
-    try:
-        m = json.load(open(os.path.join(d, ".radical-stage.json")))
-    except (OSError, ValueError):
-        return "no readable manifest"
-    files = m.get("files") if isinstance(m, dict) else None
-    if (not isinstance(files, list) or not isinstance(m.get("digest"), str) or not m["digest"] or
-            not all(isinstance(f, dict) and isinstance(f.get("name"), str) and type(f.get("size")) is int and
-                    isinstance(f.get("sha256"), str) for f in files)):
-        return "a malformed manifest"
-    want = {f["name"]: f for f in files}
-    have = set()
-    for root, dirs, files in os.walk(d):
-        for n in files:
-            rel = os.path.relpath(os.path.join(root, n), d).replace(os.sep, "/")
-            if rel not in (".radical-stage.json", ".radical-stage"):
-                have.add(rel)
-    bad = sorted(have ^ set(want))
-    for name, f in want.items():
-        p = os.path.join(d, name)
-        if name in have and (os.path.islink(p) or os.path.getsize(p) != f["size"]):
-            bad.append(name)
-        elif name in have:
-            h = hashlib.sha256()
-            with open(p, "rb") as fh:
-                for chunk in iter(lambda: fh.read(1 << 20), b""):
-                    h.update(chunk)
-            if h.hexdigest() != f["sha256"]:
-                bad.append(name)
-    if bad:
-        return "staged copy differs from its manifest: " + ", ".join(bad[:10])
-    with open(os.path.join(d, ".radical-stage"), "w") as fh:
-        fh.write(m["digest"] + "\n")
-    return None
-"""
-
-VERIFY = VERIFY_FN + r"""
-why = verify(sys.argv[1])
-if why:
-    print(why)
-    sys.exit(1)
-"""
-
-PUBLISH = VERIFY_FN + r"""
-import fcntl, re, secrets, shutil, signal
-signal.signal(signal.SIGHUP, signal.SIG_IGN)
-signal.signal(signal.SIGPIPE, signal.SIG_IGN)
-a = json.loads(sys.argv[1])
-out = []
-
-def say(line):
-    out.append(line)
-
-def record(d):
-    try:
-        return open(os.path.join(d, ".radical-stage")).read().strip()
-    except OSError:
-        return ""
-
-def remove_free(path):
-    fd = os.open(path + ".hold", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
-    try:
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except OSError:
-            say("kept " + os.path.basename(path) + ": a run holds it")
-            return
-        shutil.rmtree(path)
-        os.unlink(path + ".hold")
-        say("removed " + os.path.basename(path))
-    finally:
-        os.close(fd)
-
-def requested():
-    names = {}
-    try:
-        for line in open(a["request"]):
-            k, _, v = line.strip().partition(" ")
-            if k in ("data", "schemas") and v.startswith(a["ux0"] + "/"):
-                names[k] = os.path.basename(v)
-    except OSError:
-        pass
-    return names
-
-def finish(code):
-    try:
-        print("\n".join(out), flush=True)
-    except OSError:
-        pass
-    sys.exit(code)
-
-current = requested()
-chosen = {}
-for e in a["entries"]:
-    dest, digest, tmp, key = e["dest"], e["digest"], e["tmp"], e["key"]
-    parent, base = os.path.dirname(dest), os.path.basename(dest)
-    os.makedirs(parent, exist_ok=True)
-    pat = re.compile(re.escape(base) + r"\.v-" + digest[:16] + r"(\.r[0-9a-f]{12})?$")
-    cands = sorted(n for n in os.listdir(parent) if pat.match(n) and os.path.isdir(os.path.join(parent, n))
-                   and not os.path.islink(os.path.join(parent, n)))
-    if current.get(key) in cands:
-        cands.remove(current[key])
-        cands.insert(0, current[key])
-    if tmp:
-        for c in cands:
-            why = verify(os.path.join(parent, c))
-            if why is None:
-                chosen[key] = c
-                break
-            say(c + " on the Vita host does not match its manifest (" + why + ")")
-            try:
-                os.unlink(os.path.join(parent, c, ".radical-stage"))
-            except OSError:
-                pass
-        if key in chosen:
-            shutil.rmtree(tmp)
-            say("verified the existing " + chosen[key])
-        else:
-            name = base + ".v-" + digest[:16]
-            if os.path.lexists(os.path.join(parent, name)):
-                name += ".r" + secrets.token_hex(6)
-            os.rename(tmp, os.path.join(parent, name))
-            chosen[key] = name
-            say("installed " + name)
-    else:
-        for c in cands:
-            if record(os.path.join(parent, c)) == digest:
-                chosen[key] = c
-                break
-        if key not in chosen:
-            say("no verified " + base + ".v-" + digest[:16] + " on the Vita host; send it again (--force)")
-            finish(3)
-
-req = a["request"]
-os.makedirs(os.path.dirname(req), exist_ok=True)
-tmp_req = req + ".tmp-" + str(os.getpid())
-with open(tmp_req, "w") as fh:
-    fh.write("# scripts/vita/stage_data.py (superhot-radical): the staged versions, read once by a run\n")
-    for e in a["entries"]:
-        fh.write(e["key"] + " " + a["ux0"] + "/" + os.path.relpath(os.path.join(os.path.dirname(e["dest"]),
-                                                                             chosen[e["key"]]), a["root"]) + "\n")
-    fh.flush()
-    os.fsync(fh.fileno())
-os.rename(tmp_req, req)
-dfd = os.open(os.path.dirname(req), os.O_RDONLY)
-os.fsync(dfd)
-os.close(dfd)
-say("requested " + ", ".join(e["key"] + " " + chosen[e["key"]] for e in a["entries"]))
-
-for e in a["entries"]:
-    dest = e["dest"]
-    new = dest + ".link-new"
-    if os.path.lexists(new):
-        os.unlink(new)
-    os.symlink(chosen[e["key"]], new)
-    if os.path.isdir(dest) and not os.path.islink(dest):
-        os.rename(dest, dest + ".v-old-" + str(os.getpid()))
-    os.rename(new, dest)
-
-for e in a["entries"]:
-    dest, key = e["dest"], e["key"]
-    parent, base = os.path.dirname(dest), os.path.basename(dest)
-    vers = [n for n in os.listdir(parent) if n.startswith(base + ".v-") and not n.endswith(".hold")
-            and ".tmp-" not in n and os.path.isdir(os.path.join(parent, n)) and not os.path.islink(os.path.join(parent, n))]
-    vers.sort(key=lambda n: os.path.getmtime(os.path.join(parent, n)), reverse=True)
-    others = [n for n in vers if n != chosen[key]]
-    unverified = [n for n in others if not record(os.path.join(parent, n))]
-    verified = [n for n in others if n not in unverified]
-    for n in unverified + verified[a["keep"] - 1:]:
-        remove_free(os.path.join(parent, n))
-finish(0)
-"""
 
 
 def is_under(p, root):
@@ -707,21 +523,8 @@ def write_local(files, folder):
     print(f"wrote {len(files)} files to {folder / 'SH_Data'}")
 
 
-def manifest(files):
-    entries = [{"name": name, "size": f.stat().st_size, "sha256": file_sha256(f)} for f, name in files]
-    h = hashlib.sha256()
-    for e in entries:
-        h.update(f"{e['name']}\0{e['size']}\0{e['sha256']}\n".encode("utf-8"))
-    return {"digest": h.hexdigest(), "files": entries}
-
-
 def checked_dest(remote):
-    norm = posixpath.normpath(remote)
-    if norm != remote or not re.fullmatch(r"/[A-Za-z0-9_./-]+", remote) or ".." in remote.split("/"):
-        sys.exit(f"refusing to stage to {remote!r}: not a plain path")
-    if not remote.startswith(port_dest() + "/"):
-        sys.exit(f"refusing to stage to {remote}: only {port_dest()}/... is this tool's")
-    return remote
+    return staging().checked_dest(remote, port_dest())
 
 
 def remote_dir(vp):
@@ -754,163 +557,12 @@ def console_destinations(vita_data):
     return data, posixpath.dirname(data) + "/typetrees"
 
 
-def ssh(command, stdin=None, check=True):
-    r = subprocess.run(["ssh", vita_host(), command], input=stdin, capture_output=True)
-    if check and r.returncode != 0:
-        sys.exit(f"ssh {vita_host()}: exit {r.returncode}: {(r.stdout + r.stderr).decode('utf-8', 'replace').strip()}")
-    return r.stdout.decode("utf-8", "replace")
-
-
 def vita_path(remote):
     return "ux0:" + remote[len(ux0()) + 1:]
 
 
 def lock_path():
     return f"{vita().remote_base()}/locks/{LOCK_NAME}.lock"
-
-
-def on_vita_host(remote, digest):
-    q = shlex.quote(f"{remote}.v-{digest[:16]}")
-    out = ssh(f"for d in {q} {q}.r????????????; do [ -d \"$d\" ] && [ ! -L \"$d\" ] && "
-              f"cat \"$d/{RECORD}\" 2>/dev/null; done; true")
-    return digest in out.split()
-
-
-def send(files, remote, key, dry_run, force=False):
-    remote = checked_dest(remote)
-    total = sum(f.stat().st_size for f, _ in files)
-    print(f"hashing {len(files)} files, {total / 2**20:.1f} MiB ...", flush=True)
-    m = manifest(files)
-    want = m["digest"]
-    entry = {"key": key, "dest": remote, "digest": want, "tmp": ""}
-    if not force and on_vita_host(remote, want):
-        print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {vita_host()}:{remote}.v-{want[:16]}")
-        return None if dry_run else entry
-    print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {vita_host()}:{remote} (sha256 {want[:16]})", flush=True)
-    if dry_run:
-        return None
-    version = f"{remote}.v-{want[:16]}"
-    tmp = f"{version}.tmp-{secrets.token_hex(6)}"
-    proc = subprocess.Popen(["ssh", vita_host(), f"mkdir -p {shlex.quote(tmp)} && tar xzf - -C {shlex.quote(tmp)}"],
-                            stdin=subprocess.PIPE)
-    with tarfile.open(fileobj=proc.stdin, mode="w|gz", compresslevel=1) as tar:
-        for f, name in files:
-            tar.add(str(f), arcname=name, recursive=False)
-        data = json.dumps(m).encode("utf-8")
-        info = tarfile.TarInfo(MANIFEST)
-        info.size = len(data)
-        tar.addfile(info, io.BytesIO(data))
-    proc.stdin.close()
-    if proc.wait() != 0:
-        ssh(f"rm -rf {shlex.quote(tmp)}", check=False)
-        sys.exit(f"ssh {vita_host()}: the copy failed (exit {proc.returncode})")
-    r = subprocess.run(["ssh", vita_host(), f"python3 -c {shlex.quote(VERIFY)} {shlex.quote(tmp)}"])
-    if r.returncode != 0:
-        ssh(f"rm -rf {shlex.quote(tmp)}", check=False)
-        sys.exit(f"the copy on {vita_host()} didn't verify; nothing was replaced")
-    entry["tmp"] = tmp
-    return entry
-
-
-def publish(entries, keep=KEEP):
-    args = json.dumps({"entries": entries, "keep": keep, "request": request(),
-                       "ux0": "ux0:radical-data", "root": dest()})
-    cmd = (f"mkdir -p {shlex.quote(vita().remote_base())}/locks && "
-           f"exec flock -w 1800 {shlex.quote(lock_path())} "
-           f"python3 -c {shlex.quote(PUBLISH)} {shlex.quote(args)}")
-    r = subprocess.run(["ssh", vita_host(), cmd], capture_output=True)
-    text = (r.stdout + r.stderr).decode("utf-8", "replace").strip()
-    if text:
-        print(text)
-    if r.returncode != 0:
-        tmps = " ".join(shlex.quote(e["tmp"]) for e in entries if e["tmp"])
-        if tmps:
-            cleanup = (f"mkdir -p {shlex.quote(vita().remote_base())}/locks && "
-                       f"exec flock -w 1800 {shlex.quote(lock_path())} rm -rf -- {tmps}")
-            ssh(cleanup, check=False)
-        sys.exit(f"ssh {vita_host()}: publish failed (exit {r.returncode})")
-
-
-@functools.lru_cache(maxsize=None)
-def console_device():
-    return _load_radical("tools/vita-console/device.py", "radical_vita_console_device")
-
-
-def inside_lock():
-    return any("vita-device" in (os.environ.get(v) or "").split(",") for v in LOCK_RECEIPTS)
-
-
-def console_stage(a, parts):
-    device = console_device()
-    c = None
-    if not a.dry_run or a.probe:
-        try:
-            c = device.Console(a.console)
-            if not a.dry_run:
-                device.reconcile(c)
-        except device.Failed as e:
-            sys.exit(f"{a.console}: {e}")
-    try:
-        for files, dest_dir in parts:
-            total = sum(f.stat().st_size for f, _ in files)
-            print(f"hashing {len(files)} files, {total / 2**20:.1f} MiB ...", flush=True)
-            m = manifest(files)
-            want = m["digest"]
-            if c is None:
-                print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {dest_dir} (version {want[:16]}); dry run")
-                continue
-            have = (c.get_or_none(f"{dest_dir}/{RECORD}") or b"").decode("utf-8", "replace").strip()
-            if have == want and not a.force:
-                print(f"{len(files)} files, {total / 2**20:.1f} MiB: already on {c.host}:{dest_dir} (sha256 {want[:16]})")
-                continue
-            sizes = {e["name"]: e["size"] for e in m["files"]}
-            need = total + CONSOLE_CLUSTER * len(files) + CONSOLE_MARGIN
-            if a.dry_run:
-                print(f"{len(files)} files, {total / 2**20:.1f} MiB -> {c.host}:{dest_dir}; needs {need / 2**20:.0f} MiB (dry run)")
-                continue
-            mx, free, how = c.df("ux0:")
-            if free < need:
-                sys.exit(f"not enough room on {c.host}'s ux0: {free / 2**20:.0f} MiB free, {need / 2**20:.0f} MiB needed")
-            tmp = f"{dest_dir}.v-{want[:16]}.tmp-console"
-            c.mkdirs(tmp)
-            c.put_bytes(device.owner_marker(CONSOLE_OWNER, want), f"{tmp}/{device.OWNER_FILE}")
-            made, sent, t0, shown = set(), 0, time.time(), 0
-            for f, name in files:
-                parent = posixpath.dirname(name)
-                if parent not in made:
-                    c.mkdirs(f"{tmp}/{parent}" if parent else tmp)
-                    made.add(parent)
-                for attempt in (1, 2):
-                    try:
-                        c.put(f, f"{tmp}/{name}", blocksize=1 << 20)
-                        break
-                    except (OSError, EOFError, ftplib.Error) as e:
-                        if attempt == 2:
-                            sys.exit(f"sending {name} to {c.host} failed twice: {e}")
-                        c.close()
-                sent += sizes[name]
-                if sent - shown >= 64 << 20 or sent == total:
-                    shown = sent
-                    dt = max(time.time() - t0, 0.001)
-                    print(f"  {sent / 2**20:.0f} of {total / 2**20:.0f} MiB ({sent / 2**20 / dt:.2f} MiB/s)", flush=True)
-            meta = json.dumps(m).encode("utf-8")
-            c.put_bytes(meta, f"{tmp}/{MANIFEST}")
-            hashes, _, secs = c.hash(tmp, seconds=int(total / (2 << 20)) + 600)
-            want_map = {e["name"]: (e["size"], e["sha256"]) for e in m["files"]}
-            for own in (RECORD, MANIFEST, device.OWNER_FILE):
-                hashes.pop(own, None)
-            bad = sorted(n for n in set(want_map) ^ set(hashes) if True) + sorted(
-                n for n, v in want_map.items() if n in hashes and hashes[n] != v
-            )
-            print(f"  hashed on console: {len(hashes)} files in {secs:.1f} s; {len(bad)} differ")
-            if bad:
-                device.remove_tree(c, tmp)
-                sys.exit(f"copy on {c.host} failed verification ({', '.join(bad[:10])}); removed")
-            c.put_bytes((want + "\n").encode(), f"{tmp}/{RECORD}")
-            device.publish(c, dest_dir, tmp, want, RECORD, CONSOLE_OWNER, a.keep)
-    finally:
-        if c is not None:
-            c.close()
 
 
 def main(argv=None):
@@ -935,16 +587,13 @@ def main(argv=None):
     if a.console and a.local:
         sys.exit("--local and --console don't go together")
 
-    if a.console and not inside_lock() and not (a.dry_run and not a.probe):
-        env = console_device().wrapper_env(a.console)
-        lock_py = radical_root() / "tools" / "vita-console" / "lock.py"
-        for part in ([a.only] if a.only else CONSOLE_PARTS):
-            cmd = [sys.executable, "-I", str(lock_py), "run", "vita-device",
-                   f"superhot-radical stage_data: {part} to {a.console}", "--wait", "3600", "--",
-                   sys.executable, "-I", str(Path(__file__).resolve()), *sys.argv[1:], "--only", part]
-            rc = subprocess.run(cmd, env=env).returncode
-            if rc != 0:
-                sys.exit(f"staging {part} to {a.console} failed (exit {rc})")
+    if a.only and not a.console:
+        sys.exit("--only is for --console")
+    if a.probe and not (a.console and a.dry_run):
+        sys.exit("--probe is for --console --dry-run")
+    if a.console and not staging().inside_lock() and not (a.dry_run and not a.probe):
+        staging().locked_parts(a.console, __file__, sys.argv[1:] if argv is None else argv,
+                               [a.only] if a.only else CONSOLE_PARTS, CONSOLE_OWNER)
         return 0
 
     locator = port.locate()
@@ -1023,16 +672,12 @@ def main(argv=None):
             parts.append((files, data_remote))
         if schemas is not None:
             parts.append((schemas, schemas_remote))
-        console_stage(a, parts)
+        staging().console_stage(a.console, parts, owner=CONSOLE_OWNER, dry_run=a.dry_run, probe=a.probe,
+                                force=a.force, keep=a.keep)
         return 0
 
-    entries = []
-    e_data = send(files, data_remote, "data", a.dry_run, a.force)
-    e_schemas = send(schemas, schemas_remote, "schemas", a.dry_run, a.force)
-    if a.dry_run:
-        return 0
-    entries = [e for e in (e_data, e_schemas) if e is not None]
-    publish(entries, keep=a.keep)
+    host = staging().Host(vita_host(), port_dest(), lock_path())
+    host.stage((files, data_remote), (schemas, schemas_remote), dry_run=a.dry_run, force=a.force, keep=a.keep)
     return 0
 
 

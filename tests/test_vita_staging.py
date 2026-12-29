@@ -3,7 +3,6 @@
 import hashlib
 import importlib.util
 import json
-import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -22,6 +21,21 @@ def _load(rel, name):
 
 stage_data = _load("scripts/vita/stage_data.py", "superhot_test_stage_data")
 vita_run = _load("scripts/vita/run.py", "superhot_test_vita_run")
+
+
+class ConsoleStaging(unittest.TestCase):
+    def test_probe_wrapper_preserves_asset_options(self):
+        args = ["--console", "test", "--dry-run", "--probe", "--no-audio-overlay"]
+        with patch.object(stage_data, "staging") as load:
+            shared = load.return_value
+            shared.inside_lock.return_value = False
+            self.assertEqual(stage_data.main(args), 0)
+            shared.locked_parts.assert_called_once_with("test", stage_data.__file__, args,
+                                                        stage_data.CONSOLE_PARTS, stage_data.CONSOLE_OWNER)
+
+    def test_probe_requires_console_dry_run(self):
+        with self.assertRaisesRegex(SystemExit, "--probe is for"):
+            stage_data.main(["--console", "test", "--probe"])
 
 
 class VitaStagingTests(unittest.TestCase):
