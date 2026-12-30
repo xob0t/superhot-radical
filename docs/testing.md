@@ -1,6 +1,6 @@
 # Testing and Benchmarks
 
-Reference for automated verification, diagnostics, and measured PS Vita hardware benchmarks. Set `SUPERHOT_GAME` to your Steam build `27089675` folder (and `RADICAL_ROOT` if Radical is not at `../radical`). Keep all captures and overlays under ignored `work/`.
+Reference for automated verification, diagnostics, and measured PS Vita hardware benchmarks. Set `SUPERHOT_GAME` to your Steam (`27089675`) or GOG (`59053193918415346`) install folder (and `RADICAL_ROOT` if Radical is not at `../radical`). Keep all captures and overlays under ignored `work/`.
 
 ## Unit and Compatibility Tests
 
@@ -99,11 +99,11 @@ The turn route is a visual check and does not qualify for the timing gate.
 ### Replay Regression (`tools/check_vita_replay.py`)
 
 ```powershell
-# Hidden PC check with Vita pad/post-FX (scene 3, 930 frames, 3 deaths + playback + 5 readbacks)
+# Hidden PC check with Vita pad/post-FX (scene 3, 930 frames, 3 deaths + playback + 11 readbacks)
 python -I tools/check_vita_replay.py [--check <capture-dir>]
 
 # Native PS Vita capture validation (use scripts/vita/replay-calls.txt, replay-input.txt,
-# 930 frames, RADICAL_FIXED_DT=30, RADICAL_RENDER_SHOT=505,785,795,805,815,825,835)
+# 930 frames, RADICAL_FIXED_DT=30, RADICAL_RENDER_SHOT=505,795,805,815,825,835)
 python -I tools/check_vita_replay.py --vita <console-output-dir>
 ```
 

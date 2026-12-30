@@ -91,7 +91,7 @@ python -I scripts/vita/stage_data.py [--console <host> | --local work/stage-loca
 
 - SUPERHOT Team for SUPERHOT.
 - The [VitaSDK](https://vitasdk.org) team, TheFloW for VitaShell and Team Molecule for HENkaku and Ensō.
-- [Pyodide](https://pyodide.org), UnityPy, NumPy, Pillow, python-lz4 and Brotli for the browser build.
+- [Pyodide](https://pyodide.org), UnityPy, NumPy, Pillow, python-lz4, Brotli, .NET 11 WebAssembly, LLVM/Clang+LLD WebAssembly, [dn2cpp](https://github.com/takuma-komatsu/dn2cpp), and `qem_decimate.wasm` for the browser build.
 
 This is an independent fan port, unaffiliated with SUPERHOT Team.
 
