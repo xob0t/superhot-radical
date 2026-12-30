@@ -227,11 +227,6 @@ bindWorkerApi({
     }
   },
 
-  async ping() {
-    await python();
-    return { ok: true };
-  },
-
   async check(files, pinned) {
     metadataProxy?.destroy?.();
     metadataProxy = null;

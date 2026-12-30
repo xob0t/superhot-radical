@@ -103,13 +103,6 @@ export async function checkInstall(py, { fetchBytes, pinned, gameDir }) {
   return { verdict, baseEntries };
 }
 
-// Scans SH_Data for RadicalDn2Cpp's engine-classes.txt hint list (~0.04s).
-export function scanAotHints(py, { gameDir }) {
-  const res = py.globals.get('builder').scan_aot_hints(gameDir)
-    .toJs({ dict_converter: Object.fromEntries });
-  return res;
-}
-
 // Runs builder data preparation inside Pyodide; returns { entries, summary, aot_metadata }.
 // Pass undefined (not null) for onlyTextures because Pyodide 314 converts JS null to JsNull rather than Python None.
 export async function runBuild(py, {
